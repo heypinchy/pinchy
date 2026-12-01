@@ -272,6 +272,14 @@ describe("MCP credential proxy route", () => {
       expect((await res.json()).error.code).toBe(-32602);
     });
 
+    it("answers a refused call notification without a body, since it has no id to answer", async () => {
+      const notification = { ...call("list_repos"), id: undefined };
+      const res = await POST(makeRequest(notification), { params });
+      expect(global.fetch).not.toHaveBeenCalled();
+      expect(res.status).toBe(202);
+      expect(await res.text()).toBe("");
+    });
+
     it("rejects a POST body that is not JSON instead of forwarding it unread", async () => {
       const req = new NextRequest("http://pinchy:7777/api/internal/mcp-proxy/conn-1", {
         method: "POST",
