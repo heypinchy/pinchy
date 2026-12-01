@@ -55,10 +55,8 @@ import { waitForOpenClawStable, waitForAgentDispatchable } from "../shared/dispa
 
 // We reuse the seeded Smithers agent (already in OpenClaw's runtime, so chat-
 // dispatchable) and flip it to SHARED so the member user B can access it too.
-// Creating a fresh agent would need a full config regen, which EACCES-fails on
-// the production E2E image once OpenClaw has written a root-owned session dir
-// (see makeAgentShared's rationale). Smithers is shared by telegram-flow's bot
-// token; we use the SAME token so running this suite first doesn't rotate it.
+// Smithers is shared by telegram-flow's bot token; we use the SAME token so
+// running this suite first doesn't rotate it.
 const BOT_TOKEN = "123456:ABC-test-token-for-e2e";
 const PINCHY_URL = process.env.PINCHY_URL || "http://localhost:7777";
 
@@ -140,14 +138,13 @@ test.describe.serial("Chats — per-task session model (#508)", () => {
     await connectBot(agentId, BOT_TOKEN);
     await waitForTelegramPolling();
 
-    // Now flip Smithers to SHARED so the member user B can access it too (takes
-    // effect immediately — Pinchy reads is_personal/visibility per request, no
-    // regen needed). The Telegram channel config (token already written) is
-    // unaffected by the is_personal flip.
+    // Now flip Smithers to SHARED so the member user B can access it too. This
+    // pushes a config that drops the personal-agent plugins, so OpenClaw reloads
+    // its plugins here, behind the stability gate below, and not mid-test.
     await makeAgentShared(agentId);
 
-    // connectBot pushes a config.apply that briefly tears the OpenClaw bridge
-    // down and triggers openclaw-node's reconnect backoff. Sending a web chat
+    // Both pushes above briefly tear the OpenClaw bridge down and trigger
+    // openclaw-node's reconnect backoff. Sending a web chat
     // during that window fails with "Not connected to OpenClaw Gateway" (the
     // cold-start churn the rest of this suite absorbs with generous waits). Gate
     // on a contiguous connected+settled window, then confirm the agent is in

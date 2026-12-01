@@ -7,7 +7,6 @@
  * - Docker exec for reading pairing files from shared volumes
  */
 
-import { execSync } from "child_process";
 import { WebSocket } from "ws";
 import { stackDbUrl } from "../shared/stack-db";
 import { settleOpenClawBestEffort } from "../shared/dispatch-probe";
@@ -64,6 +63,14 @@ export async function pinchyGet(path: string): Promise<Response> {
 export async function pinchyPost(path: string, body: unknown): Promise<Response> {
   return fetch(`${PINCHY_URL}${path}`, {
     method: "POST",
+    headers: authHeaders(),
+    body: JSON.stringify(body),
+  });
+}
+
+export async function pinchyPatch(path: string, body: unknown): Promise<Response> {
+  return fetch(`${PINCHY_URL}${path}`, {
+    method: "PATCH",
     headers: authHeaders(),
     body: JSON.stringify(body),
   });
@@ -683,32 +690,54 @@ export async function createMemberUser(
 }
 
 /**
- * Make an existing agent SHARED and "all"-visibility directly in the DB, so a
- * second member user can access it. Pinchy's access check (`getAgentWithAccess`
- * / `assertAgentAccess`) reads `is_personal` + `visibility` from the agent row
- * on every request, so this takes effect immediately with NO OpenClaw config
- * regenerate — which is exactly why we use it instead of creating a new agent.
+ * Push an ownership change made by direct SQL to the OpenClaw runtime, using the
+ * session of `login()`. Saving the agent's unchanged name is the product call
+ * that regenerates `openclaw.json` for personal and shared agents alike.
  *
- * Why not create a fresh agent: the only way to get an agent into OpenClaw's
- * `agents.list` (so it's chat-dispatchable) is a full `regenerateOpenClawConfig`
- * (a targeted channel write from connectBot does NOT). But on the production
- * E2E image (uid 999), once OpenClaw has written an agent's session dir as root,
- * a full regen EACCES-fails on `agents/<id>/agent` (writeAgentAuthProfiles
- * mkdir). Reusing the already-dispatchable seeded agent sidesteps that entirely.
+ * Without it OpenClaw keeps the plugin set of the old ownership (`pinchy-docs`
+ * and `pinchy-context` are emitted for personal agents only), and the next
+ * config push from anywhere reloads its plugins in the middle of a test. A
+ * reload that overlaps OpenClaw's channel health check restarts the gateway,
+ * and requests needing it answer 502 meanwhile.
+ *
+ * The push is asynchronous, so this waits (best effort) until OpenClaw has
+ * settled. A suite that dispatches next still gates with `waitForOpenClawStable`.
+ */
+async function applyAgentOwnership(agentId: string, name: string): Promise<void> {
+  const res = await pinchyPatch(`/api/agents/${agentId}`, { name });
+  if (!res.ok) {
+    throw new Error(`applyAgentOwnership failed: ${res.status} ${await res.text()}`);
+  }
+  await settleOpenClawBestEffort(
+    () => fetch(`${PINCHY_URL}/api/health/openclaw`),
+    "[agent ownership]",
+    // A gateway restart caused by that overlap starts seconds after the reload.
+    { stableForMs: 10_000 }
+  );
+}
+
+/**
+ * Make an existing agent SHARED and "all"-visibility, so a second member user
+ * can access it. There is no product API for this flip, hence the direct SQL
+ * write followed by `applyAgentOwnership`. Requires `login()`.
  */
 export async function makeAgentShared(agentId: string): Promise<void> {
   const dbUrl = process.env.DATABASE_URL || stackDbUrl(5434);
   const { default: postgres } = await import("postgres");
   const sql = postgres(dbUrl);
+  let name: string;
   try {
-    await sql`
+    const rows = await sql<{ name: string }[]>`
       UPDATE agents
       SET is_personal = false, visibility = 'all', owner_id = NULL
       WHERE id = ${agentId}
+      RETURNING name
     `;
+    name = rows[0].name;
   } finally {
     await sql.end();
   }
+  await applyAgentOwnership(agentId, name);
 }
 
 /**
@@ -717,24 +746,30 @@ export async function makeAgentShared(agentId: string): Promise<void> {
  * connecting a bot to a NON-personal agent when no main bot exists yet, and the
  * seeded Smithers agent IS the main bot. Since `makeAgentShared` persists, a
  * prior run can leave Smithers shared — call this FIRST so connectBot succeeds,
- * then flip to shared again. Returns the admin id used as owner.
+ * then flip to shared again. Requires `login()`. Returns the admin id used as
+ * owner.
  */
 export async function setAgentPersonalOwnedByAdmin(agentId: string): Promise<string> {
   const dbUrl = process.env.DATABASE_URL || stackDbUrl(5434);
   const { default: postgres } = await import("postgres");
   const sql = postgres(dbUrl);
+  let adminId: string | undefined;
+  let name: string;
   try {
     const admins = await sql<{ id: string }[]>`SELECT id FROM "user" WHERE role = 'admin' LIMIT 1`;
-    const adminId = admins[0]?.id;
-    await sql`
+    adminId = admins[0]?.id;
+    const rows = await sql<{ name: string }[]>`
       UPDATE agents
       SET is_personal = true, visibility = 'restricted', owner_id = ${adminId ?? null}
       WHERE id = ${agentId}
+      RETURNING name
     `;
-    return adminId ?? "";
+    name = rows[0].name;
   } finally {
     await sql.end();
   }
+  await applyAgentOwnership(agentId, name);
+  return adminId ?? "";
 }
 
 /**
