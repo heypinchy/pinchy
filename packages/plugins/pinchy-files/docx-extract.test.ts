@@ -17,6 +17,7 @@ import {
 } from "docx";
 import mammoth from "mammoth";
 import {
+  DOCX_READER_HEAP_MB,
   DocxReaderOutOfMemoryError,
   extractDocxText,
   MAX_DOCX_EXTRACTED_TEXT_BYTES,
@@ -422,6 +423,19 @@ describe("extractDocxText — a reader that dies is not a verdict on the documen
     const err = await failure(extractDocxText(docx(), { childEntry }));
     expect(err).not.toBeInstanceOf(DocxReaderOutOfMemoryError);
     expect(err.message).toMatch(/killed/);
+  });
+
+  it("caps both generations of the child's heap", async () => {
+    const childEntry = stub(
+      "flags",
+      `process.send({ type: "ready" });
+       process.once("message", () =>
+         process.send({ type: "result", text: process.execArgv.join(" ") }, () => process.exit(0))
+       );`
+    );
+    const { text } = await extractDocxText(docx(), { childEntry });
+    expect(text).toContain(`--max-old-space-size=${DOCX_READER_HEAP_MB}`);
+    expect(text).toContain("--max-semi-space-size=16");
   });
 
   it("reports a child that exits before it is ready as a reader that could not start", async () => {

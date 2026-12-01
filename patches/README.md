@@ -46,7 +46,10 @@ proposing the guard reorder is pending.
 
 **What:** lets the `caps` client option through to the `connect` handshake
 (`caps: this.options.caps || []` instead of a hard-coded `caps: []`), and adds
-`caps?: string[]` to `OpenClawClientOptions`.
+`caps?: string[]` to `OpenClawClientOptions`. Also ends a connection once: a
+socket's `error` and `close` are one end, a socket that was open ends with its
+`close`, and a socket a newer `connect()` replaced ends without touching the
+new connection.
 
 **Why:** OpenClaw 2026.9 hands a plugin approval only to a gateway client that
 announced it can take one — the `plugin-approvals` capability, or one of
@@ -56,10 +59,19 @@ request on the spot, and each tool call pinchy-approvals gates fails with
 "Plugin approval unavailable (no approval route)". Pinchy's options live in
 `packages/web/src/server/openclaw-client-options.ts`.
 
+Node's own WebSocket (undici 7, Node 24) reports a connection that is refused
+or cut as `error` and then `close`; undici 6 (Node 22) sent only one of the
+two for those. Unpatched, the client reconnects on each, so a gateway that dies leaves
+two connections, the next time four, every event is handled once per
+connection, and a client without an `error` listener throws.
+
 **Regression guard:** `packages/web/src/__tests__/server/openclaw-client-options.test.ts`
 connects the real client to a fake gateway and asserts the handshake carries
-`caps: ["plugin-approvals"]`. It goes red on the unpatched dependency.
+`caps: ["plugin-approvals"]`;
+`packages/web/src/__tests__/server/openclaw-client-reconnect.test.ts` cuts and
+refuses its connection and counts what reconnects. Both go red on the
+unpatched dependency.
 
-**Remove when:** openclaw-node ships a release with a `caps` option (we
-maintain it). Then bump to that version, delete this patch and its
-`pnpm.patchedDependencies` entry, and keep the test as a guard.
+**Remove when:** openclaw-node ships a release with a `caps` option that also
+ends a connection once (we maintain it). Then bump to that version, delete this
+patch and its `pnpm.patchedDependencies` entry, and keep the tests as guards.

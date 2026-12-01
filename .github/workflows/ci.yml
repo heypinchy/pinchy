@@ -104,7 +104,7 @@ jobs:
 
   # The two images are built by a MATRIX (one runner each), not as two steps of
   # one job. They are genuinely independent — both start `FROM
-  # mirror.gcr.io/library/node:22-slim` and neither `COPY --from`s the other —
+  # mirror.gcr.io/library/node:24-slim` and neither `COPY --from`s the other —
   # and building them serially put their two ~10 min builds end-to-end on the
   # critical path of all 11 downstream Docker/E2E jobs (measured: 20m06 on a
   # cold cache, run 29559529435). Two runners build them in true parallel, which
@@ -578,7 +578,7 @@ jobs:
 
       - uses: actions/setup-node@v6
         with:
-          node-version: 22
+          node-version-file: .nvmrc
 
       - name: Verify private key matches public key
         env:

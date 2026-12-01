@@ -304,6 +304,7 @@ import {
   trackConfigPushStarted,
   trackConfigPushSettled,
   scheduleShrinkResume,
+  SHRINK_RESUME_DELAY_MS,
 } from "@/lib/openclaw-config/push-state";
 import { db } from "@/db";
 import { getSetting } from "@/lib/settings";
@@ -4916,6 +4917,48 @@ describe("regenerateOpenClawConfig", () => {
       expect(mockConfigApply).toHaveBeenCalledTimes(1);
       expect(String(mockConfigApply.mock.calls[0][0])).toContain('"FRESH"');
       expect(String(mockConfigApply.mock.calls[0][0])).not.toContain('"STALE"');
+    });
+
+    it("a push parked since an earlier test queues no follow-up in the next one", async () => {
+      // The other half of that leak. The parked coroutine no longer applies, but
+      // waking superseded it still owed its change a follow-up regenerate — in
+      // the later test's world. With the count the hook had just zeroed, the
+      // same wake took that test's push off it, so the follow-up ran at once and
+      // superseded the push: "queues a follow-up when OpenClaw was not
+      // connected" then never saw it fall back.
+      let releaseParkedGet!: (value: unknown) => void;
+      mockConfigGet
+        .mockImplementationOnce(
+          () =>
+            new Promise((resolve) => {
+              releaseParkedGet = resolve;
+            })
+        )
+        .mockImplementation(() => new Promise(() => {}));
+      mockGetClient.mockReturnValue({
+        config: { get: mockConfigGet, apply: mockConfigApply },
+      });
+      const resumeStale = vi.fn();
+      vi.useFakeTimers();
+
+      pushConfigInBackground(JSON.stringify({ env: { STALE: "1" } }), {
+        fullRegenerate: true,
+        resumeStrandedShrink: resumeStale,
+      });
+      await vi.advanceTimersByTimeAsync(0);
+
+      // The next test: the hooks run, then it pushes.
+      _supersedePendingPushes();
+      _resetConfigPushState();
+      pushConfigInBackground(JSON.stringify({ env: { FRESH: "2" } }));
+
+      releaseParkedGet({ hash: "h-stale" });
+      // Past every re-check a queued follow-up would spend waiting for pushes.
+      await vi.advanceTimersByTimeAsync(SHRINK_RESUME_DELAY_MS * 100);
+
+      expect(getPendingConfigPushCount()).toBe(1);
+      expect(resumeStale).not.toHaveBeenCalled();
+      expect(undeliveredConfigChange()).toBe(false);
     });
 
     it("applies config via config.apply even when OC in-memory config and file both lack meta (no obsolete meta-guard)", async () => {

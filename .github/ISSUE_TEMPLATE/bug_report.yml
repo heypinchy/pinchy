@@ -39,7 +39,7 @@ body:
       description: Your setup details
       placeholder: |
         - OS: macOS 15.3 / Ubuntu 24.04 / Windows 11
-        - Node: v22.x
+        - Node: v24.x
         - Pinchy: v0.1.0
         - OpenClaw: v2026.2.x
     validations:

@@ -1,4 +1,5 @@
 import { defineConfig } from "@playwright/test";
+import { e2eDbUrl } from "./e2e/shared/e2e-db";
 
 export default defineConfig({
   testDir: "./e2e",
@@ -38,8 +39,7 @@ export default defineConfig({
     // not write the AUDIT_HMAC_SECRET value" — a warning that matters in
     // production, here only noise. A fresh directory per run, so nothing
     // (key file, domain-lock flag) carries over from an earlier run.
-    command:
-      "rm -rf /tmp/pinchy-e2e-keys && mkdir -p /tmp/pinchy-e2e-keys && ENCRYPTION_KEY_DIR=/tmp/pinchy-e2e-keys DATABASE_URL=postgresql://pinchy:pinchy_dev@localhost:5433/pinchy_test BETTER_AUTH_SECRET=test-secret-for-e2e-at-least-32chars ENCRYPTION_KEY=0000000000000000000000000000000000000000000000000000000000000001 AUDIT_HMAC_SECRET=deadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeef WORKSPACE_BASE_PATH=/tmp/pinchy-test-workspaces OPENCLAW_CONFIG_PATH=/tmp/pinchy-e2e-config/openclaw.json OPENCLAW_DATA_PATH=/tmp/pinchy-e2e-config OPENCLAW_SECRETS_PATH=/tmp/pinchy-e2e-secrets/secrets.json PORT=7778 node -r ./server-preload.cjs --import tsx server.ts",
+    command: `rm -rf /tmp/pinchy-e2e-keys && mkdir -p /tmp/pinchy-e2e-keys && ENCRYPTION_KEY_DIR=/tmp/pinchy-e2e-keys DATABASE_URL=${e2eDbUrl()} BETTER_AUTH_SECRET=test-secret-for-e2e-at-least-32chars ENCRYPTION_KEY=0000000000000000000000000000000000000000000000000000000000000001 AUDIT_HMAC_SECRET=deadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeef WORKSPACE_BASE_PATH=/tmp/pinchy-test-workspaces OPENCLAW_CONFIG_PATH=/tmp/pinchy-e2e-config/openclaw.json OPENCLAW_DATA_PATH=/tmp/pinchy-e2e-config OPENCLAW_SECRETS_PATH=/tmp/pinchy-e2e-secrets/secrets.json PORT=7778 node -r ./server-preload.cjs --import tsx server.ts`,
     // `helpers.ts` seeds `default_provider=anthropic` with a fake key, so the
     // first `/api/templates` render calls the REAL api.anthropic.com from the
     // runner and waits out DNS + TLS + a 401 before falling back to the offline
@@ -67,6 +67,13 @@ export default defineConfig({
       PINCHY_PROVIDER_BASEURL_OPENAI: "http://127.0.0.1:1",
       PINCHY_PROVIDER_BASEURL_GOOGLE: "http://127.0.0.1:1",
       PINCHY_PROVIDER_BASEURL_OLLAMA_CLOUD: "http://127.0.0.1:1",
+      // About two minutes in, the dev server writes Turbopack's filesystem cache
+      // to disk. On a CI runner that takes 10 to 21 seconds, and requests can
+      // hang until it is done: `09-groups` waited 8.6s for a GET /api/users that
+      // had just answered in 123ms, and failed on a page still saying
+      // "Loading..." (run 46641908031). Nothing reads this cache afterwards, as
+      // every CI run starts from a fresh checkout, so don't write it.
+      PINCHY_DEV_FILESYSTEM_CACHE: "off",
     },
     port: 7778,
     reuseExistingServer: false,

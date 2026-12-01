@@ -60,7 +60,7 @@ jobs:
       #
       # This is defense-in-depth, NOT the primary mechanism: every `FROM` in
       # Dockerfile.pinchy / Dockerfile.openclaw already names
-      # mirror.gcr.io/library/node:22-slim explicitly. It catches the next
+      # mirror.gcr.io/library/node:24-slim explicitly. It catches the next
       # `FROM` that forgets the prefix, and any transitive docker.io ref.
       #
       # The input is `buildkitd-config-inline`, NOT `config-inline` — the

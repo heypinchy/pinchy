@@ -106,7 +106,7 @@ const HOSTNAME =
  * that resolvers disagree on. The guard used to check a normalised copy
  * (trimmed, brackets and anything after a `%` dropped): `a%b.attacker.test`
  * was checked as `a`, `[a.attacker.test` as `a.attacker.test`. glibc and
- * c-ares (our node:22-slim images) refuse the raw strings; musl, measured,
+ * c-ares (our node:24-slim images) refuse the raw strings; musl, measured,
  * queries them and connects to the answer. So: a hostname, or a bare IP
  * literal. No brackets (neither client strips them), no zone ID (an interface
  * on Pinchy's own host means nothing for a remote mail server), no raw Unicode
