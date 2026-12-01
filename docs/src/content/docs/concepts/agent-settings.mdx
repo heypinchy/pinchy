@@ -150,7 +150,7 @@ When visibility is set to **Restricted**, a group picker appears listing all gro
 
 The Telegram tab lets admins connect a Telegram bot directly to this agent, so users can chat with the agent from their phone. Each agent can have its own bot with its own Telegram username.
 
-The main Pinchy bot must be set up first via **Settings → Telegram** — users link their Telegram accounts once via the main bot and can then message any bot they have permission to use. For Smithers, this tab shows the shared main bot status; to remove it, use "Remove Telegram for everyone" in **Settings → Telegram**. For other agents, the tab shows a token field and a Connect button.
+The main Pinchy bot must be set up first via **Settings → Telegram** — users link their Telegram accounts once via the main bot and can then message any bot they have permission to use. The tab works the same for every agent: a token field and a Connect button while no bot is connected, the bot's status and a Disconnect button once one is. Smithers is the one agent you can connect before the main bot exists, because its bot is the main bot. Connecting and disconnecting take an admin. To disconnect every bot and unlink all users at once, use "Remove Telegram for everyone" in **Settings → Telegram**.
 
 For the full flow including BotFather setup and account linking, see [Set Up Telegram](/guides/telegram-setup/).
 

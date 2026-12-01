@@ -162,6 +162,17 @@ describe("deleting an agent", () => {
     expect(auditedDetail("agent.deleted")).toMatchObject({ channelLinksCleared: 0 });
   });
 
+  it("doesn't take a leftover conflict marker for a bot", async () => {
+    // Other bot settings can outlive the token; only the token is the bot.
+    const agent = await seedAgent();
+    await setSetting(`telegram_conflict_disabled:${agent.id}`, "conflict");
+    await seedLink();
+
+    await deleteAgentAsAdmin(agent.id);
+
+    expect(await telegramLinkCount()).toBe(1);
+  });
+
   it("keeps the links when the deletion rolls back", async () => {
     const agent = await seedAgent();
     await seedBot(agent.id);
