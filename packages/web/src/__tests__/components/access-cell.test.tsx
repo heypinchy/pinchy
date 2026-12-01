@@ -25,4 +25,23 @@ describe("AccessCell", () => {
     expect(unselected).toHaveClass("text-muted-foreground");
     expect(unselected).not.toHaveClass("inset-ring");
   });
+
+  // Icons need 3:1 against their own tinted fill (WCAG 1.4.11). On white,
+  // amber-600 reaches 2.85:1 and the primary orange 2.5:1.
+  it("draws the selected 'Ask first' icon in a dark enough amber", () => {
+    render(<AccessCell value="ask" onChange={() => {}} label="delete account.move" />);
+
+    expect(screen.getByRole("radio", { name: /Ask first/ })).toHaveClass(
+      "text-amber-700",
+      "dark:text-amber-400"
+    );
+  });
+
+  it("draws the selected 'Allowed' icon in the accent orange", () => {
+    render(<AccessCell value="allow" onChange={() => {}} label="delete account.move" />);
+    const selected = screen.getByRole("radio", { name: /Allowed — the agent/ });
+
+    expect(selected).toHaveClass("text-primary-accent");
+    expect(selected).not.toHaveClass("text-primary");
+  });
 });

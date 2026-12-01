@@ -89,6 +89,15 @@ describe("TelegramLinkSettings", () => {
     expect(screen.getByRole("button", { name: /Unlink/i })).toBeInTheDocument();
   });
 
+  // White 12px text needs 4.5:1. On green-600 it is 3.22:1, on green-700 4.95:1.
+  it("keeps the 'Linked' badge readable", async () => {
+    global.fetch = mockFetch({ linked: true, channelUserId: "12345" }, []);
+
+    render(<TelegramLinkSettings isAdmin={false} />);
+
+    expect(await screen.findByText("Linked")).toHaveClass("bg-green-700", "text-white");
+  });
+
   it("shows AgentTelegramSettings when admin clicks setup button", async () => {
     global.fetch = mockFetch(
       { linked: false },
