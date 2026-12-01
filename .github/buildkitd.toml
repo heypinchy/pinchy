@@ -1,0 +1,21 @@
+# Registry mirrors for every `docker/setup-buildx-action` builder. Such a
+# builder runs BuildKit in its own container, so the daemon settings made by
+# .github/actions/docker-mirror do not reach it.
+#
+# BuildKit asks the `mirrors` of a table in order and the table's own registry
+# last, and moves on to the next host when one answers 429 Too Many Requests.
+# release.yml carries a copy of these settings inline; the guard in
+# scripts/lib/base-image-mirror.test.mjs keeps the two identical.
+
+# docker.io references (the `# syntax=` frontend, a FROM without a prefix) go
+# through the mirror first, which spares Docker Hub's pull rate limit.
+[registry."docker.io"]
+  mirrors = ["mirror.gcr.io"]
+
+# Our Dockerfiles name mirror.gcr.io directly. Without a second host, one
+# rate-limited request fails the build: main lost both image builds to a single
+# 429 on 2026-12-01. mirror.gcr.io has to be listed first itself, otherwise
+# BuildKit would ask Docker Hub before it. The Docker Hub fallback is anonymous
+# in these jobs and can itself be rate-limited.
+[registry."mirror.gcr.io"]
+  mirrors = ["mirror.gcr.io", "registry-1.docker.io"]
