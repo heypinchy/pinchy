@@ -66,7 +66,7 @@ export function DiskSpaceBanner({ isAdmin }: { isAdmin: boolean }) {
     <div
       role="alert"
       data-testid="disk-space-banner"
-      className="relative px-8 py-2 text-sm text-center bg-amber-500 text-white"
+      className="relative px-8 py-2 text-sm text-center bg-amber-500 text-amber-950"
     >
       Your server is running low on disk space: {freeGb} GB free. The knowledge-base index,
       converted documents and Docker images all grow there, and the next upgrade needs about 10 GB

@@ -52,6 +52,15 @@ describe("BudgetBanner", () => {
     );
   });
 
+  // White on amber-500 is about 2.1:1, below WCAG AA's 4.5:1 (#1300).
+  it("sets dark text on its amber fill once a budget is used up", async () => {
+    budgets([{ ...base, id: "b2", agent: null, spentUsd: 101, state: "exceeded" }]);
+
+    render(<BudgetBanner isAdmin />);
+
+    expect(await screen.findByRole("alert")).toHaveClass("bg-amber-500", "text-amber-950");
+  });
+
   it("shows nothing while every budget is below its warning line", async () => {
     budgets([{ ...base, id: "b1", agent: null, spentUsd: 10, state: "ok" }]);
 

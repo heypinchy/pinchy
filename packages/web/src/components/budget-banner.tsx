@@ -84,7 +84,7 @@ export function BudgetBanner({ isAdmin }: { isAdmin: boolean }) {
           role="alert"
           className={`relative px-8 py-2 text-sm text-center ${
             budget.state === "exceeded"
-              ? "bg-amber-500 text-white"
+              ? "bg-amber-500 text-amber-950"
               : "bg-muted text-foreground border-b"
           }`}
         >
