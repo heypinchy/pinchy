@@ -70,7 +70,7 @@ import { Progress } from "@/components/ui/progress";
 import type { PendingUpload } from "@/hooks/use-ws-runtime";
 import { RetryButton } from "@/components/chat/retry-button";
 import { GatedRetry } from "@/components/chat/gated-retry";
-import { getDraft, saveDraft, draftKey } from "@/lib/draft-store";
+import { getDraft, saveDraft, draftKey, type Draft } from "@/lib/draft-store";
 import { useShareIntake } from "@/components/share/use-share-intake";
 import { useRouter } from "next/navigation";
 import { toast } from "sonner";
@@ -343,6 +343,12 @@ export const ThreadWelcome: FC = () => {
  * `persist` behind a `restored` flag and only subscribe once restore has settled,
  * so a notification fired while attachments are still being re-added can never
  * write a partial file set back over the complete stored draft.
+ *
+ * `aui.subscribe` is a root subscription: it fires on ANY runtime state change (a
+ * run starting, a message arriving), not just on composer edits. The stored text is
+ * shared by every tab on this chat, so `persist` writes only when this composer
+ * differs from what it last restored or saved. Without that, a tab nobody is typing
+ * in would replace, or delete, the draft being typed in another one.
  */
 export const DraftPersistence: FC = () => {
   const agentId = useContext(AgentIdContext);
@@ -359,13 +365,22 @@ export const DraftPersistence: FC = () => {
     let restored = false;
     let unsubscribe: (() => void) | undefined;
 
+    // What this composer last restored or saved, i.e. the state that needs no write.
+    let known: Draft = { text: "", files: [] };
+
     const persist = () => {
       if (!restored) return; // never clobber the stored draft mid-restore
       const state = composerRuntime.getState();
       const files = state.attachments
         .filter((a): a is typeof a & { file: File } => "file" in a && a.file instanceof File)
         .map((a) => a.file);
-      saveDraft(key, { text: state.text, files });
+      const unchanged =
+        state.text === known.text &&
+        files.length === known.files.length &&
+        files.every((file, i) => file === known.files[i]);
+      if (unchanged) return;
+      known = { text: state.text, files };
+      saveDraft(key, known);
     };
 
     // Restore this chat's draft, then start persisting. With no attachments this
@@ -375,6 +390,7 @@ export const DraftPersistence: FC = () => {
     const restore = async () => {
       const draft = getDraft(key);
       if (draft) {
+        known = draft;
         composerRuntime.setText(draft.text);
         for (const file of draft.files) {
           await composerRuntime.addAttachment(file);

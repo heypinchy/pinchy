@@ -70,10 +70,13 @@ const CaptureComposer: FC = () => {
 // runtime created per (agent, chat). Each mount gets its OWN runtime, exactly
 // like production where switching chats remounts <Chat> against that chat's
 // background runtime.
-const Harness: FC<{ chatId: string | null }> = ({ chatId }) => {
+const Harness: FC<{ chatId: string | null; isRunning?: boolean }> = ({
+  chatId,
+  isRunning = false,
+}) => {
   const runtime = useExternalStoreRuntime({
     messages: [] as ThreadMessageLike[],
-    isRunning: false,
+    isRunning,
     convertMessage: (m: ThreadMessageLike) => m,
     onNew: async () => {},
     adapters: { attachments: testAttachmentAdapter },
@@ -181,5 +184,74 @@ describe("DraftPersistence (per-chat composer draft)", () => {
     const stored = getDraft(draftKey(AGENT, "chat-a"));
     expect(stored?.files).toHaveLength(1);
     expect(stored?.text).toBe("see attached");
+  });
+
+  // Two tabs on one chat share the durable text but not a composer. A tab nobody
+  // is typing in still gets runtime notifications (a run starting or ending, a
+  // message arriving), and none of those may write its own, older composer back.
+  describe("while another tab holds a newer draft", () => {
+    const key = draftKey(AGENT, "chat-a");
+
+    it("keeps that draft when unrelated runtime state changes over an empty composer", () => {
+      const { rerender } = render(<Harness chatId="chat-a" />);
+      saveDraft(key, { text: "typed in the other tab", files: [] });
+
+      act(() => rerender(<Harness chatId="chat-a" isRunning />));
+
+      expect(getDraft(key)?.text).toBe("typed in the other tab");
+    });
+
+    it("keeps that draft when unrelated runtime state changes over a restored composer", () => {
+      saveDraft(key, { text: "older", files: [] });
+      const { rerender } = render(<Harness chatId="chat-a" />);
+      saveDraft(key, { text: "newer, from the other tab", files: [] });
+
+      act(() => rerender(<Harness chatId="chat-a" isRunning />));
+
+      expect(getDraft(key)?.text).toBe("newer, from the other tab");
+    });
+
+    it("keeps that draft when unrelated runtime state changes after typing stopped", () => {
+      const { rerender } = render(<Harness chatId="chat-a" />);
+      type("typed here first");
+      saveDraft(key, { text: "newer, from the other tab", files: [] });
+
+      act(() => rerender(<Harness chatId="chat-a" isRunning />));
+
+      expect(getDraft(key)?.text).toBe("newer, from the other tab");
+    });
+
+    it("keeps that draft when an idle composer unmounts", () => {
+      const { unmount } = render(<Harness chatId="chat-a" />);
+      saveDraft(key, { text: "typed in the other tab", files: [] });
+
+      unmount();
+
+      expect(getDraft(key)?.text).toBe("typed in the other tab");
+    });
+
+    it("keeps that draft when unrelated runtime state changes over a restored attachment", async () => {
+      const file = new File(["data"], "report.pdf", { type: "application/pdf" });
+      saveDraft(key, { text: "older", files: [file] });
+      const { rerender } = render(<Harness chatId="chat-a" />);
+      await waitFor(() => {
+        expect(composerApi!.composer.getState().attachments).toHaveLength(1);
+      });
+      saveDraft(key, { text: "newer, from the other tab", files: [] });
+
+      act(() => rerender(<Harness chatId="chat-a" isRunning />));
+
+      expect(getDraft(key)?.text).toBe("newer, from the other tab");
+    });
+
+    it("still saves what is typed here next", () => {
+      const { rerender } = render(<Harness chatId="chat-a" />);
+      saveDraft(key, { text: "typed in the other tab", files: [] });
+      act(() => rerender(<Harness chatId="chat-a" isRunning />));
+
+      type("typed here last");
+
+      expect(getDraft(key)?.text).toBe("typed here last");
+    });
   });
 });
