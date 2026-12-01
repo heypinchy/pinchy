@@ -70,7 +70,7 @@ import { Progress } from "@/components/ui/progress";
 import type { PendingUpload } from "@/hooks/use-ws-runtime";
 import { RetryButton } from "@/components/chat/retry-button";
 import { GatedRetry } from "@/components/chat/gated-retry";
-import { getDraft, saveDraft, draftKey } from "@/lib/draft-store";
+import { getDraft, saveDraft, draftKey, type Draft } from "@/lib/draft-store";
 import { useShareIntake } from "@/components/share/use-share-intake";
 import { useRouter } from "next/navigation";
 import { toast } from "sonner";
@@ -359,13 +359,25 @@ export const DraftPersistence: FC = () => {
     let restored = false;
     let unsubscribe: (() => void) | undefined;
 
+    // What this tab last knew the draft to be. `aui.subscribe` fires on every
+    // store change (each streamed delta included), and localStorage is shared
+    // between tabs, so writing without a composer change of our own would
+    // overwrite or delete the draft another tab saved for this chat.
+    let known: Draft = getDraft(key) ?? { text: "", files: [] };
+
     const persist = () => {
       if (!restored) return; // never clobber the stored draft mid-restore
       const state = composerRuntime.getState();
       const files = state.attachments
         .filter((a): a is typeof a & { file: File } => "file" in a && a.file instanceof File)
         .map((a) => a.file);
-      saveDraft(key, { text: state.text, files });
+      const unchanged =
+        state.text === known.text &&
+        files.length === known.files.length &&
+        files.every((file, i) => file === known.files[i]);
+      if (unchanged) return;
+      known = { text: state.text, files };
+      saveDraft(key, known);
     };
 
     // Restore this chat's draft, then start persisting. With no attachments this
@@ -373,10 +385,9 @@ export const DraftPersistence: FC = () => {
     // can type; attachments add a short async window during which persist stays a
     // no-op (guarded above).
     const restore = async () => {
-      const draft = getDraft(key);
-      if (draft) {
-        composerRuntime.setText(draft.text);
-        for (const file of draft.files) {
+      if (known.text || known.files.length > 0) {
+        composerRuntime.setText(known.text);
+        for (const file of known.files) {
           await composerRuntime.addAttachment(file);
           if (cancelled) return;
         }

@@ -57,6 +57,11 @@ const testAttachmentAdapter: AttachmentAdapter = {
   async remove() {},
 };
 
+const NO_MESSAGES: ThreadMessageLike[] = [];
+const INCOMING_MESSAGE: ThreadMessageLike[] = [
+  { id: "m1", role: "assistant", content: [{ type: "text", text: "hi" }] },
+];
+
 let composerApi: AssistantClient | null = null;
 const CaptureComposer: FC = () => {
   const composer = useAui();
@@ -70,13 +75,17 @@ const CaptureComposer: FC = () => {
 // runtime created per (agent, chat). Each mount gets its OWN runtime, exactly
 // like production where switching chats remounts <Chat> against that chat's
 // background runtime.
-const Harness: FC<{ chatId: string | null }> = ({ chatId }) => {
+const Harness: FC<{
+  chatId: string | null;
+  messages?: ThreadMessageLike[];
+  attachments?: AttachmentAdapter;
+}> = ({ chatId, messages = NO_MESSAGES, attachments = testAttachmentAdapter }) => {
   const runtime = useExternalStoreRuntime({
-    messages: [] as ThreadMessageLike[],
+    messages,
     isRunning: false,
     convertMessage: (m: ThreadMessageLike) => m,
     onNew: async () => {},
-    adapters: { attachments: testAttachmentAdapter },
+    adapters: { attachments },
   });
   return (
     <AgentIdContext.Provider value={AGENT}>
@@ -161,6 +170,87 @@ describe("DraftPersistence (per-chat composer draft)", () => {
 
     expect(composerApi!.composer.getState().text).toBe("");
     expect(getDraft(draftKey(AGENT, "chat-a"))).toBeUndefined();
+  });
+
+  // localStorage is shared between tabs, so a tab may only write a chat's draft
+  // when its OWN composer changed. Saving through the store stands in for a
+  // second tab of the same chat.
+  it("leaves another tab's draft alone when a message arrives", async () => {
+    const { rerender } = render(<Harness chatId="chat-a" />);
+    saveDraft(draftKey(AGENT, "chat-a"), { text: "typed in another tab", files: [] });
+
+    await act(async () => {
+      rerender(<Harness chatId="chat-a" messages={INCOMING_MESSAGE} />);
+    });
+
+    expect(composerApi!.thread.getState().messages).toHaveLength(1);
+    expect(getDraft(draftKey(AGENT, "chat-a"))?.text).toBe("typed in another tab");
+  });
+
+  it("leaves another tab's draft alone when this chat closes untouched", () => {
+    const { unmount } = render(<Harness chatId="chat-a" />);
+    saveDraft(draftKey(AGENT, "chat-a"), { text: "typed in another tab", files: [] });
+
+    unmount();
+
+    expect(getDraft(draftKey(AGENT, "chat-a"))?.text).toBe("typed in another tab");
+  });
+
+  it("saves a change made right before the chat closes", () => {
+    const { unmount } = render(<Harness chatId="chat-a" />);
+
+    act(() => {
+      composerApi!.composer.setText("last words");
+      unmount();
+    });
+
+    expect(getDraft(draftKey(AGENT, "chat-a"))?.text).toBe("last words");
+  });
+
+  it("saves attachments as they are added and removed", async () => {
+    render(<Harness chatId="chat-a" />);
+
+    await act(async () => {
+      await composerApi!.composer.addAttachment(
+        new File(["data"], "report.pdf", { type: "application/pdf" })
+      );
+    });
+    expect(getDraft(draftKey(AGENT, "chat-a"))?.files).toHaveLength(1);
+
+    await act(async () => {
+      await composerApi!.composer.clearAttachments();
+    });
+    expect(getDraft(draftKey(AGENT, "chat-a"))).toBeUndefined();
+  });
+
+  it("saves what was typed while attachments were still being restored", async () => {
+    const file = new File(["data"], "report.pdf", { type: "application/pdf" });
+    saveDraft(draftKey(AGENT, "chat-a"), { text: "see attached", files: [file] });
+    let finishAdd!: () => void;
+    const addFinished = new Promise<void>((resolve) => {
+      finishAdd = resolve;
+    });
+    const slowAdapter: AttachmentAdapter = {
+      ...testAttachmentAdapter,
+      async add({ file }) {
+        await addFinished;
+        return (await testAttachmentAdapter.add({ file })) as PendingAttachment;
+      },
+    };
+    const { unmount } = render(<Harness chatId="chat-a" attachments={slowAdapter} />);
+
+    type("see attached, page 2");
+    await act(async () => {
+      finishAdd();
+    });
+    await waitFor(() => {
+      expect(composerApi!.composer.getState().attachments).toHaveLength(1);
+    });
+    unmount();
+
+    const stored = getDraft(draftKey(AGENT, "chat-a"));
+    expect(stored?.text).toBe("see attached, page 2");
+    expect(stored?.files).toHaveLength(1);
   });
 
   it("restores a file attachment without clobbering the stored draft mid-restore", async () => {
