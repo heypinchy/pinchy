@@ -219,7 +219,13 @@ function runChild(request: DocxReaderRequest, options: DocxExtractOptions): Prom
     let child: ChildProcess;
     try {
       child = fork(options.childEntry ?? CHILD_ENTRY, [], {
-        execArgv: ["--disable-warning=ExperimentalWarning", `--max-old-space-size=${heapMb}`],
+        execArgv: [
+          "--disable-warning=ExperimentalWarning",
+          `--max-old-space-size=${heapMb}`,
+          // The young generation is not part of that cap. Node 24 raised its
+          // default from 16 to 64 MB; the figures above were measured at 16.
+          "--max-semi-space-size=16",
+        ],
         env: childEnv(),
         stdio: ["ignore", "ignore", "pipe", "ipc"],
         // Structured clone: the document goes over as bytes, not as JSON.
