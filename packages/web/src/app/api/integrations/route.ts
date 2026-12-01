@@ -5,6 +5,7 @@ import { db } from "@/db";
 import { integrationConnections } from "@/db/schema";
 import { encrypt, decrypt } from "@/lib/encryption";
 import { deferAuditLog } from "@/lib/audit-deferred";
+import { scrubEmails } from "@/lib/scrub-emails";
 import { validateExternalUrl } from "@/lib/integrations/url-validation";
 import { maskConnectionCredentials } from "@/lib/integrations/mask-credentials";
 import { parseRequestBody } from "@/lib/api-validation";
@@ -99,7 +100,7 @@ export const POST = withAdmin(async (request, _ctx, session) => {
     actorId: session.user.id!,
     eventType: "integration.created",
     resource: `integration:${connection.id}`,
-    detail: { type, name },
+    detail: { type, name: scrubEmails(name) },
     outcome: "success",
   });
 

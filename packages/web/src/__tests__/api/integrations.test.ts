@@ -564,6 +564,27 @@ describe("POST /api/integrations", () => {
     );
   });
 
+  it("keeps an email address in the connection name out of the create audit row", async () => {
+    const { POST } = await import("@/app/api/integrations/route");
+
+    const request = makeRequest("/api/integrations", {
+      method: "POST",
+      body: JSON.stringify({
+        type: "odoo",
+        name: "Odoo jane@example.com",
+        credentials: validCredentials,
+      }),
+    });
+    await POST(request, routeContext());
+
+    expect(mockAppendAuditLog).toHaveBeenCalledWith(
+      expect.objectContaining({
+        eventType: "integration.created",
+        detail: { type: "odoo", name: "Odoo <email-redacted>" },
+      })
+    );
+  });
+
   it("still returns 201 and emits a structured failure signal when the deferred audit write fails (#231)", async () => {
     const { POST } = await import("@/app/api/integrations/route");
     const { getAuditWriteFailedCount, resetAuditWriteFailedCount } =
