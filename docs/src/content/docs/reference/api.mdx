@@ -2071,7 +2071,7 @@ Get the Telegram bot configuration for an agent. Open to admins for any agent th
 **Errors:**
 
 - `401` — not authenticated
-- `403` — you can see the agent, but you are neither an admin nor the owner of this personal agent
+- `403` — you can see the agent, but you are neither an admin nor the owner of this personal agent. Also answered, with `code: "personal_agent_disabled"`, to an owner whose personal agent is paused by the member-access settings
 - `404` — agent not found or not visible to you, including another user's personal agent (admins cannot reach those either)
 
 ### `POST /api/agents/:agentId/channels/telegram`

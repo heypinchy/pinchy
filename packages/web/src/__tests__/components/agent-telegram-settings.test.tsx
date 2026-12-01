@@ -277,7 +277,7 @@ describe("AgentTelegramSettings", () => {
 
       expect(await screen.findByRole("button", { name: "Disconnect" })).toBeInTheDocument();
       expect(screen.queryByRole("button", { name: /reconnect/i })).not.toBeInTheDocument();
-      expect(screen.getByText(/reconnecting it takes admin rights/i)).toBeInTheDocument();
+      expect(screen.getByText(/need admin rights to reconnect it yourself/i)).toBeInTheDocument();
     });
   });
 
@@ -303,6 +303,30 @@ describe("AgentTelegramSettings", () => {
     expect(await screen.findByRole("alertdialog")).toHaveTextContent(
       /last Telegram bot.*everyone/i
     );
+  });
+
+  it("says before disconnecting Smithers' bot that everyone's own Smithers goes with it", async () => {
+    // Every linked user reaches their own Smithers through this one bot, so
+    // "this agent" would understate what its owner is about to take away.
+    global.fetch = mockFetch({ configured: true, mainBotConfigured: true });
+
+    render(<AgentTelegramSettings agentId="smithers-1" isSmithers isAdmin={false} />);
+    await userEvent.click(await screen.findByRole("button", { name: "Disconnect" }));
+
+    expect(await screen.findByRole("alertdialog")).toHaveTextContent(
+      /everyone who chats with their own Smithers through it/i
+    );
+  });
+
+  it("speaks only of this agent when a shared agent's bot is disconnected", async () => {
+    global.fetch = mockFetch({ configured: true, mainBotConfigured: true });
+
+    render(<AgentTelegramSettings agentId="agent-1" isAdmin />);
+    await userEvent.click(await screen.findByRole("button", { name: "Disconnect" }));
+
+    const dialog = await screen.findByRole("alertdialog");
+    expect(dialog).toHaveTextContent(/chat with the agent via Telegram/i);
+    expect(dialog).not.toHaveTextContent(/own Smithers/i);
   });
 
   it("lets an admin disconnect an auto-disabled bot instead of reconnecting it", async () => {

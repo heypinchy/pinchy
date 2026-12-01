@@ -232,9 +232,10 @@ export function AgentTelegramSettings({
         <AlertDialogHeader>
           <AlertDialogTitle>Disconnect Telegram bot?</AlertDialogTitle>
           <AlertDialogDescription>
-            This will remove the Telegram bot connection for this agent. Users will no longer be
-            able to chat with the agent via Telegram. If this is the last Telegram bot,
-            everyone&apos;s account link is removed too.
+            {isSmithers
+              ? "This will disconnect Pinchy's main Telegram bot for everyone who chats with their own Smithers through it, not just for you."
+              : "This will remove the Telegram bot connection for this agent. Users will no longer be able to chat with the agent via Telegram."}{" "}
+            If this is the last Telegram bot, everyone&apos;s account link is removed too.
           </AlertDialogDescription>
         </AlertDialogHeader>
         <AlertDialogFooter>
@@ -267,7 +268,7 @@ export function AgentTelegramSettings({
           </div>
           <p className="text-sm text-muted-foreground">
             {isAdmin === false
-              ? "This bot token is being polled by another deployment. Reconnecting it takes admin rights, but you can disconnect it."
+              ? "This bot token is being polled by another deployment. You'd need admin rights to reconnect it yourself, but you can disconnect it."
               : "This bot token is being polled by another deployment. Reconnect once you've stopped it there or switched to a separate token."}
           </p>
           <div className="flex items-center gap-2">
