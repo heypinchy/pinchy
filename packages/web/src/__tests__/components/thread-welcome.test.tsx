@@ -21,7 +21,12 @@ vi.mock("@assistant-ui/react", () => ({
   ComposerPrimitive: {
     Root: ({ children, ...props }: any) => <div {...props}>{children}</div>,
     AttachmentDropzone: ({ children, ...props }: any) => <div {...props}>{children}</div>,
-    Input: (props: any) => <input {...props} />,
+    Input: ({ ...props }: any) => {
+      // These configure the primitive; the DOM element must not receive them.
+      delete props.cancelOnEscape;
+      delete props.addAttachmentOnPaste;
+      return <input {...props} />;
+    },
     Send: ({ children }: any) => <div>{children}</div>,
     Cancel: ({ children }: any) => <div>{children}</div>,
   },
