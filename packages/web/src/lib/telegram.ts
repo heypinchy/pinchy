@@ -94,19 +94,13 @@ export async function probeTelegramPollingConflict(token: string): Promise<{ con
 }
 
 /**
- * True when Pinchy's main Telegram bot is configured — i.e. when at least
- * one personal agent (Smithers) has a bot token set. Used as a precondition
- * for per-agent Telegram bot setup: users can only pair via the main bot,
- * so additional agent bots are unreachable without one.
- */
-/**
  * Bot tokens of live agents, keyed by agent id.
  *
  * A token stored for a soft-deleted agent is no bot: the config build skips
- * deleted agents, so nothing polls it. Such tokens exist from before deleting
- * an agent also removed its Telegram settings, and counting them would refuse
- * that same bot on another agent and keep the last real bot's removal from
- * clearing the channel links.
+ * deleted agents, so nothing polls it. Deleting an agent removes its token,
+ * and migration 0085 removed the ones left behind earlier. Should one remain
+ * anyway, counting it would refuse that same bot on another agent and keep the
+ * last real bot's removal from clearing the channel links.
  */
 export async function getLiveTelegramBotTokens(): Promise<Map<string, string>> {
   const liveAgents = await db.query.agents.findMany({
@@ -122,6 +116,12 @@ export async function getLiveTelegramBotTokens(): Promise<Map<string, string>> {
   return byAgent;
 }
 
+/**
+ * True when Pinchy's main Telegram bot is configured — i.e. when at least
+ * one personal agent (Smithers) has a bot token set. Used as a precondition
+ * for per-agent Telegram bot setup: users can only pair via the main bot,
+ * so additional agent bots are unreachable without one.
+ */
 export async function hasMainTelegramBot(): Promise<boolean> {
   const personalAgents = await db.query.agents.findMany({
     // A deleted agent's bot is no main bot: a deactivated user's Smithers
