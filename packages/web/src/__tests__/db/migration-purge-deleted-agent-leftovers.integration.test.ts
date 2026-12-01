@@ -1,9 +1,10 @@
 /**
  * Integration test for the 0085_purge_deleted_agent_leftovers migration.
  *
- * Deleting an agent only started to remove its connection grants and Telegram
- * settings with `softDeleteAgentRows` (#298). An agent deleted before that
- * still has both, its bot token included, and no admin can see or remove them.
+ * Before `softDeleteAgentRows` (#298), deactivating a user soft-deleted their
+ * personal agents but left those agents' connection grants and Telegram
+ * settings behind, the bot token included. A shared agent could keep them too,
+ * where the cleanup after its deletion failed.
  *
  * The migration runs against rows the OLD code wrote (agent-rules/testing.md
  * § "Test Migrations Against Pre-Existing Data"): a fresh database has none.
@@ -11,12 +12,20 @@
 
 import { describe, expect, it } from "vitest";
 import { db } from "@/db";
-import { agentConnectionPermissions, agents, integrationConnections, settings } from "@/db/schema";
+import {
+  agentConnectionPermissions,
+  agents,
+  integrationConnections,
+  settings,
+  users,
+} from "@/db/schema";
 import { migrationStatements, runMigrationFile } from "@/test-helpers/run-migration-file";
 
 const MIGRATION = "0085_purge_deleted_agent_leftovers.sql";
 
-const DELETED = "mig-0085-deleted";
+const DELETED_PERSONAL = "mig-0085-deleted-personal";
+const DELETED_SHARED = "mig-0085-deleted-shared";
+const DELETED = [DELETED_PERSONAL, DELETED_SHARED];
 const LIVE = "mig-0085-live";
 const CONNECTION = "mig-0085-connection";
 
@@ -30,22 +39,35 @@ function telegramKeysOf(agentId: string): string[] {
   return TELEGRAM_PREFIXES.map((prefix) => `${prefix}${agentId}`);
 }
 
-/** Both agents as the old code left them: only `deleted_at` tells them apart. */
+/** A deactivated user's personal agent, a deleted shared agent and a live one. */
 async function seedAgents() {
+  const [owner] = await db
+    .insert(users)
+    .values({ email: "mig-0085@test.local", name: "Deactivated" })
+    .returning();
+  const common = { model: "anthropic/claude-sonnet-4-6", greetingMessage: "Hi" };
+  const deletedAt = new Date("2026-01-15T10:00:00Z");
   await db.insert(agents).values([
     {
-      id: DELETED,
-      name: "Deleted before #298",
-      model: "anthropic/claude-sonnet-4-6",
-      greetingMessage: "Hi",
-      deletedAt: new Date("2026-01-15T10:00:00Z"),
+      ...common,
+      id: DELETED_PERSONAL,
+      name: "Smithers",
+      isPersonal: true,
+      ownerId: owner.id,
+      deletedAt,
     },
-    { id: LIVE, name: "Live", model: "anthropic/claude-sonnet-4-6", greetingMessage: "Hi" },
+    { ...common, id: DELETED_SHARED, name: "Shared", deletedAt },
+    { ...common, id: LIVE, name: "Live" },
   ]);
 }
 
+/** Bot tokens are stored encrypted, the other settings here are not. */
 async function seedSettings(keys: string[]) {
-  await db.insert(settings).values(keys.map((key) => ({ key, value: "v" })));
+  await db
+    .insert(settings)
+    .values(
+      keys.map((key) => ({ key, value: "v", encrypted: key.startsWith("telegram_bot_token:") }))
+    );
 }
 
 async function settingKeys(): Promise<string[]> {
@@ -61,7 +83,7 @@ async function seedGrants() {
     credentials: "encrypted",
   });
   await db.insert(agentConnectionPermissions).values(
-    [DELETED, LIVE].map((agentId) => ({
+    [...DELETED, LIVE].map((agentId) => ({
       agentId,
       connectionId: CONNECTION,
       model: "sale.order",
@@ -86,7 +108,7 @@ describe("0085 purge deleted agents' leftovers migration", () => {
     expect(statements[1]).toMatch(/^DELETE FROM "settings"/);
   });
 
-  it("removes a deleted agent's connection grants and keeps a live agent's", async () => {
+  it("removes deleted agents' connection grants and keeps a live agent's", async () => {
     await seedAgents();
     await seedGrants();
 
@@ -95,23 +117,23 @@ describe("0085 purge deleted agents' leftovers migration", () => {
     expect(await grantedAgentIds()).toEqual([LIVE]);
   });
 
-  it("removes all of a deleted agent's Telegram settings and keeps a live agent's", async () => {
+  it("removes all of the deleted agents' Telegram settings and keeps a live agent's", async () => {
     await seedAgents();
-    await seedSettings([...telegramKeysOf(DELETED), ...telegramKeysOf(LIVE)]);
+    await seedSettings([...DELETED, LIVE].flatMap(telegramKeysOf));
 
     await runMigrationFile(MIGRATION);
 
     const keys = await settingKeys();
-    for (const key of telegramKeysOf(DELETED)) expect(keys).not.toContain(key);
+    for (const key of DELETED.flatMap(telegramKeysOf)) expect(keys).not.toContain(key);
     expect(keys).toEqual(expect.arrayContaining(telegramKeysOf(LIVE)));
   });
 
   it("leaves every other setting alone, also one that merely looks similar", async () => {
     // `_` is a LIKE wildcard, and an id can be a prefix of another id.
     const others = [
-      `telegram_bot_token:${DELETED}-2`,
-      `telegramXbotXtoken:${DELETED}`,
-      `other_setting:${DELETED}`,
+      `telegram_bot_token:${DELETED_PERSONAL}-2`,
+      `telegramXbotXtoken:${DELETED_PERSONAL}`,
+      `other_setting:${DELETED_PERSONAL}`,
       "default_provider",
     ];
     await seedAgents();
@@ -122,12 +144,12 @@ describe("0085 purge deleted agents' leftovers migration", () => {
     expect(await settingKeys()).toEqual(expect.arrayContaining(others));
   });
 
-  it("keeps the deleted agent's row, which history and audit refer to", async () => {
+  it("keeps the deleted agents' rows, which history and audit refer to", async () => {
     await seedAgents();
 
     await runMigrationFile(MIGRATION);
 
     const rows = await db.select({ id: agents.id }).from(agents);
-    expect(rows.map((row) => row.id)).toEqual(expect.arrayContaining([DELETED, LIVE]));
+    expect(rows.map((row) => row.id)).toEqual(expect.arrayContaining([...DELETED, LIVE]));
   });
 });

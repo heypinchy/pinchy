@@ -448,7 +448,7 @@ The migrations `0082`–`0085` run automatically on startup — no manual steps.
 - `0082` — `initial` as a fourth `trigger` on `kb_index_jobs`, for the first index Pinchy starts when an agent is granted a folder nothing has indexed yet. Additive.
 - `0083` — no schema change. It marks every `.docx` the knowledge base had stopped trying to convert to be read once more, so the next index run can read its text.
 - `0084` — `mcp` as an allowed `type` on `integration_connections`, for [MCP integrations](/guides/connect-mcp/). Additive.
-- `0085` — no schema change. It removes the integration permissions and Telegram bot settings, bot token included, of agents you deleted before this version. The agents' history and audit entries stay. This can't be undone without a database backup.
+- `0085` — no schema change. It removes the integration permissions and Telegram bot settings, bot token included, that deleted agents left behind before this version. That includes the personal agents of users you deactivated. The agents' history and audit entries stay. This can't be undone without a database backup.
 
 ## Upgrading from v0.10.2 to v0.10.3
 
