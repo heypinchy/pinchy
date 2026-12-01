@@ -161,7 +161,7 @@ export function extractWorkflowNodeVersionFiles(yamlText) {
  * Pull every Node version a Dockerfile's `FROM` lines name.
  *
  * Only `FROM` lines count: the Dockerfiles here explain their base image in a
- * comment right above it (`# Pull node:22-slim via …`), so a text search for
+ * comment right above it (`# Pull node:24-slim via …`), so a text search for
  * `node:` would read prose as a pin and a stale comment as drift.
  *
  * Handles the registry prefix these files use (`mirror.gcr.io/library/node:…`)
