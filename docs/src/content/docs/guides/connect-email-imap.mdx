@@ -152,7 +152,7 @@ The IMAP or SMTP host is unreachable — a typo in the hostname, a firewall bloc
 
 **"Could not establish a secure connection — check the security setting"**
 
-The **Security** setting doesn't match what the server expects. Try `TLS` for port 993 (IMAP) or 465 (SMTP submission), and `STARTTLS` for port 587.
+The server doesn't offer the encryption Pinchy expects on that port. Unless **Security** is `None`, the port decides: implicit TLS on 993 (IMAP) and 465 (SMTP submission), and STARTTLS on every other port. So check the port first, and if **Security** is `None` on 993 or 465, set it to TLS.
 
 **"Could not establish a secure connection — Pinchy did not accept the server's certificate (…)"**
 
