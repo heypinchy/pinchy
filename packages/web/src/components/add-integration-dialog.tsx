@@ -540,7 +540,7 @@ function McpSetupGuide({ preset }: { preset: McpPreset }) {
   // nested lists. Links open in a new tab so the dialog isn't navigated away.
   const markdownClass = cn(
     "text-sm space-y-2",
-    "[&_a]:underline [&_a]:underline-offset-4 [&_a]:text-foreground [&_a:hover]:text-primary",
+    "[&_a]:underline [&_a]:underline-offset-4 [&_a]:text-foreground [&_a:hover]:text-primary-accent",
     "[&_strong]:font-medium [&_strong]:text-foreground",
     "[&_code]:rounded [&_code]:bg-muted [&_code]:px-1 [&_code]:py-0.5 [&_code]:font-mono [&_code]:text-xs",
     "[&_ol]:list-decimal [&_ol]:pl-5 [&_ol]:space-y-1",

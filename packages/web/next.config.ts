@@ -20,6 +20,10 @@ const nextConfig: NextConfig = {
   // resolution the bundler can't statically see).
   serverExternalPackages: ["pdfjs-dist", "node-llama-cpp"],
   allowedDevOrigins: ["local.heypinchy.com", "https://local.heypinchy.com:8443"],
+  experimental: {
+    // Off only where playwright.config.ts asks for it; see the comment there.
+    turbopackFileSystemCacheForDev: process.env.PINCHY_DEV_FILESYSTEM_CACHE !== "off",
+  },
   // NOTE: only build-time constants belong here. Values in `env` are inlined
   // into the client bundle when the image is built, so a runtime toggle must
   // never be forwarded this way — it would freeze to CI's value and silently

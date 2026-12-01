@@ -99,6 +99,9 @@ function checkToolCalls(body: ArrayBuffer, granted: ReadonlySet<string>): Respon
       { status: 403 }
     );
   }
+  // A notification has no id, so JSON-RPC allows no response to it. 202 with an
+  // empty body is how MCP acknowledges one.
+  if (!("id" in (payload as object))) return new Response(null, { status: 202 });
   const id = (payload as { id?: unknown }).id ?? null;
   const name = refused[0].name;
   return NextResponse.json({

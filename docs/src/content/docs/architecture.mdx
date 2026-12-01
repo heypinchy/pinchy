@@ -65,7 +65,7 @@ When a message arrives, the `ClientRouter` passes the `agentId` from the browser
 
 ### Chat sessions
 
-Pinchy derives a deterministic session key for each `(agentId, userId)` pair using the format `agent:<agentId>:direct:<userId>`. This gives each user their own conversation per agent — even for shared agents. Session keys are resolved in-memory via a `SessionCache` that periodically syncs with OpenClaw's session list — no database table is needed. The session key is opaque and never leaves the server — the browser only sends an `agentId`, and Pinchy resolves the session internally.
+Pinchy derives a deterministic session key for each `(agentId, userId)` pair using the format `agent:<agentId>:direct:<userId>`, with `:<chatId>` appended for every additional chat. This gives each user their own conversations with an agent — even a shared one. Session keys are resolved in-memory via a `SessionCache` that periodically syncs with OpenClaw's session list — no database table is needed. The session key is opaque and never leaves the server — the browser only sends an `agentId`, and Pinchy resolves the session internally.
 
 The browser can request conversation history by sending a `{ type: "history", agentId }` message. Pinchy fetches the history from OpenClaw via `openclaw-node` and strips internal metadata (timestamps, thinking blocks) before returning it.
 
@@ -75,11 +75,14 @@ Session keys follow the format `agent:<agentId>:<scope>`. OpenClaw validates tha
 
 **Current format:**
 
-| Scope             | Key format                        | Example                                  |
-| ----------------- | --------------------------------- | ---------------------------------------- |
-| Per-user sessions | `agent:<agentId>:direct:<userId>` | `agent:83aa6035-...:direct:8c0953d2-...` |
+| Scope                  | Key format                                 | Example                                          |
+| ---------------------- | ------------------------------------------ | ------------------------------------------------ |
+| Per-user sessions      | `agent:<agentId>:direct:<userId>`          | `agent:83aa6035-...:direct:8c0953d2-...`         |
+| Additional chats       | `agent:<agentId>:direct:<userId>:<chatId>` | `agent:83aa6035-...:direct:8c0953d2-...:5f0e...` |
+| Telegram conversations | `agent:<agentId>:direct:<telegramUserId>`  | `agent:83aa6035-...:direct:123456789`            |
+| Email workflow runs    | `agent:<agentId>:inbox:<ledgerId>`         | `agent:83aa6035-...:inbox:41c7...`               |
 
-This format is used for both personal and shared agents. Each user always gets their own session, which means converting a personal agent to a shared agent is seamless — the original user keeps their session, and other users get new ones.
+The per-user format is used for both personal and shared agents. Each user always gets their own session, which means converting a personal agent to a shared agent is seamless — the original user keeps their session, and other users get new ones.
 
 **Planned formats — not yet implemented, and reserved so that background work ([#704](https://github.com/heypinchy/pinchy/issues/704)) doesn't collide with a user's own session:**
 
@@ -273,11 +276,11 @@ Each agent can be connected to its own Telegram bot via **Agent Settings → Tel
 
 ### Identity linking
 
-Users link their Telegram account to their Pinchy account via a one-time pairing code: the user messages the bot, receives a code, and enters it in Pinchy. The link is stored in the `identityLinks` table. All inbound Telegram messages are resolved to the linked Pinchy user before being routed to the agent — so the agent always knows who it's talking to.
+Users link their Telegram account to their Pinchy account via a one-time pairing code: the user messages the bot, receives a code, and enters it in Pinchy. The link is stored in the `channel_links` table. From these links and the permission model, we compute who each bot may answer. A shared agent's bot always reaches that agent; the main bot routes each linked user to their own Smithers.
 
-### Session unification
+### Separate sessions per channel
 
-Messages from Telegram and the web UI flow through the same session cache using the same `agent:<agentId>:direct:<userId>` key format. This means switching channels doesn't fork conversation history — a user who chats with an agent on the web and then messages it on Telegram sees the combined conversation.
+Telegram and the web UI don't share a conversation. A web chat's session key is `agent:<agentId>:direct:<userId>` (with `:<chatId>` appended for additional chats); a Telegram conversation's is `agent:<agentId>:direct:<telegramUserId>`. So `/new` on Telegram never touches web history. The Telegram conversation appears as a read-only chat in the linked user's Chats list.
 
 ### Config propagation
 

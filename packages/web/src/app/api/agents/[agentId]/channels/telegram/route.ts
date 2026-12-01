@@ -14,8 +14,7 @@ import {
   recalculateTelegramAllowStores,
 } from "@/lib/telegram-allow-store";
 import { db } from "@/db";
-import { channelLinks } from "@/db/schema";
-import { eq } from "drizzle-orm";
+import { clearTelegramLinksWithoutBot } from "@/lib/telegram-links";
 import { parseRequestBody } from "@/lib/api-validation";
 import { setBotTokenSchema } from "@/lib/schemas/telegram";
 import { getAgentWithAccess } from "@/lib/agent-access";
@@ -278,15 +277,7 @@ export const DELETE = withAuth<{ params: Promise<{ agentId: string }> }>(
     // pairings without re-pairing. The org-wide "Remove Telegram for everyone"
     // already clears channel_links; this closes the per-agent-removal path where
     // every bot is gone individually but the links persisted.
-    const remainingBotTokens = await getLiveTelegramBotTokens();
-    let channelLinksCleared = 0;
-    if (remainingBotTokens.size === 0) {
-      const clearedLinks = await db
-        .delete(channelLinks)
-        .where(eq(channelLinks.channel, "telegram"))
-        .returning({ id: channelLinks.id });
-      channelLinksCleared = clearedLinks.length;
-    }
+    const channelLinksCleared = await clearTelegramLinksWithoutBot(db);
 
     await appendAuditLog({
       actorType: "user",

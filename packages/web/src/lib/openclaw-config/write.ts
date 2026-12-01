@@ -39,6 +39,7 @@ import {
   nextGenerationClaimed,
   configWriteInFlight,
   configWriteBaseHash,
+  isConfigPushTracked,
 } from "./push-state";
 
 /** Atomic write: tmp file + rename to prevent OpenClaw reading a truncated config */
@@ -699,6 +700,8 @@ export function pushConfigInBackground(newContent: string, options: PushConfigOp
     // target in place and pushes nothing), and every later reconnect would
     // regenerate.
     const resumeShrink = (why: string) => {
+      // Forgotten by a test reset: this push belongs to an earlier test.
+      if (!isConfigPushTracked(generation)) return;
       if (fullRegenerateDeliveredSince(regenerateSeq)) return;
       noteUndeliveredConfigChange(regenerateSeq);
       if (!resumeStrandedShrink) return;

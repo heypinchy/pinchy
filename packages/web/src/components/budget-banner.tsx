@@ -4,6 +4,7 @@ import { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
 import { X } from "lucide-react";
 import { apiGet } from "@/lib/api-client";
+import { AMBER_BAR } from "@/components/amber-bar";
 import type { BudgetStatus } from "@/lib/budgets";
 import { budgetPercent, formatUsd } from "@/lib/budget-format";
 
@@ -83,9 +84,7 @@ export function BudgetBanner({ isAdmin }: { isAdmin: boolean }) {
           key={budget.id}
           role="alert"
           className={`relative px-8 py-2 text-sm text-center ${
-            budget.state === "exceeded"
-              ? "bg-amber-500 text-white"
-              : "bg-muted text-foreground border-b"
+            budget.state === "exceeded" ? AMBER_BAR : "bg-muted text-foreground border-b"
           }`}
         >
           {message(budget)}{" "}

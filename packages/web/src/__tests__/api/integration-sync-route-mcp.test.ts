@@ -239,6 +239,23 @@ describe("POST /api/integrations/[connectionId]/sync (type=mcp)", () => {
     expect(mockRegenerateOpenClawConfig).toHaveBeenCalledTimes(1);
   });
 
+  it("keeps an email address in the connection name out of the audit row", async () => {
+    mockSelectWhere.mockResolvedValue([{ ...mockMcpConnection, name: "Jane (jane@example.com)" }]);
+    mockListMcpTools.mockResolvedValue(existingTools);
+
+    const { POST } = await import("@/app/api/integrations/[connectionId]/sync/route");
+    await POST(makeRequest("/api/integrations/conn-mcp-1/sync"), {
+      params: Promise.resolve({ connectionId: "conn-mcp-1" }),
+    });
+
+    expect(mockDeferAuditLog).toHaveBeenCalledWith(
+      expect.objectContaining({
+        eventType: "integration.synced",
+        detail: expect.objectContaining({ name: "Jane (<email-redacted>)" }),
+      })
+    );
+  });
+
   it("audits the persisted tool list even when the config regenerate fails afterwards", async () => {
     // The tool list is already written when regenerate runs. A regenerate
     // failure must not erase the record of that write, nor report the
@@ -259,6 +276,21 @@ describe("POST /api/integrations/[connectionId]/sync (type=mcp)", () => {
     expect(body.success).toBe(true);
     expect(mockDeferAuditLog).toHaveBeenCalledWith(
       expect.objectContaining({ eventType: "integration.synced", outcome: "success" })
+    );
+    // The stale config keeps a just-removed tool allowed, so the failed
+    // runtime update needs its own record, not only a log line.
+    expect(mockDeferAuditLog).toHaveBeenCalledWith(
+      expect.objectContaining({
+        eventType: "integration.synced",
+        actorType: "user",
+        resource: "integration:conn-mcp-1",
+        outcome: "failure",
+        detail: {
+          id: "conn-mcp-1",
+          name: mockMcpConnection.name,
+          runtimeUpdate: { applied: false, error: "gateway unreachable" },
+        },
+      })
     );
     consoleError.mockRestore();
   });

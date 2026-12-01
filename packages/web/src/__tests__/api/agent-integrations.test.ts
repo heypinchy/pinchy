@@ -79,7 +79,8 @@ vi.mock("@/lib/openclaw-config", () => ({
   regenerateOpenClawConfig: vi.fn().mockResolvedValue(undefined),
 }));
 
-vi.mock("@/lib/audit", () => ({
+vi.mock("@/lib/audit", async () => ({
+  ...(await vi.importActual<typeof import("@/lib/scrub-emails")>("@/lib/scrub-emails")),
   appendAuditLog: (...args: unknown[]) => mockAppendAuditLog(...args),
 }));
 
@@ -353,7 +354,7 @@ describe("PUT /api/agents/[agentId]/integrations", () => {
   });
 
   it("returns 200 for a valid 'read' operation on model 'email'", async () => {
-    mockSelectWhere.mockResolvedValueOnce([{ id: CONNECTION_ID }]); // connection exists
+    mockSelectWhere.mockResolvedValueOnce([{ id: CONNECTION_ID, name: "Test connection" }]); // connection exists
     mockTxSelectWhere.mockResolvedValueOnce([]);
 
     const req = new NextRequest(`http://localhost:7777/api/agents/${AGENT_ID}/integrations`, {
@@ -369,7 +370,7 @@ describe("PUT /api/agents/[agentId]/integrations", () => {
   });
 
   it("does not restrict operation vocabulary for non-email models (e.g. Odoo)", async () => {
-    mockSelectWhere.mockResolvedValueOnce([{ id: CONNECTION_ID }]); // connection exists
+    mockSelectWhere.mockResolvedValueOnce([{ id: CONNECTION_ID, name: "Test connection" }]); // connection exists
     mockTxSelectWhere.mockResolvedValueOnce([]);
 
     const req = new NextRequest(`http://localhost:7777/api/agents/${AGENT_ID}/integrations`, {
@@ -437,7 +438,7 @@ describe("PUT /api/agents/[agentId]/integrations", () => {
 
   it("deletes existing permissions and inserts new ones", async () => {
     // Connection exists (validation query runs outside transaction)
-    mockSelectWhere.mockResolvedValueOnce([{ id: CONNECTION_ID }]); // connection exists
+    mockSelectWhere.mockResolvedValueOnce([{ id: CONNECTION_ID, name: "Test connection" }]); // connection exists
     // Existing permissions for diff (inside transaction)
     mockTxSelectWhere.mockResolvedValueOnce([{ model: "res.partner", operation: "read" }]);
 
@@ -459,7 +460,7 @@ describe("PUT /api/agents/[agentId]/integrations", () => {
   });
 
   it("does not call regenerateOpenClawConfig (delegated to agent PATCH)", async () => {
-    mockSelectWhere.mockResolvedValueOnce([{ id: CONNECTION_ID }]); // connection exists
+    mockSelectWhere.mockResolvedValueOnce([{ id: CONNECTION_ID, name: "Test connection" }]); // connection exists
     mockTxSelectWhere.mockResolvedValueOnce([]);
 
     const req = new NextRequest(`http://localhost:7777/api/agents/${AGENT_ID}/integrations`, {
@@ -475,8 +476,33 @@ describe("PUT /api/agents/[agentId]/integrations", () => {
     expect(regenerateOpenClawConfig).not.toHaveBeenCalled();
   });
 
+  it("keeps an email address in the connection name out of the audit row", async () => {
+    mockSelectWhere.mockResolvedValueOnce([
+      { id: CONNECTION_ID, type: "google", name: "jane.doe@example.com" },
+    ]);
+    mockTxSelectWhere.mockResolvedValueOnce([]);
+
+    const req = new NextRequest(`http://localhost:7777/api/agents/${AGENT_ID}/integrations`, {
+      method: "PUT",
+      body: JSON.stringify({
+        connectionId: CONNECTION_ID,
+        permissions: [{ model: "email", operation: "read" }],
+      }),
+    });
+    const res = await PUT(req, makeParams(AGENT_ID));
+
+    expect(res.status).toBe(200);
+    expect(mockAppendAuditLog).toHaveBeenCalledWith(
+      expect.objectContaining({
+        detail: expect.objectContaining({
+          connection: { id: CONNECTION_ID, name: "<email-redacted>" },
+        }),
+      })
+    );
+  });
+
   it("writes audit log with added/removed diff", async () => {
-    mockSelectWhere.mockResolvedValueOnce([{ id: CONNECTION_ID }]); // connection exists
+    mockSelectWhere.mockResolvedValueOnce([{ id: CONNECTION_ID, name: "Test connection" }]); // connection exists
     // Existing permissions (inside transaction)
     mockTxSelectWhere.mockResolvedValueOnce([
       { model: "res.partner", operation: "read" },
@@ -540,7 +566,7 @@ describe("PUT /api/agents/[agentId]/integrations", () => {
 
   it("wraps DELETE+INSERT in a database transaction", async () => {
     // Connection exists (validation query runs outside transaction)
-    mockSelectWhere.mockResolvedValueOnce([{ id: CONNECTION_ID }]); // connection exists
+    mockSelectWhere.mockResolvedValueOnce([{ id: CONNECTION_ID, name: "Test connection" }]); // connection exists
     mockTxSelectWhere.mockResolvedValueOnce([]);
 
     const req = new NextRequest(`http://localhost:7777/api/agents/${AGENT_ID}/integrations`, {
@@ -562,7 +588,7 @@ describe("PUT /api/agents/[agentId]/integrations", () => {
   });
 
   it("handles empty permissions (clear all)", async () => {
-    mockSelectWhere.mockResolvedValueOnce([{ id: CONNECTION_ID }]); // connection exists
+    mockSelectWhere.mockResolvedValueOnce([{ id: CONNECTION_ID, name: "Test connection" }]); // connection exists
     mockTxSelectWhere.mockResolvedValueOnce([{ model: "res.partner", operation: "read" }]);
 
     const req = new NextRequest(`http://localhost:7777/api/agents/${AGENT_ID}/integrations`, {
@@ -581,7 +607,7 @@ describe("PUT /api/agents/[agentId]/integrations", () => {
   });
 
   it("does not turn a committed change into a 500 when the audit write fails", async () => {
-    mockSelectWhere.mockResolvedValueOnce([{ id: CONNECTION_ID }]); // connection exists
+    mockSelectWhere.mockResolvedValueOnce([{ id: CONNECTION_ID, name: "Test connection" }]); // connection exists
     mockTxSelectWhere.mockResolvedValueOnce([]);
     mockAppendAuditLog.mockRejectedValueOnce(new Error("audit db unavailable"));
 
@@ -601,7 +627,7 @@ describe("PUT /api/agents/[agentId]/integrations", () => {
   });
 
   it("does not leak the raw DB error text when the permission write fails", async () => {
-    mockSelectWhere.mockResolvedValueOnce([{ id: CONNECTION_ID }]); // connection exists
+    mockSelectWhere.mockResolvedValueOnce([{ id: CONNECTION_ID, name: "Test connection" }]); // connection exists
     mockTransaction.mockRejectedValueOnce(
       new Error(
         'insert or update on table "agent_connection_permissions" violates foreign key constraint "agent_connection_permissions_agent_id_agents_id_fk"'
@@ -634,6 +660,7 @@ describe("PUT /api/agents/[agentId]/integrations", () => {
 describe("MCP permissions via the generic agent_connection_permissions path", () => {
   const MCP_CONNECTION = {
     id: CONNECTION_ID,
+    name: "GitHub",
     type: "mcp",
     data: { tools: [{ name: "list_issues" }, { name: "create_issue" }] },
   };
@@ -668,7 +695,7 @@ describe("MCP permissions via the generic agent_connection_permissions path", ()
   it("accepts an MCP tool name exactly at the 128-char cap", async () => {
     const boundaryName = "x".repeat(128);
     mockSelectWhere.mockResolvedValueOnce([
-      { id: CONNECTION_ID, type: "mcp", data: { tools: [{ name: boundaryName }] } },
+      { id: CONNECTION_ID, name: "GitHub", type: "mcp", data: { tools: [{ name: boundaryName }] } },
     ]); // connection exists
     mockTxSelectWhere.mockResolvedValueOnce([]);
 

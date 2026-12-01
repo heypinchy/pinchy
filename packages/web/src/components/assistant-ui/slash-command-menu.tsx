@@ -13,8 +13,8 @@ import { cn } from "@/lib/utils";
  * no space yet), a popover lists the matching commands with descriptions and
  * keyboard navigation (↑/↓, Enter to run, Tab to complete, Escape to dismiss).
  *
- * Deliberately built on assistant-ui's STABLE composer runtime API
- * (`getState`/`setText`/`send`/`subscribe`) rather than its native
+ * Deliberately built on assistant-ui's STABLE composer API (`useAuiState` to read
+ * the text, `aui.composer.setText`/`send` to act) rather than its native
  * `unstable_useSlashCommandAdapter` + `ComposerTriggerPopover`: those are marked
  * `@deprecated — under active development, may change without notice`, and this
  * is a primary, always-visible surface in a product that pins (and patches)

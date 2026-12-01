@@ -29,9 +29,12 @@ vi.mock("@assistant-ui/react", () => ({
       children?: React.ReactNode;
       [key: string]: unknown;
     }) => <div {...props}>{children}</div>,
-    Input: ({ disabled, ...props }: { disabled?: boolean; [key: string]: unknown }) => (
-      <textarea disabled={disabled} aria-label="Message input" {...props} />
-    ),
+    Input: ({ disabled, ...props }: { disabled?: boolean; [key: string]: unknown }) => {
+      // These configure the primitive; the DOM element must not receive them.
+      delete props.cancelOnEscape;
+      delete props.addAttachmentOnPaste;
+      return <textarea disabled={disabled} aria-label="Message input" {...props} />;
+    },
     Send: ({
       children,
       disabled,
