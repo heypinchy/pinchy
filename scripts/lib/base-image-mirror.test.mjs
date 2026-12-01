@@ -114,7 +114,7 @@ const buildsWithDaemon = (step) =>
 /**
  * Ids of the jobs whose first daemon build comes before any docker-mirror
  * step. A setup-buildx builder resolves through its own config instead, so a
- * job that sets one up first is covered by the test above.
+ * job that sets one up first is covered by the setup-buildx test below.
  */
 function jobsBuildingWithoutPrePull(workflows) {
   const ids = [];
