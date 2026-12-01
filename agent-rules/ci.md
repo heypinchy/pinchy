@@ -94,7 +94,9 @@ GitHub's default job timeout is **360 minutes**, and until this guard landed no 
 
 The E2E mocks build on the runner from `FROM mirror.gcr.io/library/node:…-slim`. BuildKit asks the registry about that ref while it builds, and one `429 Too Many Requests` (the mirror's per-minute quota) failed the Odoo job before any test ran (CI run 46683929964). `docker-mirror` does not cover it: it pre-pulls the `image:` lines of the compose files, not the `FROM` lines behind `build:`.
 
-So a workflow step that starts a stack with a mock calls `bash scripts/ci-compose-up.sh [--build] -f …`, never `docker compose up`. The script retries `compose create` — builds and pulls, starts nothing — after 30s and 60s, then runs `up -d` once. Keep the retry off `up`: a container that dies must stay red on the first try.
+So a workflow step that starts a stack with a mock calls `bash scripts/ci-compose-up.sh [--build] -f …`, never `docker compose up`. The script retries `compose create` — builds and pulls, starts nothing — after 30s and 60s, then runs `up -d` once. Keep the retry off `up`: a dependency that never gets healthy, or any other start failure, must stay red on the first try. A container nothing depends on is checked by the wait step after it.
+
+The retry cannot tell a registry hiccup from a deterministic error: a Dockerfile that fails to build is also tried three times in same-repo CI. That costs about 90s of backoff plus the rebuilds per job and prints the same error three times, but it still ends red.
 
 `scripts/lib/ci-compose-up.mjs` (+ its test, `pnpm test:scripts`) reports any other `up`, `create`, `build` or `run` on a compose stack with a `build:` context outside the repo root. Two things it does not cover: steps inside local composite actions, and builds from the repo root (the dev stack, the release images), which resolve their base images without a retry.
 

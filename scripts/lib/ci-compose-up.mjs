@@ -18,13 +18,13 @@
 import {
   composeBuildsMockImage,
   composeFiles,
+  composeSubcommand,
   workflowCommands,
 } from "./docker-rebuild-disk.mjs";
 
 export const COMPOSE_UP_SCRIPT = "scripts/ci-compose-up.sh";
 
-const BARE_COMPOSE = /\bdocker\s+compose\b/;
-const STARTS_OR_BUILDS = /\s(?:up|create|build|run)(?![\w-])/;
+const STARTS_OR_BUILDS = new Set(["up", "create", "build", "run"]);
 
 function matching(file, text, readFile, matches) {
   return workflowCommands(file, text)
@@ -47,13 +47,10 @@ export function mockStackStarts(file, text, readFile) {
 
 /** Steps that build or start a mock stack without the retry. */
 export function unretriedMockStackStarts(file, text, readFile) {
-  return matching(
-    file,
-    text,
-    readFile,
-    (command) => BARE_COMPOSE.test(command) && STARTS_OR_BUILDS.test(command),
+  return matching(file, text, readFile, (command) =>
+    STARTS_OR_BUILDS.has(composeSubcommand(command)?.subcommand),
   ).map(
     (step) =>
-      `${step} builds an E2E mock without a retry — use \`bash ${COMPOSE_UP_SCRIPT} -f …\``,
+      `${step} builds an E2E mock without a retry — build and start the stack with \`bash ${COMPOSE_UP_SCRIPT} -f …\``,
   );
 }

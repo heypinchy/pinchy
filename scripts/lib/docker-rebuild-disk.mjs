@@ -79,16 +79,73 @@ const COMPOSE = /\bdocker\s+compose\b|\bci-compose-up\.sh\b/;
 const COMPOSE_BUILD = /\s(?:--build|build)(?![\w-])/;
 const PULL = /\bdocker\s+pull\b|\bdocker\s+compose\b.*\spull\b/;
 
+// Global compose options that take their value as the next word.
+const VALUE_OPTIONS = new Set([
+  "-f",
+  "--file",
+  "-p",
+  "--project-name",
+  "--profile",
+  "--env-file",
+  "--project-directory",
+  "--ansi",
+  "--parallel",
+  "-c",
+  "--context",
+]);
+
+const unquote = (word) => word.replace(/^["']|["']$/g, "");
+
+/**
+ * Reads `docker compose <global options> <subcommand> …`: the subcommand is
+ * the first word that is neither a global option nor its value. `files` are
+ * the `-f`/`--file` values among the global options, and `unresolved` is true
+ * when a variable stands among them in place of a file list
+ * (`docker compose $COMPOSE_FILES up`). Words after the subcommand are its
+ * own arguments (`exec pinchy tail -f log`, `up --wait-timeout "$T"`) and say
+ * nothing about the files. Null if the command has no `docker compose`.
+ */
+export function composeSubcommand(command) {
+  const start = command.search(/\bdocker\s+compose\b/);
+  if (start < 0) return null;
+  const words = command
+    .slice(start)
+    .match(/"[^"]*"|'[^']*'|\S+/g)
+    .slice(2);
+  const files = [];
+  let unresolved = false;
+  for (let i = 0; i < words.length; i++) {
+    const word = words[i];
+    if (VALUE_OPTIONS.has(word)) {
+      if (/^(?:-f|--file)$/.test(word) && words[i + 1] !== undefined)
+        files.push(unquote(words[i + 1]));
+      i++;
+    } else if (/^(?:-f|--file)=/.test(word)) {
+      files.push(unquote(word.replace(/^[^=]*=/, "")));
+    } else if (unquote(word).startsWith("$")) {
+      unresolved = true;
+    } else if (!word.startsWith("-")) {
+      return { subcommand: word, files, unresolved };
+    }
+  }
+  return { subcommand: null, files, unresolved };
+}
+
 /** The `-f`/`--file` arguments of a compose command, as written. */
 export function composeFiles(command) {
-  const files = [];
-  const re = /(?:^|\s)(?:-f|--file)(?:\s+|=)("[^"]*"|'[^']*'|\S+)/g;
-  for (const m of command.matchAll(re))
-    files.push(m[1].replace(/^["']|["']$/g, ""));
-  if (files.length > 0) return files;
-  // No -f: the default file — unless the files arrive through a variable
-  // (`docker compose $COMPOSE_FILES up`), which cannot be read here.
-  return command.includes("$") ? ["$unresolved"] : ["docker-compose.yml"];
+  const parsed = composeSubcommand(command);
+  if (parsed === null) {
+    // Not `docker compose` itself (the retry script takes the same -f flags).
+    const files = [];
+    const re = /(?:^|\s)(?:-f|--file)(?:\s+|=)("[^"]*"|'[^']*'|\S+)/g;
+    for (const m of command.matchAll(re)) files.push(unquote(m[1]));
+    if (files.length > 0) return files;
+    return command.includes("$") ? ["$unresolved"] : ["docker-compose.yml"];
+  }
+  // No -f: the default file — unless the files arrive through a variable,
+  // which cannot be read here.
+  if (parsed.files.length > 0) return parsed.files;
+  return parsed.unresolved ? ["$unresolved"] : ["docker-compose.yml"];
 }
 
 /** True if any `build:` context in the compose files satisfies `matches`. */

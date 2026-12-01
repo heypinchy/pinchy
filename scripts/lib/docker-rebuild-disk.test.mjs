@@ -8,6 +8,7 @@ import {
   RECLAIM_ACTION,
   composeBuildsRootImage,
   composeFiles,
+  composeSubcommand,
   jobsWithBuilds,
   pinnedBuildImageResult,
   rebuildDiskProblems,
@@ -172,6 +173,34 @@ test("compose files that cannot be read count as a Pinchy build", () => {
   assert.throws(
     () => composeBuildsRootImage(["missing.yml"], readFixture),
     /missing\.yml does not exist/,
+  );
+});
+
+test("a variable or a -f outside the compose options does not hide the default file", () => {
+  for (const command of [
+    "docker compose exec -T pinchy printenv $NAME",
+    'docker compose --project-directory "$INSTALL_DIR" up -d',
+    'docker compose up -d --wait-timeout "$T"',
+    "docker compose exec pinchy tail -f log.txt",
+  ])
+    assert.deepEqual(composeFiles(command), ["docker-compose.yml"], command);
+  assert.deepEqual(composeFiles('docker compose -p "$P" $COMPOSE_FILES up'), [
+    "$unresolved",
+  ]);
+});
+
+test("the compose subcommand is the first word after the global options", () => {
+  const sub = (command) => composeSubcommand(command)?.subcommand;
+  assert.equal(sub("docker compose -f a.yml --file=b.yml up -d"), "up");
+  assert.equal(
+    sub('docker compose -p "my stack" $FILES --ansi never down'),
+    "down",
+  );
+  assert.equal(sub("docker compose exec pinchy pnpm run seed"), "exec");
+  assert.equal(sub("docker compose"), null);
+  assert.equal(
+    composeSubcommand("bash scripts/ci-compose-up.sh -f a.yml"),
+    null,
   );
 });
 

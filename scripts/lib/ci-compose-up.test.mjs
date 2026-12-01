@@ -176,6 +176,7 @@ for (const [name, run] of [
   ["up --build", "docker compose -f base.yml -f mock-build.yml up --build -d"],
   ["build", "docker compose -f mock-build.yml build"],
   ["create", "docker compose -f mock-build.yml create"],
+  ["run", "docker compose -f mock-build.yml run --rm mock"],
   [
     "up over continuation lines",
     "docker compose -f base.yml \\\n  -f mock-build.yml \\\n  up -d",
@@ -197,12 +198,32 @@ for (const [name, run] of [
   ],
   ["logs of a mock stack", "docker compose -f mock-build.yml logs mock"],
   ["teardown of a mock stack", "docker compose -f mock-build.yml down -v"],
+  [
+    "a command run inside a mock stack",
+    "docker compose -f mock-build.yml exec -T pinchy pnpm run seed",
+  ],
+  [
+    "a log check that mentions up",
+    'docker compose -f mock-build.yml logs pinchy | grep -q "is up"',
+  ],
+  [
+    "an up of a stack without a mock, with a variable among its options",
+    'docker compose -f base.yml --project-directory "$INSTALL_DIR" up -d --wait-timeout "$T" 2>&1 | tee "$RUNNER_TEMP/up.log"',
+  ],
   ["the script", `bash ${COMPOSE_UP_SCRIPT} -f base.yml -f mock-build.yml`],
 ]) {
   test(`${name} is not reported`, () => {
     assert.deepEqual(unretried(run), []);
   });
 }
+
+test("the message tells a run or build what to use instead", () => {
+  const [found] = unretried("docker compose -f mock-build.yml run --rm mock");
+  assert.match(
+    found,
+    /build and start the stack with `bash scripts\/ci-compose-up\.sh -f …`/,
+  );
+});
 
 test("a compose file that does not exist throws instead of passing", () => {
   assert.throws(

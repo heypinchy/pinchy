@@ -10,9 +10,11 @@
 # `image:` lines of the compose files, not the `FROM` lines behind `build:`.
 #
 # `compose create` builds and pulls exactly what `up` would, and starts
-# nothing, so it is safe to repeat. `up` then runs once: a container that dies
-# or never gets healthy fails the step on the first try. `--build` goes to
-# `create` only — on `up` it would build again, outside the retry.
+# nothing, so it is safe to repeat. `up` then runs once, so a dependency that
+# never gets healthy, or any other start failure, stays red on the first try;
+# a container nothing depends on is checked by the wait step after it.
+# `--build` goes to `create` only — on `up` it would build again, outside the
+# retry.
 
 set -euo pipefail
 
