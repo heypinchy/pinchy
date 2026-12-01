@@ -67,6 +67,13 @@ export default defineConfig({
       PINCHY_PROVIDER_BASEURL_OPENAI: "http://127.0.0.1:1",
       PINCHY_PROVIDER_BASEURL_GOOGLE: "http://127.0.0.1:1",
       PINCHY_PROVIDER_BASEURL_OLLAMA_CLOUD: "http://127.0.0.1:1",
+      // About two minutes in, the dev server writes Turbopack's filesystem cache
+      // to disk. On a CI runner that takes 10 to 21 seconds, and requests can
+      // hang until it is done: `09-groups` waited 8.6s for a GET /api/users that
+      // had just answered in 123ms, and failed on a page still saying
+      // "Loading..." (run 46641908031). Nothing reads this cache afterwards, as
+      // every CI run starts from a fresh checkout, so don't write it.
+      PINCHY_DEV_FILESYSTEM_CACHE: "off",
     },
     port: 7778,
     reuseExistingServer: false,
