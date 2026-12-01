@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach } from "vitest";
+import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 
 vi.mock("next/headers", () => ({
   headers: vi.fn().mockResolvedValue(new Headers()),
@@ -74,8 +74,8 @@ vi.mock("@/db", () => ({
   },
 }));
 
-// DELETE gates through the shared read gate (GET/POST are admin-only and look
-// the agent up themselves), so the denial response is the helper's to produce.
+// Every handler gates through the shared read gate, so the denial response is
+// the helper's to produce.
 const mockGetAgentWithAccess = vi.fn();
 vi.mock("@/lib/agent-access", () => ({
   getAgentWithAccess: (...args: unknown[]) => mockGetAgentWithAccess(...args),
@@ -113,7 +113,7 @@ function makeRequest(body?: object) {
 describe("GET /api/agents/[agentId]/channels/telegram", () => {
   beforeEach(() => {
     vi.clearAllMocks();
-    mockRequireAdmin.mockResolvedValue(adminSession);
+    mockGetSession.mockResolvedValue(adminSession);
     mockGetAgentWithAccess.mockResolvedValue(mockAgent);
   });
 
@@ -217,9 +217,7 @@ describe("GET /api/agents/[agentId]/channels/telegram", () => {
   });
 
   it("returns 401 when not authenticated", async () => {
-    mockRequireAdmin.mockResolvedValueOnce(
-      NextResponse.json({ error: "Unauthorized" }, { status: 401 })
-    );
+    mockGetSession.mockResolvedValueOnce(null);
 
     const response = await GET(new NextRequest("http://localhost"), {
       params: mockParams,
@@ -262,6 +260,80 @@ describe("GET /api/agents/[agentId]/channels/telegram", () => {
     expect(response.status).toBe(404);
     expect((await response.json()).error).toBe("Agent not found");
     expect(getSetting).not.toHaveBeenCalled();
+  });
+
+  describe("for a member", () => {
+    const ownedAgent = { ...mockAgent, isPersonal: true, ownerId: "member-1" };
+
+    beforeEach(() => {
+      mockGetSession.mockResolvedValue({
+        user: { id: "member-1", email: "member@test.com", role: "member" },
+      });
+      mockGetAgentWithAccess.mockResolvedValue(ownedAgent);
+    });
+
+    afterEach(() => {
+      vi.mocked(getSetting).mockReset().mockResolvedValue(null);
+    });
+
+    it("lets a personal agent's owner see its bot, without the token hint (#476 gap 2)", async () => {
+      vi.mocked(getSetting).mockImplementation(async (key: string) =>
+        key === "telegram_bot_token:agent-1" ? "123456:ABC-some-token-xY9z" : null
+      );
+
+      const response = await GET(new NextRequest("http://localhost"), { params: mockParams });
+
+      expect(response.status).toBe(200);
+      expect(await response.json()).toEqual({
+        configured: true,
+        mainBotConfigured: true,
+        conflictDisabled: false,
+      });
+    });
+
+    it("tells the owner their bot was auto-disabled, without the raw error", async () => {
+      vi.mocked(getSetting).mockImplementation(async (key: string) => {
+        if (key === "telegram_bot_token:agent-1") return "123456:ABC-some-token-xY9z";
+        if (key === "telegram_conflict_disabled:agent-1")
+          return JSON.stringify({
+            reason: "polling_conflict",
+            lastError: "Conflict: terminated by other getUpdates request",
+            disabledAt: "2026-07-08T00:00:00.000Z",
+          });
+        return null;
+      });
+
+      const response = await GET(new NextRequest("http://localhost"), { params: mockParams });
+
+      expect(response.status).toBe(200);
+      expect(await response.json()).toEqual({
+        configured: true,
+        mainBotConfigured: true,
+        conflictDisabled: true,
+        conflictDisabledAt: "2026-07-08T00:00:00.000Z",
+      });
+    });
+
+    it("answers configured: false to the owner when no bot is connected", async () => {
+      vi.mocked(getSetting).mockResolvedValue(null);
+
+      const response = await GET(new NextRequest("http://localhost"), { params: mockParams });
+
+      expect(response.status).toBe(200);
+      expect(await response.json()).toEqual({ configured: false, mainBotConfigured: true });
+    });
+
+    it.each([
+      ["a shared agent they may chat with", { isPersonal: false, ownerId: null }],
+      ["a shared agent they own", { isPersonal: false, ownerId: "member-1" }],
+    ])("refuses %s, and reads no setting for it", async (_label, overrides) => {
+      mockGetAgentWithAccess.mockResolvedValue({ ...mockAgent, ...overrides });
+
+      const response = await GET(new NextRequest("http://localhost"), { params: mockParams });
+
+      expect(response.status).toBe(403);
+      expect(getSetting).not.toHaveBeenCalled();
+    });
   });
 });
 
