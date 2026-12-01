@@ -63,6 +63,13 @@ latest` columns are what matter.
        `eslint-plugin-react`, whose peer range caps ESLint below 10;
        forcing it past that crashes `pnpm lint` at runtime. Recheck when
        `eslint-config-next` ships a major that drops this constraint.
+     - `typescript` 7 is blocked: it does not ship the classic `ts` API that
+       Next.js and typescript-eslint call. Recheck when both support it.
+     - `undici` 8 is blocked under Node 22: importing it replaces the global
+       dispatcher and so disables `NODE_USE_ENV_PROXY`. Recheck after a Node
+       major bump, against a real proxy.
+     - dicebear 10 is a product decision, not a blocker: it changes every
+       existing agent's avatar. Never bump it without the user's yes.
      - A dependency's major version just became `latest` days/weeks ago
        (check `npm view <pkg> time` or the dist-tags) — prefer the newest
        release within the _previous_ major and flag the fresh major as a
@@ -78,17 +85,41 @@ latest` columns are what matter.
    ```bash
    pnpm install
    pnpm -C packages/web lint
+   pnpm -C packages/web typecheck  # includes tests; nothing else here does
+   pnpm typecheck:plugins
    pnpm test                      # root script fans out to workspaces
+   pnpm test:plugins
    pnpm -C packages/web test:db
    pnpm test:scripts
    pnpm build
    pnpm format
+   pnpm audit --audit-level=high --prod
    cd docs && pnpm build           # if docs/ package.json changed
    ```
+
+   Then run osv-scanner from the repository root the way CI's `vuln-scan`
+   does, over **both** lockfiles:
+
+   ```bash
+   osv-scanner scan --config osv-scanner.toml --lockfile pnpm-lock.yaml --lockfile docs/pnpm-lock.yaml
+   ```
+
+   And read `osv-scanner.toml` itself:
+
+   - An `ignoreUntil` that has passed turns `vuln-scan` red with no commit
+     behind it. Deal with every entry due before the next sweep.
+   - An "unused ignore" can mean the advisory was fixed **or withdrawn**. Check
+     the advisory, then retire its entry in `osv-scanner.toml` and
+     `pnpm.auditConfig` together (`agent-rules/dependencies.md`).
 
    Run the relevant `pnpm -C packages/web test:e2e:<suffix>` for any plugin
    whose external-API client library was bumped (e.g. `googleapis` →
    `test:e2e:email`).
+
+   **Lockfile conflict with main?** Resolve `package.json` by hand, leave the
+   conflict markers in `pnpm-lock.yaml`, and run
+   `pnpm install --no-frozen-lockfile`: pnpm resolves them itself. Then check
+   that no resolved version is absent from both sides, and rerun the scanners.
 
 4. **Report, don't auto-commit.** This touches runtime dependencies, not
    just app code — present the diff (`git status --short`, `git diff --stat`
@@ -103,6 +134,8 @@ latest` columns are what matter.
 | -------------------------------------------------------------- | ----------------------------------------------------------------------- |
 | `openclaw` / `openclaw-node` outdated                          | Don't bump here — use `update-openclaw`                                 |
 | `eslint` 9 → 10 available                                      | Skip, known peer-dep blocker via `eslint-config-next`                   |
+| `typescript` 7 / `undici` 8 available                          | Skip, known blockers (step 2)                                           |
+| dicebear 10 available                                          | Ask the user: it changes every agent's avatar                           |
 | Package in `pnpm.patchedDependencies`                          | Bump in its own commit, re-verify the patch applies                     |
 | Two packages from one vendor, only one has a new major         | Leave both pinned until the pair catches up                             |
 | Major version is brand new (days/weeks old)                    | Take the latest previous-major patch instead, flag the major separately |
