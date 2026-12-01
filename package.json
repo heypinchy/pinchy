@@ -50,6 +50,7 @@
       "picomatch@>=4.0.0 <4.0.4": ">=4.0.4",
       "yaml@>=2.0.0 <2.8.3": ">=2.8.3",
       "defu@<=6.1.4": ">=6.1.5",
+      "cross-spawn@>=7.0.0 <7.1.0": ">=7.1.0 <8",
       "brace-expansion@>=1.0.0 <1.1.21": ">=1.1.21 <2",
       "brace-expansion@>=2.0.0 <2.1.7": ">=2.1.7 <3",
       "brace-expansion@>=5.0.0 <5.0.12": ">=5.0.12 <6",
@@ -96,11 +97,6 @@
     "patchedDependencies": {
       "@assistant-ui/react@0.15.38": "patches/@assistant-ui__react@0.15.38.patch",
       "openclaw-node@0.14.0": "patches/openclaw-node@0.14.0.patch"
-    },
-    "auditConfig": {
-      "ignoreGhsas": [
-        "GHSA-fc5q-39xc-vjpf"
-      ]
     }
   },
   "lint-staged": {
