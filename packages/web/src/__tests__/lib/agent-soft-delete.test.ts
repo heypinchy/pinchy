@@ -1,7 +1,7 @@
 import { describe, it, expect, vi } from "vitest";
 import { PgDialect } from "drizzle-orm/pg-core";
 import type { SQL } from "drizzle-orm";
-import { agents, agentConnectionPermissions, settings } from "@/db/schema";
+import { agents, agentConnectionPermissions, channelLinks, settings } from "@/db/schema";
 import { softDeleteAgentRows } from "@/lib/agent-soft-delete";
 
 // A recording stand-in for a drizzle transaction: every update/delete keeps
@@ -31,7 +31,7 @@ function recordingTx() {
       return {
         where: (where: SQL) => {
           call.where = where;
-          return Promise.resolve();
+          return { returning: vi.fn().mockResolvedValue([]) };
         },
       };
     }),
@@ -45,9 +45,15 @@ const paramsOf = (where?: SQL) => (where ? dialect.sqlToQuery(where).params : []
 describe("softDeleteAgentRows", () => {
   it("marks the agents deleted and removes their grants and per-agent Telegram settings", async () => {
     const { tx, calls } = recordingTx();
-    const rows = await softDeleteAgentRows(tx as never, ["agent-1", "agent-2"]);
+    const { agents: rows, channelLinksCleared } = await softDeleteAgentRows(tx as never, [
+      "agent-1",
+      "agent-2",
+    ]);
 
     expect(rows).toEqual([{ id: "agent-1" }]);
+    // No bot token among the removed settings, so no pairing was touched.
+    expect(channelLinksCleared).toBe(0);
+    expect(calls.map((c) => c.table)).not.toContain(channelLinks);
 
     const update = calls.find((c) => c.op === "update" && c.table === agents);
     expect(update?.set).toEqual(expect.objectContaining({ deletedAt: expect.any(Date) }));
@@ -71,7 +77,10 @@ describe("softDeleteAgentRows", () => {
 
   it("touches nothing for an empty list", async () => {
     const { tx, calls } = recordingTx();
-    await expect(softDeleteAgentRows(tx as never, [])).resolves.toEqual([]);
+    await expect(softDeleteAgentRows(tx as never, [])).resolves.toEqual({
+      agents: [],
+      channelLinksCleared: 0,
+    });
     expect(calls).toEqual([]);
   });
 });
