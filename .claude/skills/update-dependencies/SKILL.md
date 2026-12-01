@@ -63,13 +63,18 @@ latest` columns are what matter.
        `eslint-plugin-react`, whose peer range caps ESLint below 10;
        forcing it past that crashes `pnpm lint` at runtime. Recheck when
        `eslint-config-next` ships a major that drops this constraint.
-     - `typescript` 7 is blocked: it does not ship the classic `ts` API that
-       Next.js and typescript-eslint call. Recheck when both support it.
-     - `undici` 8 is blocked under Node 22: importing it replaces the global
-       dispatcher and so disables `NODE_USE_ENV_PROXY`. Recheck after a Node
-       major bump, against a real proxy.
-     - dicebear 10 is a product decision, not a blocker: it changes every
-       existing agent's avatar. Never bump it without the user's yes.
+     - `typescript` 7 is blocked: it does not ship the classic `ts` API.
+       typescript-eslint caps its peer range below it, and our own AST guards
+       `import ts from "typescript"` (`git grep -l 'from "typescript"'`). Next
+       no longer blocks it. Recheck when typescript-eslint supports it, and
+       port the guards in the same PR.
+     - `undici` 8 is blocked while the Node floor allows 22 or 24.13: there,
+       importing it replaces the global dispatcher and so disables
+       `NODE_USE_ENV_PROXY`. On 24.22 it no longer does. The guards are the
+       three `*global-dispatcher.test.ts` files; also check a real proxy.
+     - `@dicebear/core` past 9 is blocked: `@dicebear/notionists` has no
+       release past 9 and peers on `^9`. Replacing the style changes every
+       existing agent's avatar, so never do it without the user's yes.
      - A dependency's major version just became `latest` days/weeks ago
        (check `npm view <pkg> time` or the dist-tags) — prefer the newest
        release within the _previous_ major and flag the fresh major as a
@@ -85,9 +90,10 @@ latest` columns are what matter.
    ```bash
    pnpm install
    pnpm -C packages/web lint
-   pnpm -C packages/web typecheck  # includes tests; nothing else here does
+   pnpm -C packages/web typecheck  # the only step that type-checks web's tests
    pnpm typecheck:plugins
-   pnpm test                      # root script fans out to workspaces
+   pnpm smoke-load:plugins        # a plugin's production install loads
+   pnpm test                      # packages/web only
    pnpm test:plugins
    pnpm -C packages/web test:db
    pnpm test:scripts
@@ -135,7 +141,7 @@ latest` columns are what matter.
 | `openclaw` / `openclaw-node` outdated                          | Don't bump here — use `update-openclaw`                                 |
 | `eslint` 9 → 10 available                                      | Skip, known peer-dep blocker via `eslint-config-next`                   |
 | `typescript` 7 / `undici` 8 available                          | Skip, known blockers (step 2)                                           |
-| dicebear 10 available                                          | Ask the user: it changes every agent's avatar                           |
+| `@dicebear/core` past 9 available                              | Skip: the style package stops at 9; replacing it changes every avatar   |
 | Package in `pnpm.patchedDependencies`                          | Bump in its own commit, re-verify the patch applies                     |
 | Two packages from one vendor, only one has a new major         | Leave both pinned until the pair catches up                             |
 | Major version is brand new (days/weeks old)                    | Take the latest previous-major patch instead, flag the major separately |
