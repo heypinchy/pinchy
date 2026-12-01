@@ -25,40 +25,65 @@ index cc2db51228bf2fe8676e06c028d17d4d2447c2a2..fa924322c8e24dc8767288c41e4bc097
      clientId?: string;
      /** Client version string */
 diff --git a/dist/index.js b/dist/index.js
-index 25e3fd4a05375a2d26b00defa4159795c793e58d..37dbfd7c7e3334edb9e1561f51b14e6651df0ac0 100644
+index 25e3fd4a05375a2d26b00defa4159795c793e58d..d6528d20d3de44036462fd37c619ed915eaf7cab 100644
 --- a/dist/index.js
 +++ b/dist/index.js
-@@ -301,7 +301,8 @@ var OpenClawClient = class extends import_events.EventEmitter {
-    */
-   async connect() {
-     this._shouldReconnect = true;
--    this.currentAttempt = { usedPersistedToken: false, reachedHelloOk: false };
-+    const attempt = { usedPersistedToken: false, reachedHelloOk: false };
-+    this.currentAttempt = attempt;
+@@ -304,13 +304,18 @@ var OpenClawClient = class extends import_events.EventEmitter {
+     this.currentAttempt = { usedPersistedToken: false, reachedHelloOk: false };
      const WS = getWebSocket();
      return new Promise((resolve, reject) => {
++      let ws;
        try {
-@@ -338,7 +339,10 @@ var OpenClawClient = class extends import_events.EventEmitter {
+-        this.ws = new WS(this.options.url);
++        ws = new WS(this.options.url);
+       } catch (err) {
+         reject(err);
+         return;
+       }
++      this.ws = ws;
++      const isSuperseded = () => this.ws !== null && this.ws !== ws;
++      let opened = false;
+       const onOpen = () => {
++        opened = true;
+       };
+       const onMessage = (event) => {
+         const data = typeof event === "object" && "data" in event ? String(event.data) : String(event);
+@@ -338,16 +343,29 @@ var OpenClawClient = class extends import_events.EventEmitter {
          } catch {
          }
        };
 +      let ended = false;
        const onError = (err) => {
-+        if (ended || attempt.reachedHelloOk) return;
++        if (ended || opened) return;
 +        ended = true;
          const error = err instanceof Error ? err : new Error("WebSocket connection failed");
-         this.emit("error", error);
+-        this.emit("error", error);
          reject(error);
-@@ -348,6 +352,8 @@ var OpenClawClient = class extends import_events.EventEmitter {
-         this.maybeReconnect();
+-        this._isConnected = false;
+-        this.rejectPendingRequests("connection error");
+-        this.handleConnectFailure();
+-        this.maybeReconnect();
++        if (isSuperseded()) return;
++        try {
++          this.emit("error", error);
++        } finally {
++          this._isConnected = false;
++          this.rejectPendingRequests("connection error");
++          this.handleConnectFailure();
++          this.maybeReconnect();
++        }
        };
        const onClose = (event) => {
 +        if (ended) return;
 +        ended = true;
++        if (isSuperseded()) {
++          reject(new Error("WebSocket closed before handshake completed"));
++          return;
++        }
          this._isConnected = false;
          this.rejectPendingRequests("connection closed");
          if (event?.code === 1008 && typeof event.reason === "string") {
-@@ -868,7 +874,7 @@ var OpenClawClient = class extends import_events.EventEmitter {
+@@ -868,7 +886,7 @@ var OpenClawClient = class extends import_events.EventEmitter {
        },
        role,
        scopes,
@@ -68,40 +93,65 @@ index 25e3fd4a05375a2d26b00defa4159795c793e58d..37dbfd7c7e3334edb9e1561f51b14e66
        permissions: {},
        auth: {
 diff --git a/dist/index.mjs b/dist/index.mjs
-index b0108b7d26702f703024cf2f1b7e3724ee964409..0da6c2ad9158a55511bf10414cc28e15e9166f75 100644
+index b0108b7d26702f703024cf2f1b7e3724ee964409..f711e1ea05d6ac2ef3bb14c0f1def93920add7ca 100644
 --- a/dist/index.mjs
 +++ b/dist/index.mjs
-@@ -270,7 +270,8 @@ var OpenClawClient = class extends EventEmitter {
-    */
-   async connect() {
-     this._shouldReconnect = true;
--    this.currentAttempt = { usedPersistedToken: false, reachedHelloOk: false };
-+    const attempt = { usedPersistedToken: false, reachedHelloOk: false };
-+    this.currentAttempt = attempt;
+@@ -273,13 +273,18 @@ var OpenClawClient = class extends EventEmitter {
+     this.currentAttempt = { usedPersistedToken: false, reachedHelloOk: false };
      const WS = getWebSocket();
      return new Promise((resolve, reject) => {
++      let ws;
        try {
-@@ -307,7 +308,10 @@ var OpenClawClient = class extends EventEmitter {
+-        this.ws = new WS(this.options.url);
++        ws = new WS(this.options.url);
+       } catch (err) {
+         reject(err);
+         return;
+       }
++      this.ws = ws;
++      const isSuperseded = () => this.ws !== null && this.ws !== ws;
++      let opened = false;
+       const onOpen = () => {
++        opened = true;
+       };
+       const onMessage = (event) => {
+         const data = typeof event === "object" && "data" in event ? String(event.data) : String(event);
+@@ -307,16 +312,29 @@ var OpenClawClient = class extends EventEmitter {
          } catch {
          }
        };
 +      let ended = false;
        const onError = (err) => {
-+        if (ended || attempt.reachedHelloOk) return;
++        if (ended || opened) return;
 +        ended = true;
          const error = err instanceof Error ? err : new Error("WebSocket connection failed");
-         this.emit("error", error);
+-        this.emit("error", error);
          reject(error);
-@@ -317,6 +321,8 @@ var OpenClawClient = class extends EventEmitter {
-         this.maybeReconnect();
+-        this._isConnected = false;
+-        this.rejectPendingRequests("connection error");
+-        this.handleConnectFailure();
+-        this.maybeReconnect();
++        if (isSuperseded()) return;
++        try {
++          this.emit("error", error);
++        } finally {
++          this._isConnected = false;
++          this.rejectPendingRequests("connection error");
++          this.handleConnectFailure();
++          this.maybeReconnect();
++        }
        };
        const onClose = (event) => {
 +        if (ended) return;
 +        ended = true;
++        if (isSuperseded()) {
++          reject(new Error("WebSocket closed before handshake completed"));
++          return;
++        }
          this._isConnected = false;
          this.rejectPendingRequests("connection closed");
          if (event?.code === 1008 && typeof event.reason === "string") {
-@@ -837,7 +843,7 @@ var OpenClawClient = class extends EventEmitter {
+@@ -837,7 +855,7 @@ var OpenClawClient = class extends EventEmitter {
        },
        role,
        scopes,

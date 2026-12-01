@@ -47,8 +47,9 @@ proposing the guard reorder is pending.
 **What:** lets the `caps` client option through to the `connect` handshake
 (`caps: this.options.caps || []` instead of a hard-coded `caps: []`), and adds
 `caps?: string[]` to `OpenClawClientOptions`. Also ends a connection once: a
-socket's `error` and `close` are one end, and an established connection ends
-with its `close`.
+socket's `error` and `close` are one end, a socket that was open ends with its
+`close`, and a socket a newer `connect()` replaced ends without touching the
+new connection.
 
 **Why:** OpenClaw 2026.9 hands a plugin approval only to a gateway client that
 announced it can take one — the `plugin-approvals` capability, or one of
@@ -60,7 +61,7 @@ request on the spot, and each tool call pinchy-approvals gates fails with
 
 Node's own WebSocket (undici 7, Node 24) reports a connection that is refused
 or cut as `error` and then `close`; undici 6 (Node 22) sent only one of the
-two. Unpatched, the client reconnects on each, so a gateway that dies leaves
+two for those. Unpatched, the client reconnects on each, so a gateway that dies leaves
 two connections, the next time four, every event is handled once per
 connection, and a client without an `error` listener throws.
 

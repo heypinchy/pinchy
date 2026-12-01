@@ -10,7 +10,7 @@ import { startFakeGateway, type FakeGateway } from "@/test-helpers/fake-openclaw
  * What the real openclaw-node client does when its connection ends, on the
  * Node that runs this. Node's WebSocket reports a connection that fails or is
  * cut as `error` and then `close` (undici 7, Node 24); undici 6 (Node 22) sent
- * only one of the two. openclaw-node 0.14.0 reconnects on each, so a gateway
+ * only one of the two for those. openclaw-node 0.14.0 reconnects on each, so a gateway
  * that died left two connections behind, the next one four, and every event
  * was handled once per connection. `patches/openclaw-node@0.14.0.patch` ends a
  * connection once.
@@ -88,5 +88,27 @@ describe("openclaw-node when the gateway connection ends", () => {
     expect(events.filter((event) => event.includes("Max reconnect"))).toHaveLength(1);
     expect(events.filter((event) => event.includes("connection failed"))).toHaveLength(1 + 3 * 2);
     expect(events).not.toContain("disconnected");
+  });
+
+  describe("after disconnect() and connect() in a row, when the old socket ends late", () => {
+    beforeEach(async () => {
+      await newClient(gateway.url, 100).connect();
+      await client.disconnect();
+      await client.connect();
+      await new Promise((resolve) => setTimeout(resolve, 150));
+    });
+
+    it("keeps the one new connection", () => {
+      expect(gateway.handshakes).toHaveLength(2);
+      expect(gateway.connectionCount()).toBe(1);
+      expect(client.isConnected).toBe(true);
+    });
+
+    it("reports a cut of the new connection as disconnected, not as an error", async () => {
+      events.length = 0;
+      gateway.dropConnections();
+      await vi.waitFor(() => expect(connectedTimes()).toBe(1));
+      expect(events).toEqual(["disconnected", "connected"]);
+    });
   });
 });
