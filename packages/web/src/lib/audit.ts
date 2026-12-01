@@ -814,6 +814,10 @@ export type AuditLogEntry =
           removed: string[] | { count: number };
           total: number;
         };
+        // MCP sync, outcome "failure": the new tool list was saved (its own
+        // success row), but openclaw.json could not be regenerated, so agents
+        // keep the old list until the next regenerate.
+        runtimeUpdate?: { applied: false; error: string };
         // Present instead of a plaintext `name` when the connection's
         // human-readable name is itself PII (an OAuth mailbox address).
         // See redactEmail(): GDPR Art. 17 forbids writing the raw address

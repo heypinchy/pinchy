@@ -6,7 +6,7 @@ import { integrationConnections } from "@/db/schema";
 import { decrypt } from "@/lib/encryption";
 import { odooCredentialsSchema } from "@/lib/integrations/odoo-schema";
 import { deferAuditLog } from "@/lib/audit-deferred";
-import { scrubEmails } from "@/lib/scrub-emails";
+import { safeProviderError, scrubEmails } from "@/lib/audit";
 import { summarizeListForAudit } from "@/lib/audit-list-summary";
 import { fetchOdooSchema } from "@/lib/integrations/odoo-sync";
 import { resolveExternalUrlTarget } from "@/lib/integrations/url-validation";
@@ -118,12 +118,28 @@ export const POST = withAdmin<RouteContext>(async (_req, { params }, session) =>
       // config never encodes anything that could go stale here.
       //
       // The tool list is persisted by now, so a regenerate failure is not a
-      // failed sync: the next regenerate reads the persisted list. Log it and
-      // report success rather than tell the admin a write that happened did not.
+      // failed sync: the next regenerate reads the persisted list. Report
+      // success rather than tell the admin a write that happened did not, but
+      // record the failure: until that regenerate a removed tool stays allowed.
       try {
         await regenerateOpenClawConfig();
       } catch (err) {
         console.error("[mcp sync] tool list saved, but regenerating openclaw.json failed:", err);
+        deferAuditLog({
+          actorType: "user",
+          actorId: session.user.id!,
+          eventType: "integration.synced",
+          resource: `integration:${connectionId}`,
+          detail: {
+            id: connectionId,
+            name: scrubEmails(connection.name),
+            runtimeUpdate: {
+              applied: false,
+              error: safeProviderError(err instanceof Error ? err.message : String(err)),
+            },
+          },
+          outcome: "failure",
+        });
       }
 
       return NextResponse.json({
