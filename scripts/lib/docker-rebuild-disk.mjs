@@ -19,12 +19,12 @@ import { parse } from "yaml";
 // What counts as a Pinchy build:
 // - `docker build` / `docker buildx build`: every Dockerfile this repo builds
 //   that way is a root Dockerfile, so all of them count.
-// - `docker compose … --build` / `docker compose … build`: only if one of the
-//   `-f` files gives a service a `build:` whose context is the repo root. The
-//   mocks build from their own directories and are a few MB; counting them
-//   would flag screenshots.yml's fake-ollama. A `-f` that is not a literal
-//   path (`$COMPOSE_FILES`) cannot be read, so it counts — unreadable input
-//   fails loud rather than passing.
+// - `docker compose … --build` / `docker compose … build`, or `--build` handed
+//   to ci-compose-up.sh: only if one of the `-f` files gives a service a
+//   `build:` whose context is the repo root. The mocks build from their own
+//   directories and are a few MB; counting them would flag screenshots.yml's
+//   fake-ollama. A `-f` that is not a literal path (`$COMPOSE_FILES`) cannot be
+//   read, so it counts — unreadable input fails loud rather than passing.
 // - `docker/build-push-action`: a build, but it holds an image in the local
 //   store only with `load: true`; a pushed image never lands there.
 //
@@ -75,7 +75,7 @@ function commands(step) {
 }
 
 const DOCKER_BUILD = /\bdocker\s+(?:buildx\s+)?build\b/;
-const COMPOSE = /\bdocker\s+compose\b/;
+const COMPOSE = /\bdocker\s+compose\b|\bci-compose-up\.sh\b/;
 const COMPOSE_BUILD = /\s(?:--build|build)(?![\w-])/;
 const PULL = /\bdocker\s+pull\b|\bdocker\s+compose\b.*\spull\b/;
 
@@ -91,11 +91,8 @@ export function composeFiles(command) {
   return command.includes("$") ? ["$unresolved"] : ["docker-compose.yml"];
 }
 
-/**
- * True if any service in the compose files builds from the repo root.
- * `readFile(path)` returns the file's text, or null if it does not exist.
- */
-export function composeBuildsRootImage(files, readFile) {
+/** True if any `build:` context in the compose files satisfies `matches`. */
+function someBuildContext(files, readFile, matches) {
   for (const file of files) {
     if (file.includes("$")) return true; // cannot resolve — count it
     const text = readFile(file);
@@ -108,11 +105,24 @@ export function composeBuildsRootImage(files, readFile) {
       if (build === undefined || build === null) continue;
       const context =
         typeof build === "string" ? build : (build.context ?? ".");
-      if (posix.normalize(String(context)).replace(/\/$/, "") === ".")
+      if (matches(posix.normalize(String(context)).replace(/\/$/, "")))
         return true;
     }
   }
   return false;
+}
+
+/**
+ * True if any service in the compose files builds from the repo root.
+ * `readFile(path)` returns the file's text, or null if it does not exist.
+ */
+export function composeBuildsRootImage(files, readFile) {
+  return someBuildContext(files, readFile, (context) => context === ".");
+}
+
+/** True if any service builds from a directory of its own (the E2E mocks). */
+export function composeBuildsMockImage(files, readFile) {
+  return someBuildContext(files, readFile, (context) => context !== ".");
 }
 
 /** True if the step builds a Pinchy image. */
@@ -211,6 +221,20 @@ export function rebuildDiskProblems(file, text, readFile) {
     });
   }
   return problems;
+}
+
+/** Every shell command of every step, with where it sits. */
+export function workflowCommands(file, text) {
+  return stepsByJob(parseWorkflow(file, text)).flatMap(([job, steps]) =>
+    steps.flatMap((step, index) =>
+      commands(step).map((command) => ({
+        job,
+        index,
+        label: label(step),
+        command,
+      })),
+    ),
+  );
 }
 
 /** Names of the jobs that build a Pinchy image, for the corpus check. */

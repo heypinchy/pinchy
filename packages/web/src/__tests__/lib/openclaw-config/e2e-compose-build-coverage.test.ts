@@ -12,8 +12,8 @@
  * tagged `:latest` from the registry" — which may not exist, or worse, may
  * be stale and mask the very dev/prod-parity bug class issue #196 closed.
  * That switch is invisible at PR review time because the workflows still
- * say `up --build -d`; compose just no-ops the build flag if no service
- * declares `build:`.
+ * pass `--build`; compose just no-ops the flag if no service declares
+ * `build:`.
  *
  * This test enforces the contract structurally so the drift trips here
  * instead of in a flaky CI run.

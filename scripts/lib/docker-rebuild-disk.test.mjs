@@ -48,6 +48,14 @@ const DEV_BUILD =
 const problems = (steps) =>
   rebuildDiskProblems("w.yml", workflow(steps), readFixture);
 
+test("a --build through ci-compose-up.sh counts like one through compose", () => {
+  const found = problems([
+    PULL,
+    "- run: bash scripts/ci-compose-up.sh --build -f base.yml -f root-build.yml",
+  ]);
+  assert.equal(found.length, 1);
+});
+
 test("a pull followed by a rebuild is reported (the docker-smoke failure)", () => {
   const found = problems([PULL, DEV_BUILD]);
   assert.equal(found.length, 1);

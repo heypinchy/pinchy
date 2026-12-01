@@ -90,6 +90,14 @@ GitHub's default job timeout is **360 minutes**, and until this guard landed no 
 
 `actionlint` reports the reusable-workflow mistake in about a second with the exact allowed-keys list. It is not wired into CI, so run it locally after editing a workflow — the regex guard here encodes one known trap, not GitHub's whole schema.
 
+## Mock Stacks Start Through `ci-compose-up.sh`
+
+The E2E mocks build on the runner from `FROM mirror.gcr.io/library/node:…-slim`. BuildKit asks the registry about that ref while it builds, and one `429 Too Many Requests` (the mirror's per-minute quota) failed the Odoo job before any test ran (CI run 46683929964). `docker-mirror` does not cover it: it pre-pulls the `image:` lines of the compose files, not the `FROM` lines behind `build:`.
+
+So a workflow step that starts a stack with a mock calls `bash scripts/ci-compose-up.sh [--build] -f …`, never `docker compose up`. The script retries `compose create` — builds and pulls, starts nothing — after 30s and 60s, then runs `up -d` once. Keep the retry off `up`: a container that dies must stay red on the first try.
+
+`scripts/lib/ci-compose-up.mjs` (+ its test, `pnpm test:scripts`) reports any other `up`, `create`, `build` or `run` on a compose stack with a `build:` context outside the repo root. Two things it does not cover: steps inside local composite actions, and builds from the repo root (the dev stack, the release images), which resolve their base images without a retry.
+
 ## A Job That Rebuilds An Image It Already Holds Reclaims The Disk First
 
 `docker-smoke` pulls the pre-built Pinchy and OpenClaw images, tests them, runs `docker compose down -v` — which removes containers and volumes, **never images** — and then starts the dev stack with `up --build`, which builds `Dockerfile.pinchy.dev` and `Dockerfile.openclaw` from scratch. Both copies on one runner disk ran the OpenClaw build out of space at `COPY --from=builder /opt/llama-cpp-deps` (`ResourceExhausted: … no space left on device`, CI run 42014766282; #1256, #1279 and #1285 lost runs the same way). Each step is fine alone; the failure is the sum, so nothing in the workflow looked wrong.
@@ -100,7 +108,7 @@ It failed only on **AWS-hosted** runners. Of 31 docker-smoke attempts on 2026-11
 
 `scripts/lib/docker-rebuild-disk.mjs` (+ its test, `pnpm test:scripts`) is the tripwire across every workflow: once a job holds a Pinchy image (pulled the CI images, `docker pull`ed one, or built one into the local store), a later step that builds one must come after the reclaim action. Details worth knowing before editing it:
 
-- **A compose `--build` counts only if a `-f` file builds from the repo root.** The mocks build from their own directories and weigh a few MB; counting them flags `screenshots.yml`'s fake-ollama. A `-f` that arrives through a variable (`$COMPOSE_FILES`) cannot be read and counts — unreadable input fails loud.
+- **A compose `--build` (also one handed to `ci-compose-up.sh`) counts only if a `-f` file builds from the repo root.** The mocks build from their own directories and weigh a few MB; counting them flags `screenshots.yml`'s fake-ollama. A `-f` that arrives through a variable (`$COMPOSE_FILES`) cannot be read and counts — unreadable input fails loud.
 - **`build-push-action` holds a local image only with `load: true`.** A pushed image never lands in the local store, so release's two pushes in a row are fine.
 - **Steps whose `if:` pin `needs.build-image.result` to different values never both run** — the pull on a same-repo PR, the local build on a fork PR — so they do not count against each other. An `||` in either condition voids that.
 - **Builds inside one step are not compared; a pull and a build in one step are.** The fork fallbacks build Pinchy and OpenClaw back to back in one step — two different images, not the doubled-image shape. A pull followed by a rebuild in one `run:` is the incident on one line, and is reported.

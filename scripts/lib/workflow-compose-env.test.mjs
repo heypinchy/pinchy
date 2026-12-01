@@ -29,6 +29,8 @@ const COMPOSE_CMDS = [
   /\bdocker\s+compose\s+up\b/,
   /\bdocker\s+compose\s+pull\b/,
   /\bdocker\s+compose\s+down\b/,
+  // Runs `compose create` and `compose up` on the files it is given.
+  /\bci-compose-up\.sh\b/,
 ];
 
 function listWorkflows() {
@@ -64,6 +66,14 @@ test("every workflow job that invokes docker compose references PINCHY_VERSION",
       `requires PINCHY_VERSION since 0a1e4ebd2 — without it docker compose ` +
       `up fails with "required variable PINCHY_VERSION is missing a value".\n` +
       `Offenders:\n  - ${offenders.join("\n  - ")}`,
+  );
+});
+
+test("a stack started through ci-compose-up.sh counts as invoking compose", () => {
+  assert.ok(
+    jobInvokesCompose({
+      body: "        run: bash scripts/ci-compose-up.sh -f docker-compose.yml",
+    }),
   );
 });
 
