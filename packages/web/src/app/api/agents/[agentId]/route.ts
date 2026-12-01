@@ -448,13 +448,15 @@ export const DELETE = withAdmin<RouteContext>(async (_req, { params }, session) 
   // returns. Its cleanup tail runs outside that transaction and can throw; see
   // deleteAgent for why awaiting it first loses the record of a deletion that
   // genuinely happened.
-  await deleteAgent(agentId, () =>
+  await deleteAgent(agentId, (_agent, { channelLinksCleared }) =>
     deferAuditLog({
       actorType: "user",
       actorId: session.user.id!,
       eventType: "agent.deleted",
       resource: `agent:${agentId}`,
-      detail: { name: agent.name },
+      // Deleting the agent with the last Telegram bot ends everyone's pairing,
+      // so the row says how many: 0 while other bots remain.
+      detail: { name: agent.name, channelLinksCleared },
       outcome: "success",
     })
   );
