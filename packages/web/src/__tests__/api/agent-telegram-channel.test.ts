@@ -704,7 +704,7 @@ describe("DELETE /api/agents/[agentId]/channels/telegram", () => {
     );
   });
 
-  it("does not clear channel_links when other Telegram bots remain (#476 gap 3)", async () => {
+  it("records 0 unlinked accounts while other Telegram bots remain (#476 gap 3)", async () => {
     mockClearTelegramLinksWithoutBot.mockResolvedValueOnce(0);
 
     const response = await DELETE(new NextRequest("http://localhost"), {

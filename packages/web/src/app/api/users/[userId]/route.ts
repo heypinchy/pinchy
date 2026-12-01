@@ -7,6 +7,7 @@ import { regenerateOpenClawConfig } from "@/lib/openclaw-config";
 import { deleteWorkspace } from "@/lib/workspace";
 import { softDeleteAgentRows } from "@/lib/agent-soft-delete";
 import { summarizeListForAudit } from "@/lib/audit-list-summary";
+import { applyTelegramRemoval } from "@/lib/telegram-access";
 import { recalculateTelegramAllowStores } from "@/lib/telegram-allow-store";
 import { parseRequestBody } from "@/lib/api-validation";
 import { updateUserSchema } from "@/lib/schemas/users";
@@ -228,8 +229,7 @@ export async function DELETE(
   // and logs its own failures.
   after(() => Promise.all(personalAgents.map((agent) => deleteWorkspace(agent.id))));
 
-  await regenerateOpenClawConfig();
-  await recalculateTelegramAllowStores();
+  await applyTelegramRemoval();
 
   return NextResponse.json({ success: true });
 }
