@@ -67,6 +67,11 @@
 # reported the entries as UNUSED (it exits 1 on that), and neither package is
 # flagged any more. Re-add with a fresh reason if either comes back.
 
+# GHSA-fc5q-39xc-vjpf (picomatch) was retired 2026-12-01: GitHub withdrew the
+# advisory (2026-11-18), osv-scanner reported the entry as unused, and
+# `pnpm audit --audit-level=high --prod` passes without its `ignoreGhsas` mirror.
+# Re-add both halves with a fresh reason if it comes back.
+
 # A medium DoS advisory published 2026-10-27, fixed only in a major openclaw
 # does not declare: minimatch GHSA-g3hv-75wg-m249 (fixed 11.0.1). GitHub
 # narrowed it to >=7.0.0 on 2026-11-04, so eslint's minimatch@3 and
@@ -91,17 +96,6 @@
 id = "GHSA-g3hv-75wg-m249"
 ignoreUntil = 2026-12-15
 reason = "minimatch >=7.0.0 <11.0.1 (resolved 10.2.6), globparts amplification in firstPhasePreProcess() at optimizationLevel >= 2 (medium); fixed only in 11.0.1, outside the exact version openclaw pins. openclaw is the only route: it imports minimatch and calls it at the default optimizationLevel 1 with config- and code-authored tool-policy and model-id patterns. No request-supplied pattern reaches it."
-
-# picomatch has no fixed release at all (every version <= 4.0.7 is affected),
-# so there is nothing to bump to. The ReDoS needs an attacker-chosen glob
-# pattern; no pattern from a request reaches any copy. It is high severity and
-# sits in the prod tree, so pnpm audit sees it too: the id is mirrored in
-# pnpm.auditConfig.ignoreGhsas, and the parity guard holds the two together.
-
-[[IgnoredVulns]]
-id = "GHSA-fc5q-39xc-vjpf"
-ignoreUntil = 2026-12-15
-reason = "picomatch <=4.0.7, ReDoS through single-branch repeated extglobs (high); no patched version exists. Exploiting it requires the attacker to supply the glob pattern, and none of ours comes from request input. Our source does not import picomatch. The prod-tree copies arrive only via better-auth's optional peer vitest (vitest, vite, tinyglobby, fdir): test tooling the server never loads. Next.js' compiled copy matches patterns from next.config. Dev-only routes in pnpm-lock.yaml match repo-authored config globs: @typescript-eslint/parser, eslint-config-next, micromatch (lint-staged, fast-glob). docs/pnpm-lock.yaml routes run only at astro build time over repo-authored globs: @astrojs/internal-helpers, @astrojs/starlight, anymatch (chokidar in the dev server)."
 
 # A docs-build-only advisory whose fix exists only in a major the consuming
 # package does not declare. Overriding past the declared range was tried (#1222)
