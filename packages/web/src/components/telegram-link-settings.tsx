@@ -240,8 +240,9 @@ export function TelegramLinkSettings({ isAdmin }: TelegramLinkSettingsProps) {
                     <AlertDialogDescription asChild>
                       <div className="space-y-3 text-sm text-muted-foreground">
                         <p>
-                          This will disconnect Pinchy&apos;s main Telegram bot and unlink all users
-                          from their Telegram accounts.
+                          {mainBotMissing
+                            ? "This will unlink all users from their Telegram accounts."
+                            : "This will disconnect Pinchy's main Telegram bot and unlink all users from their Telegram accounts."}
                         </p>
                         {agentBots.length > 0 && (
                           <div className="space-y-2">

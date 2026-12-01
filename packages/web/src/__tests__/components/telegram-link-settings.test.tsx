@@ -176,6 +176,44 @@ describe("TelegramLinkSettings", () => {
       expect(screen.queryByRole("button", { name: /set up/i })).not.toBeInTheDocument();
     });
 
+    it("drops the setup once the main bot is connected", async () => {
+      const before = mockFetch({ linked: true }, [sharedBot], agents, false);
+      const after = mockFetch({ linked: true }, [sharedBot], agents, true);
+      let connected = false;
+      global.fetch = vi.fn().mockImplementation((url: string, init?: RequestInit) => {
+        if (init?.method === "POST" && url === "/api/agents/smithers-1/channels/telegram") {
+          connected = true;
+          return Promise.resolve(Response.json({ botUsername: "main_bot" }));
+        }
+        return (connected ? after : before)(url);
+      });
+
+      render(<TelegramLinkSettings isAdmin={true} />);
+      await userEvent.click(await screen.findByRole("button", { name: "Set up main bot" }));
+      await userEvent.type(await screen.findByPlaceholderText(/bot token/i), "123:abc");
+      await userEvent.click(screen.getByRole("button", { name: "Connect" }));
+
+      await waitFor(() => {
+        expect(connected).toBe(true);
+        expect(screen.queryByPlaceholderText(/bot token/i)).not.toBeInTheDocument();
+        expect(screen.queryByText(/main bot isn't set up/i)).not.toBeInTheDocument();
+      });
+      expect(screen.getByRole("button", { name: /Unlink/i })).toBeInTheDocument();
+    });
+
+    it("doesn't announce disconnecting a main bot that isn't there", async () => {
+      global.fetch = mockFetch({ linked: true }, [sharedBot], agents, false);
+
+      render(<TelegramLinkSettings isAdmin={true} />);
+      await userEvent.click(
+        await screen.findByRole("button", { name: /Remove Telegram for everyone/i })
+      );
+
+      expect(await screen.findByText(/unlink all users/i)).toBeInTheDocument();
+      expect(screen.queryByText(/main Telegram bot/i)).not.toBeInTheDocument();
+      expect(screen.getByText("Support Bot")).toBeInTheDocument();
+    });
+
     it("shows no setup button while a main bot exists", async () => {
       // The main bot may be another admin's, so the list alone can't say.
       global.fetch = mockFetch({ linked: true }, [sharedBot], agents, true);

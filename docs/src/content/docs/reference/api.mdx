@@ -2091,7 +2091,7 @@ Connect an agent to a Telegram bot. **Admin only.** The main bot must be configu
 
 ### `DELETE /api/agents/:agentId/channels/telegram`
 
-Disconnect a Telegram bot from an agent. **Admin only.** Personal (Smithers) agents cannot be disconnected individually — use the "Remove Telegram for everyone" action instead.
+Disconnect a Telegram bot from an agent. Open to admins for any agent they can see, and to a personal agent's owner for their own. Disconnecting the last bot also unlinks all users.
 
 ### `GET /api/settings/telegram`
 
