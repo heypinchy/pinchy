@@ -6,6 +6,7 @@ import { integrationConnections } from "@/db/schema";
 import { decrypt } from "@/lib/encryption";
 import { odooCredentialsSchema } from "@/lib/integrations/odoo-schema";
 import { deferAuditLog } from "@/lib/audit-deferred";
+import { scrubEmails } from "@/lib/scrub-emails";
 import { summarizeListForAudit } from "@/lib/audit-list-summary";
 import { fetchOdooSchema } from "@/lib/integrations/odoo-sync";
 import { resolveExternalUrlTarget } from "@/lib/integrations/url-validation";
@@ -92,7 +93,7 @@ export const POST = withAdmin<RouteContext>(async (_req, { params }, session) =>
         resource: `integration:${connectionId}`,
         detail: {
           id: connectionId,
-          name: connection.name,
+          name: scrubEmails(connection.name),
           tools: {
             added: summarizeListForAudit(diff.added.map((t) => t.name)),
             removed: summarizeListForAudit(diff.removed.map((t) => t.name)),
@@ -184,7 +185,7 @@ export const POST = withAdmin<RouteContext>(async (_req, { params }, session) =>
       resource: `integration:${connectionId}`,
       detail: {
         id: connectionId,
-        name: connection.name,
+        name: scrubEmails(connection.name),
         modelCount: result.models,
       },
       outcome: "success",
