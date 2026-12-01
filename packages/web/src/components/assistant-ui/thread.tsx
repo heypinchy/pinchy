@@ -572,6 +572,9 @@ export const Composer: FC = () => {
           rows={1}
           autoFocus={autoFocus}
           aria-label="Message input"
+          // The input hears Escape on the document before the menu's handler
+          // does, and would cancel a running answer along with the menu.
+          cancelOnEscape={!slashMenu.open}
           {...slashMenu.inputAriaProps}
         />
         <ComposerAction />
