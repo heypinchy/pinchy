@@ -27,12 +27,7 @@ vi.mock("@assistant-ui/react", () => ({
       children?: React.ReactNode;
       [key: string]: unknown;
     }) => <div {...props}>{children}</div>,
-    Input: ({ ...props }: Record<string, unknown>) => {
-      // These configure the primitive; the DOM element must not receive them.
-      delete props.cancelOnEscape;
-      delete props.addAttachmentOnPaste;
-      return <textarea {...props} />;
-    },
+    Input: (props: Record<string, unknown>) => <textarea {...props} />,
     Send: ({ children }: { children?: React.ReactNode }) => <>{children}</>,
     Cancel: ({ children }: { children?: React.ReactNode }) => <>{children}</>,
     Attachments: () => null,
