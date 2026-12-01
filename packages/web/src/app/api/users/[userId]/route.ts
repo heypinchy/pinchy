@@ -107,7 +107,7 @@ export async function DELETE(
   // versa — an inconsistent, partially-deactivated account. The filesystem
   // workspace cleanup below stays OUTSIDE the transaction on purpose: an rm()
   // has no place in a DB rollback.
-  const deactivated = await db.transaction(async (tx) => {
+  const result = await db.transaction(async (tx) => {
     const [row] = await tx
       .update(users)
       .set({ banned: true, banReason: "Deactivated by admin" })
@@ -127,17 +127,19 @@ export async function DELETE(
     // Soft-delete every personal agent in one batched update, and drop their
     // grants and Telegram bot settings with it: a deactivated user's agents
     // must not keep a connection or a bot open (`softDeleteAgentRows`).
-    await softDeleteAgentRows(
+    // If one of them had the last bot, the Telegram pairings go as well.
+    const { channelLinksCleared } = await softDeleteAgentRows(
       tx,
       personalAgents.map((a) => a.id)
     );
 
-    return row;
+    return { user: row, channelLinksCleared };
   });
 
-  if (!deactivated) {
+  if (!result) {
     return NextResponse.json({ error: "User not found" }, { status: 404 });
   }
+  const { user: deactivated, channelLinksCleared } = result;
 
   // Deleting the session rows refuses the next WebSocket upgrade, but a chat
   // the user already has open was authenticated once, at its upgrade, and
@@ -194,6 +196,8 @@ export async function DELETE(
     detail: {
       name: deactivated.name,
       personalAgents: summarizeListForAudit(personalAgents),
+      // Everyone's pairings, not only this user's: 0 while other bots remain.
+      channelLinksCleared,
     },
     outcome: "success",
   });

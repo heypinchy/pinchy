@@ -394,7 +394,7 @@ describe("DELETE /api/users/[userId]", () => {
     expect(appendAuditLog).toHaveBeenCalledWith(
       expect.objectContaining({
         eventType: "user.deleted",
-        detail: { name: "Test User", personalAgents: [] },
+        detail: { name: "Test User", personalAgents: [], channelLinksCleared: 0 },
       })
     );
   });
@@ -440,6 +440,7 @@ describe("DELETE /api/users/[userId]", () => {
             { id: "agent-1", name: "Smithers" },
             { id: "agent-2", name: "Research" },
           ],
+          channelLinksCleared: 0,
         },
       })
     );

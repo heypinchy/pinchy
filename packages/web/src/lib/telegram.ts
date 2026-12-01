@@ -99,8 +99,7 @@ export async function probeTelegramPollingConflict(token: string): Promise<{ con
  * A token stored for a soft-deleted agent is no bot: the config build skips
  * deleted agents, so nothing polls it. Deleting an agent removes its token,
  * and migration 0085 removed the ones left behind earlier. Should one remain
- * anyway, counting it would refuse that same bot on another agent and keep the
- * last real bot's removal from clearing the channel links.
+ * anyway, counting it would refuse that same bot on another agent.
  */
 export async function getLiveTelegramBotTokens(): Promise<Map<string, string>> {
   const liveAgents = await db.query.agents.findMany({

@@ -119,13 +119,17 @@ export async function getAgent(
  * the cleanup tail that can still throw. Same contract as `CreateAgentHooks`,
  * for the same reason — see `deleteAgent`.
  */
-export type OnAgentDeleted = (agent: typeof agents.$inferSelect) => void;
+export type OnAgentDeleted = (
+  agent: typeof agents.$inferSelect,
+  /** Telegram pairings that ended because the agent had the last bot. */
+  removed: { channelLinksCleared: number }
+) => void;
 
 /**
  * Soft-delete an agent and clean up everything hanging off it.
  *
- * The soft-delete, the grant removal and the Telegram bot settings commit in
- * one transaction (`softDeleteAgentRows`). `onDeleted` fires the moment that
+ * The soft-delete, the grant removal, the Telegram bot settings and — if the
+ * agent had the last bot — the Telegram pairings commit in one transaction (`softDeleteAgentRows`). `onDeleted` fires the moment that
  * commits. That timing is the contract: every step after it — workspace
  * removal, the OpenClaw regen, the Telegram recalculation — runs outside the
  * transaction and can throw. A caller that awaits this function before
@@ -134,11 +138,14 @@ export type OnAgentDeleted = (agent: typeof agents.$inferSelect) => void;
  * agents-delete.test.ts.
  */
 export async function deleteAgent(id: string, onDeleted?: OnAgentDeleted) {
-  const [updated] = await db.transaction((tx) => softDeleteAgentRows(tx, [id]));
+  const {
+    agents: [updated],
+    channelLinksCleared,
+  } = await db.transaction((tx) => softDeleteAgentRows(tx, [id]));
 
   if (updated) {
     // Committed, and everything below can throw. Record it now.
-    onDeleted?.(updated);
+    onDeleted?.(updated, { channelLinksCleared });
     // deleteWorkspace() is async (fs.promises.rm, not rmSync) so this await
     // yields to the event loop rather than blocking it, but the ordering
     // relative to the rest of this cleanup tail is unchanged.

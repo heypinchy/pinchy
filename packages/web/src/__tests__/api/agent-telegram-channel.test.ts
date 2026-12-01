@@ -29,6 +29,13 @@ vi.mock("@/lib/telegram", () => ({
   probeTelegramPollingConflict: (...args: unknown[]) => mockProbeTelegramPollingConflict(...args),
 }));
 
+// Whether a bot remains and which pairings go is SQL, pinned against a real
+// database in agent-telegram-channel.integration.test.ts.
+const mockClearTelegramLinksWithoutBot = vi.fn().mockResolvedValue(0);
+vi.mock("@/lib/telegram-links", () => ({
+  clearTelegramLinksWithoutBot: (...args: unknown[]) => mockClearTelegramLinksWithoutBot(...args),
+}));
+
 vi.mock("@/lib/settings", () => ({
   getSetting: vi.fn().mockResolvedValue(null),
   setSetting: vi.fn().mockResolvedValue(undefined),
@@ -651,11 +658,7 @@ describe("DELETE /api/agents/[agentId]/channels/telegram", () => {
     mockUpdateTelegramChannelConfig.mockImplementationOnce(() => {
       throw new Error("EACCES /root/.openclaw/openclaw.json");
     });
-    vi.mocked(db.delete).mockReturnValueOnce({
-      where: vi.fn().mockReturnValue({
-        returning: vi.fn().mockResolvedValue([{ id: "link-1" }]),
-      }),
-    } as any);
+    mockClearTelegramLinksWithoutBot.mockResolvedValueOnce(1);
 
     await expect(
       DELETE(new NextRequest("http://localhost"), { params: mockParams })
@@ -675,18 +678,17 @@ describe("DELETE /api/agents/[agentId]/channels/telegram", () => {
   });
 
   it("clears stale channel_links when the last Telegram bot is removed (#476 gap 3)", async () => {
-    // getLiveTelegramBotTokens resolves an empty map → no bot remains.
-    vi.mocked(db.delete).mockReturnValueOnce({
-      where: vi.fn().mockReturnValue({
-        returning: vi.fn().mockResolvedValue([{ id: "link-1" }, { id: "link-2" }]),
-      }),
-    } as any);
+    // Asked only once the token is gone: before that this bot still counts.
+    mockClearTelegramLinksWithoutBot.mockImplementationOnce(async () => {
+      expect(deleteSetting).toHaveBeenCalledWith("telegram_bot_token:agent-1");
+      return 2;
+    });
 
     const response = await DELETE(new NextRequest("http://localhost"), {
       params: mockParams,
     });
     expect(response.status).toBe(200);
-    expect(db.delete).toHaveBeenCalled();
+    expect(mockClearTelegramLinksWithoutBot).toHaveBeenCalledWith(db);
 
     // The org-wide wipe count must be visible on the existing channel.deleted
     // audit row (#476 gap 3 hardening) — a normal member disconnecting their
@@ -703,7 +705,7 @@ describe("DELETE /api/agents/[agentId]/channels/telegram", () => {
   });
 
   it("does not clear channel_links when other Telegram bots remain (#476 gap 3)", async () => {
-    mockGetLiveTelegramBotTokens.mockResolvedValueOnce(new Map([["other", "654321:OTHER"]]));
+    mockClearTelegramLinksWithoutBot.mockResolvedValueOnce(0);
 
     const response = await DELETE(new NextRequest("http://localhost"), {
       params: mockParams,
