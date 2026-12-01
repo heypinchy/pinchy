@@ -156,5 +156,6 @@ describe("detectQuestionLanguage", () => {
         marker
       ).toBe(true);
     }
-  });
+    // Over 5000 files: past vitest's default timeout on a busy machine.
+  }, 60_000);
 });
