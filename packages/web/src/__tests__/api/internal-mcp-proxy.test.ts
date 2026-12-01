@@ -280,6 +280,42 @@ describe("MCP credential proxy route", () => {
       expect(await res.text()).toBe("");
     });
 
+    it("rejects a call whose tool name is not a string", async () => {
+      const res = await POST(
+        makeRequest({
+          jsonrpc: "2.0",
+          id: 4,
+          method: "tools/call",
+          params: { name: ["create_issue"] },
+        }),
+        { params }
+      );
+      expect(global.fetch).not.toHaveBeenCalled();
+      expect(await res.json()).toMatchObject({ id: 4, error: { code: -32602 } });
+    });
+
+    it("forwards a POST without a body, which carries no call to check", async () => {
+      const req = new NextRequest("http://pinchy:7777/api/internal/mcp-proxy/conn-1", {
+        method: "POST",
+        headers: { Authorization: `Bearer ${GATEWAY_TOKEN}` },
+      });
+      const res = await POST(req, { params });
+      expect(res.status).toBe(200);
+      expect(global.fetch).toHaveBeenCalledTimes(1);
+    });
+
+    it("forwards a batch that carries no tools/call", async () => {
+      const res = await POST(
+        makeRequest([
+          { jsonrpc: "2.0", id: 1, method: "tools/list", params: {} },
+          { jsonrpc: "2.0", method: "notifications/initialized" },
+        ]),
+        { params }
+      );
+      expect(res.status).toBe(200);
+      expect(global.fetch).toHaveBeenCalledTimes(1);
+    });
+
     it("rejects a POST body that is not JSON instead of forwarding it unread", async () => {
       const req = new NextRequest("http://pinchy:7777/api/internal/mcp-proxy/conn-1", {
         method: "POST",
