@@ -141,6 +141,8 @@ pnpm -C packages/web test:e2e:mcp
 pnpm -C packages/web test:integration
 ```
 
+`test:e2e` needs a Postgres on port 5433. If something else owns it, set `E2E_DB_PORT` (`agent-rules/testing.md` § "The Standard E2E Suite's Postgres Port").
+
 Docs commands:
 
 ```bash

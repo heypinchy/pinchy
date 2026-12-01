@@ -1,4 +1,6 @@
-const ADMIN_URL = "postgresql://pinchy:pinchy_dev@localhost:5433/postgres";
+import { e2eDbUrl } from "./shared/e2e-db";
+
+const ADMIN_URL = e2eDbUrl("postgres");
 const TEST_DB = "pinchy_test";
 
 export default async function globalTeardown() {
