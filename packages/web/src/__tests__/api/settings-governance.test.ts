@@ -160,4 +160,14 @@ describe("PUT /api/settings/governance", () => {
     expect(regenerateOpenClawConfig).toHaveBeenCalledTimes(1);
     expect(recalculateTelegramAllowStores).toHaveBeenCalledTimes(1);
   });
+
+  it("rewrites the allow stores when the config rebuild fails, so a barred member loses access", async () => {
+    signedInAs("admin");
+    vi.mocked(regenerateOpenClawConfig).mockRejectedValueOnce(new Error("config disk full"));
+
+    await expect(put({ memberPersonalAgents: false, memberAutomations: true })).rejects.toThrow(
+      "config disk full"
+    );
+    expect(recalculateTelegramAllowStores).toHaveBeenCalledTimes(1);
+  });
 });
