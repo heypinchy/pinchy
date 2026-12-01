@@ -6,7 +6,8 @@ vi.mock("@/db", () => ({
     select: vi.fn(),
   },
 }));
-vi.mock("@/lib/audit", () => ({
+vi.mock("@/lib/audit", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/audit")>()),
   appendAuditLog: vi.fn(),
 }));
 vi.mock("@/lib/audit-deferred", () => ({
@@ -64,6 +65,43 @@ describe("setIntegrationAuthFailed", () => {
         outcome: "success",
         detail: { id: "c1", name: "Odoo", reason: "401 from Odoo" },
       })
+    );
+  });
+
+  // An OAuth mailbox connection is named after its address, and an upstream
+  // error text may echo one. The audit row is append-only, so neither may
+  // land there; `lastError` is mutable and shown to admins, so it keeps it.
+  it("keeps email addresses in the connection name and the reason out of the audit row", async () => {
+    const fakeUpdate = {
+      set: vi.fn().mockReturnThis(),
+      where: vi.fn().mockReturnThis(),
+      returning: vi.fn().mockResolvedValue([{ id: "c1" }]),
+    };
+    mockedDb.select.mockReturnValue({
+      from: () => ({
+        where: () =>
+          Promise.resolve([{ id: "c1", name: "jane.doe@example.com", status: "active" }]),
+      }),
+    } as never);
+    mockedDb.update.mockReturnValue(fakeUpdate as never);
+
+    await setIntegrationAuthFailed({
+      connectionId: "c1",
+      reason: "Invalid grant for jane.doe@example.com",
+      actor: { type: "system", id: "plugin:pinchy-email" },
+    });
+
+    expect(mockedAppendAudit).toHaveBeenCalledWith(
+      expect.objectContaining({
+        detail: {
+          id: "c1",
+          name: "<email-redacted>",
+          reason: "Invalid grant for <email-redacted>",
+        },
+      })
+    );
+    expect(fakeUpdate.set).toHaveBeenCalledWith(
+      expect.objectContaining({ lastError: "Invalid grant for jane.doe@example.com" })
     );
   });
 
@@ -140,6 +178,26 @@ describe("setIntegrationAuthFailed", () => {
 });
 
 describe("clearIntegrationAuthError", () => {
+  it("keeps an email address in the connection name out of the audit row", async () => {
+    mockedDb.select.mockReturnValue({
+      from: () => ({
+        where: () =>
+          Promise.resolve([{ id: "c1", name: "jane.doe@example.com", status: "auth_failed" }]),
+      }),
+    } as never);
+    mockedDb.update.mockReturnValue({
+      set: vi.fn().mockReturnThis(),
+      where: vi.fn().mockReturnThis(),
+      returning: vi.fn().mockResolvedValue([{ id: "c1" }]),
+    } as never);
+
+    await clearIntegrationAuthError({ connectionId: "c1", actor: { type: "user", id: "u1" } });
+
+    expect(mockedAppendAudit).toHaveBeenCalledWith(
+      expect.objectContaining({ detail: { id: "c1", name: "<email-redacted>" } })
+    );
+  });
+
   it("only writes audit + clears when prior status was auth_failed", async () => {
     mockedDb.select.mockReturnValue({
       from: () => ({

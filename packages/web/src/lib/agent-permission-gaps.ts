@@ -1,3 +1,4 @@
+import { scrubEmails } from "@/lib/scrub-emails";
 import type { IncompleteConnectionPermissions } from "@/lib/agents";
 
 /**
@@ -26,7 +27,8 @@ export function incompletePermissionsDetail(
     connectionId: entry.connectionId,
     // Snapshot beside the id: the connection may be deleted (or already be
     // gone) by the time anyone reads this, and the row is immutable.
-    connectionName: entry.connectionName,
+    // Scrubbed: the name is free text an admin typed, and may be an address.
+    connectionName: entry.connectionName === null ? null : scrubEmails(entry.connectionName),
     missingModels: entry.missingModels,
     deniedOperations: entry.deniedOperations,
     warnings: entry.warnings,
