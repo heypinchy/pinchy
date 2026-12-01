@@ -111,6 +111,12 @@ docker compose up -d
 
 Pinchy runs as an unprivileged user, so it can't read a file only root may read. It then logs `Ignoring extra certs from` with the path and carries on without it.
 
+Both services read the file only when they start, and `docker compose up -d` leaves running containers alone when only the file changed. After changing the file or its permissions later, run:
+
+```bash
+docker compose up -d --force-recreate pinchy openclaw
+```
+
 Both services need the certificate because both open connections: `pinchy` tests mailboxes, sweeps inboxes and sends invitations, and `openclaw` runs the agents' tools. With only one of them set up, the connection test can pass while the agent's email tools fail.
 
 The certificate adds to the public authorities those containers already trust; it doesn't replace them. Certificates are still checked in full, so the server's certificate has to be valid for the host name you enter. A self-signed server certificate works the same way: use it in place of the CA certificate.

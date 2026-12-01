@@ -53,8 +53,8 @@ Common causes:
 - **Authentication failed.** Wrong username or password, or your provider wants an app password instead of the account password.
 - **The mail server wants a login before it sends.** Saving can succeed without a username, because nothing is checked until an email goes out. Add the username and password.
 - **The mail server refused the sender address.** The account you log in with may not send as that address. Use the account's own address, or give it permission to send as the shared one.
-- **Connection timed out.** Many cloud hosts block outgoing port 25 and sometimes 587. Try 465 with TLS.
-- **Could not establish a secure connection.** Either the encryption setting doesn't match the port, or Pinchy didn't accept the server's certificate. If it's the certificate, the message says so and names the reason in brackets; [Connect Email (IMAP)](/guides/connect-email-imap/#troubleshooting) explains the common ones.
+- **Connection timed out.** Many cloud hosts block outgoing port 25 and sometimes 587. Try 465 with TLS. On port 465, **Encryption** has to be **TLS**: with anything else, both sides wait for the other until the connection times out.
+- **Could not establish a secure connection.** Either the server doesn't offer the encryption you chose on that port, or Pinchy didn't accept the server's certificate. If it's the certificate, the message says so and names the reason in brackets; [Connect Email (IMAP)](/guides/connect-email-imap/#troubleshooting) explains the common ones.
 
 ## A mail server on your own network
 
