@@ -14,6 +14,13 @@ import { tmpdir } from "node:os";
 import { join, dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parse } from "yaml";
+import {
+  COMPOSE,
+  COMPOSE_BUILD,
+  DOCKER_BUILD,
+  commands,
+  isBuildPushAction,
+} from "./docker-rebuild-disk.mjs";
 
 // Base images are named `mirror.gcr.io/library/…` in every Dockerfile, and a
 // registry named that way has no fallback of its own: on 2026-12-01 a single
@@ -29,7 +36,7 @@ import { parse } from "yaml";
 // - Plain `docker build` / `docker compose up --build` use the daemon, whose
 //   `registry-mirrors` setting only covers docker.io. The docker-mirror action
 //   therefore pre-pulls the base images (retry, then Docker Hub), and the
-//   daemon builds from the local copy without asking any registry.
+//   daemon falls back to the local copy when the mirror answers 429.
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..");
 const WORKFLOWS_DIR = join(ROOT, ".github", "workflows");
@@ -42,6 +49,12 @@ const CONFIG_PATH = ".github/buildkitd.toml";
 // Tags cut before the shared file existed do not contain it, so that job has to
 // carry the config in the workflow file itself.
 const INLINE_BY_DESIGN = new Set(["release.yml:docker"]);
+
+// Jobs that build through the daemon without the pre-pull, on purpose. Both
+// are fork-PR or tool builds outside this fix; each is out of scope here and
+// would need its own decision.
+const UNMIRRORED_BY_DESIGN = new Set(["ci.yml:libreoffice", "sbom.yml:sbom"]);
+const MIRROR_ACTION = ".github/actions/docker-mirror";
 
 /** TOML without comments and blank lines, so two copies compare by content. */
 const settings = (toml) =>
@@ -85,6 +98,99 @@ function buildxJobs() {
   }
   return jobs;
 }
+
+const usesAction = (step, action) =>
+  typeof step.uses === "string" &&
+  step.uses.trim().replace(/^\.\//, "").replace(/\/$/, "") === action;
+
+/** A step that builds an image through the Docker daemon. */
+const buildsWithDaemon = (step) =>
+  isBuildPushAction(step) ||
+  commands(step).some(
+    (cmd) =>
+      DOCKER_BUILD.test(cmd) || (COMPOSE.test(cmd) && COMPOSE_BUILD.test(cmd)),
+  );
+
+/**
+ * Ids of the jobs whose first daemon build comes before any docker-mirror
+ * step. A setup-buildx builder resolves through its own config instead, so a
+ * job that sets one up first is covered by the test above.
+ */
+function jobsBuildingWithoutPrePull(workflows) {
+  const ids = [];
+  for (const [file, workflow] of Object.entries(workflows))
+    for (const [name, job] of Object.entries(workflow.jobs ?? {})) {
+      const steps = job.steps ?? [];
+      const build = steps.findIndex(buildsWithDaemon);
+      if (build === -1) continue;
+      const covered = steps
+        .slice(0, build)
+        .some(
+          (step) =>
+            usesAction(step, MIRROR_ACTION) ||
+            step.uses?.startsWith("docker/setup-buildx-action@"),
+        );
+      if (!covered) ids.push(`${file}:${name}`);
+    }
+  return ids;
+}
+
+const readWorkflows = () =>
+  Object.fromEntries(
+    readdirSync(WORKFLOWS_DIR)
+      .filter((file) => /\.ya?ml$/.test(file))
+      .map((file) => [
+        file,
+        parse(readFileSync(join(WORKFLOWS_DIR, file), "utf8"), { merge: true }),
+      ]),
+  );
+
+test("a job that builds with the daemon is reported unless docker-mirror ran first", () => {
+  const job = (...steps) => ({ jobs: { build: { steps } } });
+  const build = { run: "docker compose -f x.yml up --build -d" };
+  const mirror = { uses: "./.github/actions/docker-mirror" };
+  assert.deepEqual(jobsBuildingWithoutPrePull({ "a.yml": job(build) }), [
+    "a.yml:build",
+  ]);
+  assert.deepEqual(
+    jobsBuildingWithoutPrePull({ "a.yml": job(build, mirror) }),
+    ["a.yml:build"],
+    "a pre-pull after the build is too late",
+  );
+  assert.deepEqual(
+    jobsBuildingWithoutPrePull({ "a.yml": job(mirror, build) }),
+    [],
+  );
+  assert.deepEqual(
+    jobsBuildingWithoutPrePull({
+      "a.yml": job(
+        { uses: "docker/setup-buildx-action@v4" },
+        { uses: "docker/build-push-action@v7" },
+      ),
+    }),
+    [],
+  );
+  assert.deepEqual(
+    jobsBuildingWithoutPrePull({ "a.yml": job({ run: "docker build ." }) }),
+    ["a.yml:build"],
+  );
+});
+
+test("every job that builds with the Docker daemon pre-pulls the base images first", () => {
+  assert.deepEqual(
+    jobsBuildingWithoutPrePull(readWorkflows()).filter(
+      (id) => !UNMIRRORED_BY_DESIGN.has(id),
+    ),
+    [],
+    "add `- uses: ./.github/actions/docker-mirror` before the build, or the base image has no fallback when mirror.gcr.io answers 429",
+  );
+  const unmirrored = new Set(jobsBuildingWithoutPrePull(readWorkflows()));
+  for (const id of UNMIRRORED_BY_DESIGN)
+    assert.ok(
+      unmirrored.has(id),
+      `UNMIRRORED_BY_DESIGN lists ${id}, which now pre-pulls or no longer builds`,
+    );
+});
 
 test("BuildKit tries mirror.gcr.io first and Docker Hub second for mirror.gcr.io images", () => {
   // Order matters and is not obvious: BuildKit asks the listed mirrors first
@@ -206,7 +312,8 @@ test("no external base image in the repository escapes the pre-pull", () => {
       if (!/^\s*FROM\s/i.test(line)) continue;
       const words = line.trim().split(/\s+/).slice(1);
       const ref = words.find((word) => !word.startsWith("--"));
-      if (!stages.has(ref))
+      assert.ok(ref, `${file}: cannot read the base image from "${line}"`);
+      if (ref !== "scratch" && !stages.has(ref))
         assert.ok(
           listed.has(ref.replace("mirror.gcr.io/library/", "")) &&
             ref.startsWith("mirror.gcr.io/library/"),

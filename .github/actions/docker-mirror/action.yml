@@ -90,8 +90,10 @@ runs:
     - name: Pre-pull Dockerfile base images via mirror.gcr.io
       shell: bash
       run: |
-        # `docker build` uses a locally present base image without asking any
-        # registry, so a pre-pulled one cannot fail the build any more.
+        # BuildKit resolves a tag remotely first and uses the local image only
+        # when that fails, so a 429 from the mirror falls back to the copy
+        # pulled here. Do not add `--pull` or `pull: true` to a build: that
+        # turns the fallback off.
         base_images=$(bash "$GITHUB_ACTION_PATH/list-base-images.sh")
         if [ -z "$base_images" ]; then
           echo "::warning::No mirror.gcr.io base images discovered in the Dockerfiles — pre-pull skipped."
