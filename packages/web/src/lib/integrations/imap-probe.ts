@@ -47,6 +47,43 @@ function isStartTlsFailure(error: unknown, lower: string): boolean {
   );
 }
 
+// OpenSSL's and Node's reasons for refusing a server certificate that an admin
+// can act on. A wrong TLS mode fails with other codes.
+const CERTIFICATE_ERROR_CODES = new Set([
+  "CERT_HAS_EXPIRED",
+  "CERT_NOT_YET_VALID",
+  "CERT_REVOKED",
+  "CERT_REJECTED",
+  "CERT_UNTRUSTED",
+  "DEPTH_ZERO_SELF_SIGNED_CERT",
+  "ERR_TLS_CERT_ALTNAME_INVALID",
+  "HOSTNAME_MISMATCH",
+  "INVALID_CA",
+  "INVALID_PURPOSE",
+  "SELF_SIGNED_CERT_IN_CHAIN",
+  "UNABLE_TO_GET_ISSUER_CERT",
+  "UNABLE_TO_GET_ISSUER_CERT_LOCALLY",
+  "UNABLE_TO_VERIFY_LEAF_SIGNATURE",
+]);
+
+// Why Pinchy refused the server's certificate, as an error code. nodemailer
+// replaces `code` with its own ESOCKET and keeps the original as `originalCode`.
+function certificateErrorCode(error: unknown): string | undefined {
+  const e = (error ?? {}) as { code?: unknown; originalCode?: unknown };
+  return [e.originalCode, e.code].find(
+    (code): code is string => typeof code === "string" && CERTIFICATE_ERROR_CODES.has(code)
+  );
+}
+
+// Checked before every wording rule: a name mismatch spells out both host names,
+// and those can contain "auth" or "timeout".
+function certificateMessage(code: string): string {
+  return (
+    `Could not establish a secure connection — Pinchy did not accept the server's certificate (${code}). ` +
+    "Check that it is valid for this host name, not expired, and issued by an authority Pinchy trusts"
+  );
+}
+
 // Maps low-level probe errors to short, friendly messages that never leak a
 // stack trace or the password. Order matters: unambiguous network-error CODES
 // are matched BEFORE the fuzzy "auth" wordlist, because that wordlist matches
@@ -57,6 +94,9 @@ export function friendlyError(error: unknown): string {
   // The SSRF guard's own message already names the cause and the fix; the
   // fuzzy mapping below would only bury it under "check your settings".
   if (error instanceof MailHostBlockedError) return error.message;
+
+  const certificateCode = certificateErrorCode(error);
+  if (certificateCode) return certificateMessage(certificateCode);
 
   const lower = errorText(error).toLowerCase();
 
@@ -106,6 +146,9 @@ export function classifyProbeError(error: unknown): { code: ProbeFailureCode; me
   // to decide whether to run the SMTP port-reachability probe, and a host the
   // guard just refused must not be scanned on three more ports.
   if (error instanceof MailHostBlockedError) return { code: "blocked", message: error.message };
+
+  const certificateCode = certificateErrorCode(error);
+  if (certificateCode) return { code: "tls", message: certificateMessage(certificateCode) };
 
   const lower = errorText(error).toLowerCase();
 
@@ -217,9 +260,11 @@ export async function probeSmtpPorts(
 // A single `security` field can't be simultaneously correct for IMAP
 // (implicit-TLS 993) and SMTP (STARTTLS submission 587), so TLS mode is keyed
 // off the standard port:
-//   security === "none"        → no encryption          (secure:false, requireTLS:false)
-//   implicit-TLS ports 993/465 → implicit TLS           (secure:true,  requireTLS:false)
-//   any other port (143/587/25)→ STARTTLS opportunistic (secure:false, requireTLS:true)
+//   security === "none"        → TLS if offered    (secure:false, requireTLS:false)
+//   implicit-TLS ports 993/465 → implicit TLS      (secure:true,  requireTLS:false)
+//   any other port (143/587/25)→ STARTTLS required (secure:false, requireTLS:true)
+// "none" only stops demanding encryption: a server that offers STARTTLS still
+// gets it, and its certificate is checked like anywhere else.
 const IMPLICIT_TLS_PORTS = new Set([993, 465]);
 export function tlsModeForPort(
   port: number,

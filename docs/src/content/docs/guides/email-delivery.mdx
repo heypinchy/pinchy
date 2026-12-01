@@ -54,7 +54,7 @@ Common causes:
 - **The mail server wants a login before it sends.** Saving can succeed without a username, because nothing is checked until an email goes out. Add the username and password.
 - **The mail server refused the sender address.** The account you log in with may not send as that address. Use the account's own address, or give it permission to send as the shared one.
 - **Connection timed out.** Many cloud hosts block outgoing port 25 and sometimes 587. Try 465 with TLS.
-- **Could not establish a secure connection.** The encryption setting doesn't match the port, or the server's certificate isn't trusted (see below).
+- **Could not establish a secure connection.** Either the encryption setting doesn't match the port, or Pinchy didn't accept the server's certificate. If it's the certificate, the message says so and names the reason in brackets; [Connect Email (IMAP)](/guides/connect-email-imap/#troubleshooting) explains the common ones.
 
 ## A mail server on your own network
 
@@ -66,7 +66,9 @@ ALLOW_PRIVATE_MAIL_HOSTS=1
 
 It's the same switch that lets agents connect to an on-premise mailbox; see [Mail servers on your own network](/guides/connect-email-imap/#mail-servers-on-your-own-network) for what it allows and what stays blocked.
 
-If your relay uses a certificate from your own certificate authority, mount the CA certificate into the Pinchy container and point `NODE_EXTRA_CA_CERTS` at it. Pinchy doesn't offer a switch to skip certificate checks.
+If your relay uses a certificate from your own certificate authority, [make Pinchy trust it](/guides/customizing-deployment/#recipe-5-trust-your-own-certificate-authority). Pinchy doesn't offer a switch to skip certificate checks.
+
+**None** as the encryption setting isn't one either: Pinchy then doesn't require encryption, but it still encrypts, and checks the certificate, when the server offers STARTTLS.
 
 ## Turn it off
 

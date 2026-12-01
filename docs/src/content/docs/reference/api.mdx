@@ -1669,15 +1669,15 @@ Save the mailer configuration. Pinchy first connects, negotiates encryption and 
 
 **Request body:**
 
-| Field         | Type   | Required | Description                                                                                                  |
-| ------------- | ------ | -------- | ------------------------------------------------------------------------------------------------------------ |
-| `host`        | string | Yes      | SMTP server host name or IP address                                                                          |
-| `port`        | number | Yes      | Usually `587` (STARTTLS) or `465` (TLS)                                                                      |
-| `security`    | string | Yes      | `starttls`, `tls` or `none`. `starttls` refuses to continue if the server doesn't offer it.                  |
-| `username`    | string | No       | Leave out for a relay that accepts mail without logging in                                                   |
-| `password`    | string | No       | Leave out to keep the stored password. It is not kept when `host` or `port` changes, or `username` is empty. |
-| `fromAddress` | string | Yes      | The sender address                                                                                           |
-| `fromName`    | string | No       | The sender name; defaults to `Pinchy`                                                                        |
+| Field         | Type   | Required | Description                                                                                                                                                                 |
+| ------------- | ------ | -------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `host`        | string | Yes      | SMTP server host name or IP address                                                                                                                                         |
+| `port`        | number | Yes      | Usually `587` (STARTTLS) or `465` (TLS)                                                                                                                                     |
+| `security`    | string | Yes      | `starttls`, `tls` or `none`. `starttls` refuses to continue if the server doesn't offer it. `none` uses STARTTLS, certificate check included, only if the server offers it. |
+| `username`    | string | No       | Leave out for a relay that accepts mail without logging in                                                                                                                  |
+| `password`    | string | No       | Leave out to keep the stored password. It is not kept when `host` or `port` changes, or `username` is empty.                                                                |
+| `fromAddress` | string | Yes      | The sender address                                                                                                                                                          |
+| `fromName`    | string | No       | The sender name; defaults to `Pinchy`                                                                                                                                       |
 
 **Response:** the same shape as `GET`.
 
@@ -2308,12 +2308,12 @@ Try the settings without saving them. Both halves are exercised: an IMAP login a
 
 **Request body:**
 
-| Field                  | Type   | Required | Description                                 |
-| ---------------------- | ------ | -------- | ------------------------------------------- |
-| `imapHost`, `imapPort` |        | Yes      | IMAP server (up to 253 characters) and port |
-| `smtpHost`, `smtpPort` |        | Yes      | SMTP server (up to 253 characters) and port |
-| `username`, `password` | string | Yes      | Mailbox credentials                         |
-| `security`             | string | Yes      | `tls`, `starttls`, or `none`                |
+| Field                  | Type   | Required | Description                                                                                       |
+| ---------------------- | ------ | -------- | ------------------------------------------------------------------------------------------------- |
+| `imapHost`, `imapPort` |        | Yes      | IMAP server (up to 253 characters) and port                                                       |
+| `smtpHost`, `smtpPort` |        | Yes      | SMTP server (up to 253 characters) and port                                                       |
+| `username`, `password` | string | Yes      | Mailbox credentials                                                                               |
+| `security`             | string | Yes      | `tls`, `starttls`, or `none` (STARTTLS, certificate check included, only if the server offers it) |
 
 **Response:** `200 OK` whether the probe passed or failed — a rejected login is a result, not a request error. Read `ok`, not the status code.
 
