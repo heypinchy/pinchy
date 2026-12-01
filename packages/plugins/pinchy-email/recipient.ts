@@ -14,7 +14,7 @@
  * recipient, which is also what the schema ("Recipient email address") says.
  */
 
-import { domainToASCII } from "node:url";
+import { domainToASCII, domainToUnicode } from "node:url";
 import { hiddenCharIn, isEmojiFormatChar, isJoiner } from "./hidden-chars.js";
 
 export type ParsedRecipient = { ok: true; address: string } | { ok: false; error: string };
@@ -75,15 +75,29 @@ function mailbox(name: string, address: string): string {
 }
 
 /**
+ * Is this a domain name? `domainToASCII` refuses one that is not, but whether
+ * it refuses a label that starts `xn--` and does not decode (`xn--a`) depends
+ * on the Node release: up to 24.13 it does, by 24.22 it no longer does. So ask
+ * for the decoding itself: `domainToUnicode` leaves such a label as it is.
+ */
+function isDomainName(domain: string): boolean {
+  const ascii = domainToASCII(domain);
+  if (ascii === "") return false;
+  return !domainToUnicode(ascii)
+    .split(".")
+    .some((label) => label.startsWith("xn--"));
+}
+
+/**
  * The recipient, unless its domain is no domain name. A label that starts
- * `xn--` and does not decode (`xn--a`) has no resolved form: Node refuses it,
- * so the confirmation can only name it as written, while the mail library
- * sends to it unchanged. No real address needs one, so it is refused, by the
- * same check the approval summary makes (`recipient-domain-drift.test.ts`).
+ * `xn--` and does not decode has no resolved form, so the confirmation can
+ * only name it as written, while the mail library sends to it unchanged. No
+ * real address needs one, so it is refused, by the same check the approval
+ * summary makes (`recipient-domain-drift.test.ts`).
  */
 function accepted(recipient: string, address: string): ParsedRecipient {
   const domain = address.slice(address.lastIndexOf("@") + 1);
-  if (domainToASCII(domain) === "") {
+  if (!isDomainName(domain)) {
     return {
       ok: false,
       error:

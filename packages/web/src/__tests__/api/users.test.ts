@@ -920,7 +920,7 @@ describe("DELETE /api/users/[userId]", () => {
   // graceful shutdown mid-request doesn't silently orphan a GB-sized
   // workspace directory (nothing in the repo sweeps for orphans); and a
   // rejection reaches Next's error handler instead of surfacing as an
-  // unhandled rejection, which Node 22 answers by killing the process.
+  // unhandled rejection, which Node answers by killing the process.
   it("returns the deletion promise from the after() callback instead of discarding it", async () => {
     vi.mocked(auth.api.getSession).mockResolvedValueOnce({
       user: { id: "admin-1", role: "admin" },

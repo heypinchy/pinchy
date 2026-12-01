@@ -1,7 +1,7 @@
 /**
  * Drift guard for the repo's Node version pin.
  *
- * CI has always said `node-version: 22`. Nothing said it to a developer's
+ * CI had always named a Node version. Nothing said it to a developer's
  * machine: there was no `.nvmrc` and no `engines` field, so a local Node could
  * drift arbitrarily far from CI's and nothing anywhere would mention it.
  *
@@ -26,7 +26,8 @@
  * each silently:
  *   1. `.nvmrc` — what a developer's version manager picks up,
  *   2. `engines.node` — what the package manager will warn or refuse on,
- *   3. `node-version:` in every workflow — what CI actually runs,
+ *   3. `node-version:`/`node-version-file:` in every workflow and composite action
+ *      — what CI actually runs,
  *   4. `FROM …node:<major>` in every Dockerfile — what SHIPS.
  *
  * The fourth is the one it is tempting to forget and the worst one to get
@@ -186,7 +187,7 @@ export function extractDockerfileNodeVersions(dockerfileText) {
 
 /**
  * A standalone package may state a higher floor inside the pinned major —
- * docs/ needs `>=22.22.0` for astro 7 — but must stay bounded to that major.
+ * docs/ once needed `>=22.22.0` for astro 7 — but must stay bounded to that major.
  *
  * @param {{ file: string, enginesNode: string | undefined }} pkg
  * @param {number} major

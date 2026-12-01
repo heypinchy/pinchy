@@ -31,8 +31,7 @@
  * memory all of them use. Reads queue behind each other.
  *
  * The child runs under Node's own type stripping, because the OpenClaw image
- * has no tsx and its jiti is not on a path a child can load (Node 22.18+
- * strips types by default; the flag below covers 22.6-22.17). That is why the
+ * has no tsx and its jiti is not on a path a child can load. That is why the
  * child and `docx-markdown.ts` import only packages and name their `.ts`
  * extensions.
  */
@@ -220,11 +219,7 @@ function runChild(request: DocxReaderRequest, options: DocxExtractOptions): Prom
     let child: ChildProcess;
     try {
       child = fork(options.childEntry ?? CHILD_ENTRY, [], {
-        execArgv: [
-          "--experimental-strip-types",
-          "--disable-warning=ExperimentalWarning",
-          `--max-old-space-size=${heapMb}`,
-        ],
+        execArgv: ["--disable-warning=ExperimentalWarning", `--max-old-space-size=${heapMb}`],
         env: childEnv(),
         stdio: ["ignore", "ignore", "pipe", "ipc"],
         // Structured clone: the document goes over as bytes, not as JSON.
