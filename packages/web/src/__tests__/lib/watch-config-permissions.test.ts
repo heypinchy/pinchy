@@ -134,6 +134,16 @@ function emit(events: string, dir: string, name: string): void {
   appendFileSync(eventsFile, `${events}\t${dir}/\t${name}\n`);
 }
 
+/**
+ * The arguments of the n-th inotifywait invocation, one per element. Compared
+ * whole, never as a substring: " <state>" is a prefix of " <state>/agents/x",
+ * so a substring check would pass with the state dir itself left unwatched.
+ * The `--format` value holds tabs, not spaces, so splitting on spaces is safe.
+ */
+function invocationArgs(n: number): string[] {
+  return (lines(invocationsFile)[n] ?? "").split(" ");
+}
+
 function mode(path: string): number {
   return statSync(path).mode & 0o777;
 }
@@ -285,7 +295,7 @@ describe("watch_config_permissions — what it watches", () => {
     startWatcher();
     await waitForWatch(1);
 
-    const args = lines(invocationsFile)[0];
+    const args = invocationArgs(0);
     for (const dir of [
       stateDir,
       join(stateDir, "agents"),
@@ -294,7 +304,7 @@ describe("watch_config_permissions — what it watches", () => {
       join(stateDir, "workspaces", "agent-a"),
       secretsDir,
     ]) {
-      expect(args).toContain(` ${dir}`);
+      expect(args).toContain(dir);
     }
   });
 
@@ -322,20 +332,20 @@ describe("watch_config_permissions — what it watches", () => {
     emit("CREATE,ISDIR", join(stateDir, "agents"), "agent-new");
 
     await waitForWatch(2);
-    expect(lines(invocationsFile)[1]).toContain(` ${agentIdDir}`);
+    expect(invocationArgs(1)).toContain(agentIdDir);
   });
 
   it("starts watching agents/ once it appears on a fresh volume", async () => {
     rmSync(join(stateDir, "agents"), { recursive: true });
     startWatcher();
     await waitForWatch(1);
-    expect(lines(invocationsFile)[0]).not.toContain(` ${join(stateDir, "agents")}`);
+    expect(invocationArgs(0)).not.toContain(join(stateDir, "agents"));
 
     mkdirSync(join(stateDir, "agents"));
     emit("CREATE,ISDIR", stateDir, "agents");
 
     await waitForWatch(2);
-    expect(lines(invocationsFile)[1]).toContain(` ${join(stateDir, "agents")}`);
+    expect(invocationArgs(1)).toContain(join(stateDir, "agents"));
   });
 });
 
