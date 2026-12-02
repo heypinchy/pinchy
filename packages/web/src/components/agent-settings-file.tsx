@@ -44,6 +44,11 @@ export function AgentSettingsFile({
   // draft in here would make the appended text look like it had always been
   // there, and the save would be skipped as a no-op.
   const initialRef = useRef(initialContent);
+  // The tab stays mounted across a save, so the baseline has to follow the
+  // refetched content. Otherwise going back to the old text reads as clean.
+  useEffect(() => {
+    initialRef.current = initialContent;
+  }, [initialContent]);
 
   // Notify parent on mount — dirty exactly when a draft was carried in. The
   // empty dep list closes over the first render's `content`, which is the

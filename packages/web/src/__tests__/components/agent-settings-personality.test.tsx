@@ -277,3 +277,22 @@ describe("AgentSettingsPersonality example guidance", () => {
     expect(textarea).toHaveValue("");
   });
 });
+
+describe("AgentSettingsPersonality baseline after a save", () => {
+  it("reports dirty when the editor is cleared after the saved content has come back", async () => {
+    const onChange = vi.fn();
+    const props = {
+      agentId: "a",
+      agent: { avatarSeed: null, name: "Ada", personalityPresetId: null },
+      onChange,
+    };
+    const { rerender } = render(<AgentSettingsPersonality {...props} soulContent="" />);
+    await userEvent.click(screen.getByRole("button", { name: /customize/i }));
+
+    await userEvent.type(screen.getByRole("textbox"), "Be brief.");
+    rerender(<AgentSettingsPersonality {...props} soulContent="Be brief." />);
+    await userEvent.clear(screen.getByRole("textbox"));
+
+    expect(onChange).toHaveBeenLastCalledWith(expect.objectContaining({ soulContent: "" }), true);
+  });
+});

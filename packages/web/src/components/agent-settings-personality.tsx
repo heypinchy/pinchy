@@ -54,6 +54,16 @@ export function AgentSettingsPersonality({
     soulContent,
   });
 
+  // The tab stays mounted across a save, so the baseline has to follow the
+  // refetched values. Otherwise going back to an old value reads as clean.
+  useEffect(() => {
+    initialValues.current = {
+      avatarSeed: agent.avatarSeed,
+      presetId: agent.personalityPresetId,
+      soulContent,
+    };
+  }, [agent.avatarSeed, agent.personalityPresetId, soulContent]);
+
   const avatarUrl = getAgentAvatarSvg({
     avatarSeed,
     name: agent.name,

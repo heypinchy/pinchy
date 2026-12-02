@@ -212,3 +212,19 @@ describe("AgentSettingsFile with a carried-over draft", () => {
     expect(onChange).toHaveBeenCalledWith("Answer in English.", false);
   });
 });
+
+describe("AgentSettingsFile baseline after a save", () => {
+  it("reports dirty when the editor is cleared after the saved content has come back", () => {
+    const onChange = vi.fn();
+    const props = { agentId: "a", filename: "AGENTS.md" as const, onChange };
+    const { rerender } = render(<AgentSettingsFile {...props} content="" />);
+
+    fireEvent.change(screen.getByRole("textbox"), { target: { value: "Answer in German." } });
+    // The page saves, refetches and hands the tab the saved content. The tab
+    // stays mounted throughout (`keepMounted`).
+    rerender(<AgentSettingsFile {...props} content="Answer in German." />);
+    fireEvent.change(screen.getByRole("textbox"), { target: { value: "" } });
+
+    expect(onChange).toHaveBeenLastCalledWith("", true);
+  });
+});
