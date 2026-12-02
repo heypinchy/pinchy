@@ -2135,7 +2135,25 @@ Unlink the current user's Telegram account.
 
 ### `GET /api/settings/telegram/bots`
 
-List all Telegram bots connected across agents, with the agent each bot belongs to. **Admin only.**
+List the connected Telegram bots of the agents you can see, with the agent each bot belongs to. Open to any signed-in user. Another user's main bot is listed under an anonymous agent, so you can link your account through it.
+
+**Response:**
+
+```json
+{
+  "bots": [
+    {
+      "agentId": "pinchy-pairing-bot",
+      "agentName": "Smithers",
+      "botUsername": "acme_smithers_bot",
+      "isPersonal": true
+    }
+  ],
+  "mainBotConfigured": true
+}
+```
+
+`mainBotConfigured` is `false` when no personal agent (Smithers) has a bot, even if bots of shared agents are listed. Further agents can't be connected until it is `true`.
 
 ### `DELETE /api/settings/telegram/all`
 
