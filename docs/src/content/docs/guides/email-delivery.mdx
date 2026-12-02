@@ -53,22 +53,25 @@ Common causes:
 - **Authentication failed.** Wrong username or password, or your provider wants an app password instead of the account password.
 - **The mail server wants a login before it sends.** Saving can succeed without a username, because nothing is checked until an email goes out. Add the username and password.
 - **The mail server refused the sender address.** The account you log in with may not send as that address. Use the account's own address, or give it permission to send as the shared one.
-- **Connection timed out.** Many cloud hosts block outgoing port 25 and sometimes 587. Try 465 with TLS. On port 465, **Encryption** has to be **TLS**: with anything else, both sides wait for the other until the connection times out.
+- **Connection timed out.** Many cloud hosts block outgoing port 25 and sometimes 587. Try 465 with TLS.
+- **Connection timed out on port 465.** On that port, **Encryption** has to be **TLS**: with anything else, both sides wait for the other until the connection times out.
 - **Could not establish a secure connection.** Either the server doesn't offer the encryption you chose on that port, or Pinchy didn't accept the server's certificate. If it's the certificate, the message says so and names the reason in brackets; [Connect Email (IMAP)](/guides/connect-email-imap/#troubleshooting) explains the common ones.
 
 ## A mail server on your own network
 
-Pinchy only connects to mail servers at public addresses unless you allow private ones. For an internal relay on `10.x`, `172.16–31.x`, `192.168.x` or another private range, set this on the Pinchy container and restart it:
+Pinchy only connects to mail servers at public addresses unless you allow private ones. For an internal relay on `10.x`, `172.16–31.x`, `192.168.x` or another private range, add this line to your `.env`:
 
 ```bash
 ALLOW_PRIVATE_MAIL_HOSTS=1
 ```
 
+Then run `docker compose up -d` so the Pinchy container picks it up.
+
 It's the same switch that lets agents connect to an on-premise mailbox; see [Mail servers on your own network](/guides/connect-email-imap/#mail-servers-on-your-own-network) for what it allows and what stays blocked.
 
 If your relay uses a certificate from your own certificate authority, [make Pinchy trust it](/guides/customizing-deployment/#recipe-5-trust-your-own-certificate-authority). Pinchy doesn't offer a switch to skip certificate checks.
 
-**None** as the encryption setting isn't one either: Pinchy then doesn't require encryption, but it still encrypts, and checks the certificate, when the server offers STARTTLS.
+**None** as the encryption setting isn't one either: Pinchy then doesn't require encryption, but it still encrypts, and checks the certificate, when the server offers STARTTLS. When the server doesn't offer it, the password goes to it in plain text.
 
 ## Turn it off
 

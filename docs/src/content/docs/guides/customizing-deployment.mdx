@@ -84,7 +84,7 @@ The `- pinchy-data:/data` line re-declares that mount without the base file's `:
 
 ## Recipe 5: Trust your own certificate authority
 
-If a server Pinchy connects to — an internal mail server, for example — uses a certificate from your own certificate authority, put the CA certificate (PEM format) next to `docker-compose.yml` and hand it to both services:
+If a server Pinchy connects to — an internal mail server, for example — uses a certificate from your own certificate authority, put your root CA certificate (PEM format) next to `docker-compose.yml` and hand it to both services. The file may hold several certificates one after the other, such as the root and an intermediate:
 
 ```yaml
 # docker-compose.override.yml
@@ -109,9 +109,9 @@ chmod 644 company-ca.pem
 docker compose up -d
 ```
 
-Pinchy runs as an unprivileged user, so it can't read a file only root may read. It then logs `Ignoring extra certs from` with the path and carries on without it.
+Pinchy runs as an unprivileged user, so it can't read a file only root may read. It then logs `Ignoring extra certs from` with the path and carries on without it. A file that isn't PEM — a binary `.der` or `.cer`, say — is skipped without any log line, so convert it first (`openssl x509 -inform der -in company-ca.cer -out company-ca.pem`).
 
-Both services read the file only when they start, and `docker compose up -d` leaves running containers alone when only the file changed. After changing the file or its permissions later, run:
+The file is read only when a container starts, and `docker compose up -d` leaves running containers alone when only the file changed. After changing the file or its permissions later, run:
 
 ```bash
 docker compose up -d --force-recreate pinchy openclaw
