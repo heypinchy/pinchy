@@ -92,7 +92,7 @@ GitHub's default job timeout is **360 minutes**, and until this guard landed no 
 
 ## Mock Stacks Start Through `ci-compose-up.sh`
 
-The E2E mocks build on the runner from `FROM mirror.gcr.io/library/node:…-slim`. BuildKit asks the registry about that ref while it builds, and one `429 Too Many Requests` (the mirror's per-minute quota) failed the Odoo job before any test ran (CI run 46683929964). `docker-mirror` does not cover it: it pre-pulls the `image:` lines of the compose files, not the `FROM` lines behind `build:`.
+The E2E mocks build on the runner from `FROM mirror.gcr.io/library/node:…-slim`. BuildKit asks the registry about that ref while it builds, and one `429 Too Many Requests` (the mirror's per-minute quota) failed the Odoo job before any test ran (CI run 46683929964). `docker-mirror` now also pre-pulls those `FROM` images, so BuildKit can fall back to the local copy; the retry covers what that misses (the `# syntax=` frontend, a tag republished in between).
 
 So a workflow step that starts a stack with a mock calls `bash scripts/ci-compose-up.sh [--build] -f …`, never `docker compose up`. The script retries `compose create` — builds and pulls, starts nothing — after 30s and 60s, then runs `up -d` once. Keep the retry off `up`: a dependency that never gets healthy, or any other start failure, must stay red on the first try. A container nothing depends on is checked by the wait step after it.
 

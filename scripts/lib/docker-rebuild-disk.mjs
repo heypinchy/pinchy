@@ -57,7 +57,7 @@ function localAction(step) {
   return normalizeAction(uses);
 }
 
-function isBuildPushAction(step) {
+export function isBuildPushAction(step) {
   return (
     typeof step.uses === "string" &&
     step.uses.trim().startsWith("docker/build-push-action@")
@@ -65,7 +65,7 @@ function isBuildPushAction(step) {
 }
 
 /** Shell commands in a `run:`, one per line, `\` continuations joined. */
-function commands(step) {
+export function commands(step) {
   if (typeof step.run !== "string") return [];
   return step.run
     .replace(/\\\r?\n\s*/g, " ")
@@ -74,9 +74,9 @@ function commands(step) {
     .filter((line) => line && !line.startsWith("#"));
 }
 
-const DOCKER_BUILD = /\bdocker\s+(?:buildx\s+)?build\b/;
-const COMPOSE = /\bdocker\s+compose\b|\bci-compose-up\.sh\b/;
-const COMPOSE_BUILD = /\s(?:--build|build)(?![\w-])/;
+export const DOCKER_BUILD = /\bdocker\s+(?:buildx\s+)?build\b/;
+export const COMPOSE = /\bdocker\s+compose\b|\bci-compose-up\.sh\b/;
+export const COMPOSE_BUILD = /\s(?:--build|build)(?![\w-])/;
 const PULL = /\bdocker\s+pull\b|\bdocker\s+compose\b.*\spull\b/;
 
 // Global compose options that take their value as the next word.

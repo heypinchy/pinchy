@@ -6,8 +6,9 @@
 # The E2E mocks are built on the runner from `FROM mirror.gcr.io/library/…`.
 # BuildKit asks the registry about that ref while it builds, and the mirror
 # answers `429 Too Many Requests` once its per-minute quota is spent (CI run
-# 46683929964). The docker-mirror action cannot cover this: it pre-pulls the
-# `image:` lines of the compose files, not the `FROM` lines behind `build:`.
+# 46683929964). The docker-mirror action also pre-pulls those `FROM` images, so
+# BuildKit can fall back to the local copy; the retry covers what that misses,
+# such as the `# syntax=` frontend or a tag republished in between.
 #
 # `compose create` builds and pulls exactly what `up` would, and starts
 # nothing, so it is safe to repeat. `up` then runs once, so a dependency that

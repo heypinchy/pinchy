@@ -53,15 +53,16 @@ jobs:
         with:
           ref: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref }}
 
-      # Point buildkit at mirror.gcr.io as a pull-through cache for Docker
-      # Hub (same reason as .github/actions/docker-mirror in CI — avoids the
-      # 200 pulls/6h rate limit). buildx runs in its own buildkit container,
-      # so /etc/docker/daemon.json doesn't apply; we configure it here.
+      # Registry mirrors for buildkit, which runs in its own container, so
+      # /etc/docker/daemon.json doesn't apply. docker.io references go through
+      # mirror.gcr.io (the 200 pulls/6h rate limit), and the `FROM
+      # mirror.gcr.io/…` lines fall back to Docker Hub when the mirror answers
+      # 429.
       #
-      # This is defense-in-depth, NOT the primary mechanism: every `FROM` in
-      # Dockerfile.pinchy / Dockerfile.openclaw already names
-      # mirror.gcr.io/library/node:24-slim explicitly. It catches the next
-      # `FROM` that forgets the prefix, and any transitive docker.io ref.
+      # These are the settings of .github/buildkitd.toml, copied inline on
+      # purpose: workflow_dispatch checks out an existing tag, and tags cut
+      # before that file existed do not contain it. The comments there explain
+      # the settings; scripts/lib/base-image-mirror.test.mjs keeps both equal.
       #
       # The input is `buildkitd-config-inline`, NOT `config-inline` — the
       # action renamed it in v3 and an unknown `with:` key is passed as an
@@ -82,6 +83,8 @@ jobs:
           buildkitd-config-inline: |
             [registry."docker.io"]
               mirrors = ["mirror.gcr.io"]
+            [registry."mirror.gcr.io"]
+              mirrors = ["mirror.gcr.io", "registry-1.docker.io"]
 
       - name: Log in to GitHub Container Registry
         uses: docker/login-action@v4
