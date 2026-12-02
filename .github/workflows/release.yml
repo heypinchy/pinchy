@@ -60,7 +60,7 @@ jobs:
       #
       # This is defense-in-depth, NOT the primary mechanism: every `FROM` in
       # Dockerfile.pinchy / Dockerfile.openclaw already names
-      # mirror.gcr.io/library/node:22-slim explicitly. It catches the next
+      # mirror.gcr.io/library/node:24-slim explicitly. It catches the next
       # `FROM` that forgets the prefix, and any transitive docker.io ref.
       #
       # The input is `buildkitd-config-inline`, NOT `config-inline` — the
@@ -261,8 +261,8 @@ jobs:
         run: |
           RUNNING=$(docker compose ps --format json | jq -rs '[.[] | select(.State == "running")] | length')
           echo "Running services: $RUNNING"
-          if [ "$RUNNING" -ne 3 ]; then
-            echo "::error::Expected 3 running services (pinchy, openclaw, db), got $RUNNING"
+          if [ "$RUNNING" -ne 4 ]; then
+            echo "::error::Expected 4 running services (pinchy, office-converter, openclaw, db), got $RUNNING"
             docker compose ps
             exit 1
           fi

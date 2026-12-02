@@ -1,7 +1,7 @@
 /**
  * Drift guard for the repo's Node version pin.
  *
- * CI has always said `node-version: 22`. Nothing said it to a developer's
+ * CI had always named a Node version. Nothing said it to a developer's
  * machine: there was no `.nvmrc` and no `engines` field, so a local Node could
  * drift arbitrarily far from CI's and nothing anywhere would mention it.
  *
@@ -26,7 +26,8 @@
  * each silently:
  *   1. `.nvmrc` — what a developer's version manager picks up,
  *   2. `engines.node` — what the package manager will warn or refuse on,
- *   3. `node-version:` in every workflow — what CI actually runs,
+ *   3. `node-version:`/`node-version-file:` in every workflow and composite action
+ *      — what CI actually runs,
  *   4. `FROM …node:<major>` in every Dockerfile — what SHIPS.
  *
  * The fourth is the one it is tempting to forget and the worst one to get
@@ -40,7 +41,7 @@
  * and that is the act this guard makes loud.
  *
  * Read-side sibling of the format-gate / ci-path-filter / plugin-typecheck
- * guards (see AGENTS.md).
+ * guards (see agent-rules/).
  */
 
 /**
@@ -160,7 +161,7 @@ export function extractWorkflowNodeVersionFiles(yamlText) {
  * Pull every Node version a Dockerfile's `FROM` lines name.
  *
  * Only `FROM` lines count: the Dockerfiles here explain their base image in a
- * comment right above it (`# Pull node:22-slim via …`), so a text search for
+ * comment right above it (`# Pull node:24-slim via …`), so a text search for
  * `node:` would read prose as a pin and a stale comment as drift.
  *
  * Handles the registry prefix these files use (`mirror.gcr.io/library/node:…`)
@@ -186,7 +187,7 @@ export function extractDockerfileNodeVersions(dockerfileText) {
 
 /**
  * A standalone package may state a higher floor inside the pinned major —
- * docs/ needs `>=22.22.0` for astro 7 — but must stay bounded to that major.
+ * docs/ once needed `>=22.22.0` for astro 7 — but must stay bounded to that major.
  *
  * @param {{ file: string, enginesNode: string | undefined }} pkg
  * @param {number} major

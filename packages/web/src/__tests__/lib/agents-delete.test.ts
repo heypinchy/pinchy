@@ -14,8 +14,12 @@ vi.mock("@/db", () => {
       ]),
     }),
   });
-  const deleteMock = vi.fn().mockReturnValue({ where: vi.fn().mockResolvedValue(undefined) });
-  return { db: { update: updateMock, delete: deleteMock } };
+  const deleteMock = vi.fn();
+  const db: Record<string, unknown> = { update: updateMock, delete: deleteMock };
+  // Runs the callback against the same mocks, so tx.update / tx.delete are
+  // the db.update / db.delete each test configures.
+  db.transaction = vi.fn(async (cb: (tx: unknown) => unknown) => cb(db));
+  return { db };
 });
 
 vi.mock("@/lib/openclaw-config", () => ({
@@ -28,7 +32,6 @@ vi.mock("@/lib/workspace", () => ({
 
 vi.mock("@/lib/telegram-allow-store", () => ({
   recalculateTelegramAllowStores: vi.fn().mockResolvedValue(undefined),
-  clearAllowStoreForAccount: vi.fn(),
 }));
 
 vi.mock("@/lib/settings", () => ({
@@ -36,14 +39,23 @@ vi.mock("@/lib/settings", () => ({
 }));
 
 import { deleteAgent } from "@/lib/agents";
-import { agents, agentConnectionPermissions } from "@/db/schema";
+import { agents, agentConnectionPermissions, settings } from "@/db/schema";
 import { db } from "@/db";
 import { regenerateOpenClawConfig } from "@/lib/openclaw-config";
+import { recalculateTelegramAllowStores } from "@/lib/telegram-allow-store";
 import { deleteWorkspace } from "@/lib/workspace";
+
+/** A `db.delete(table)` that matches no row. */
+function deletesNothing() {
+  return { where: vi.fn().mockReturnValue({ returning: vi.fn().mockResolvedValue([]) }) } as never;
+}
 
 describe("deleteAgent", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    // clearAllMocks keeps implementations: without the reset, a delete mock one
+    // test sets would still answer in the next.
+    vi.mocked(db.delete).mockReset().mockReturnValue(deletesNothing());
 
     // Re-wire the update mock after clearAllMocks
     vi.mocked(db.update).mockReturnValue({
@@ -83,6 +95,41 @@ describe("deleteAgent", () => {
     expect(regenerateOpenClawConfig).toHaveBeenCalled();
   });
 
+  // The deleted agent's bot must leave the runtime config, and its allow list
+  // must go, whichever of the two steps fails.
+  it("takes the agent out of the runtime config even when the allow-list rewrite fails", async () => {
+    vi.mocked(recalculateTelegramAllowStores).mockRejectedValueOnce(
+      new Error("Request pinchy.pairing.setAllowFrom timed out")
+    );
+
+    await expect(deleteAgent("agent-1")).rejects.toThrow(/timed out/);
+
+    expect(regenerateOpenClawConfig).toHaveBeenCalled();
+  });
+
+  it("rewrites the allow lists even when the config regenerate fails", async () => {
+    vi.mocked(regenerateOpenClawConfig).mockRejectedValueOnce(new Error("EACCES openclaw.json"));
+
+    await expect(deleteAgent("agent-1")).rejects.toThrow(/EACCES/);
+
+    expect(recalculateTelegramAllowStores).toHaveBeenCalled();
+  });
+
+  // Only one error can reach the caller. The other must not vanish: a
+  // rewrite that failed leaves allow lists behind, and the log is the only
+  // place anyone learns of it.
+  it("logs the allow-list failure when the config regenerate fails too", async () => {
+    const recalcError = new Error("Request pinchy.pairing.setAllowFrom timed out");
+    vi.mocked(recalculateTelegramAllowStores).mockRejectedValueOnce(recalcError);
+    vi.mocked(regenerateOpenClawConfig).mockRejectedValueOnce(new Error("EACCES openclaw.json"));
+    const consoleError = vi.spyOn(console, "error").mockImplementation(() => {});
+
+    await expect(deleteAgent("agent-1")).rejects.toThrow(/EACCES/);
+
+    expect(consoleError).toHaveBeenCalledWith(expect.any(String), recalcError);
+    consoleError.mockRestore();
+  });
+
   it("should return undefined and skip cleanup when agent not found", async () => {
     vi.mocked(db.update).mockReturnValueOnce({
       set: vi.fn().mockReturnThis(),
@@ -118,7 +165,9 @@ describe("deleteAgent", () => {
 
     await expect(deleteAgent("agent-1", onDeleted)).rejects.toThrow("openclaw unreachable");
 
-    expect(onDeleted).toHaveBeenCalledWith(expect.objectContaining({ id: "agent-1" }));
+    expect(onDeleted).toHaveBeenCalledWith(expect.objectContaining({ id: "agent-1" }), {
+      channelLinksCleared: 0,
+    });
     expect(calls).toEqual(["onDeleted", "regen"]);
   });
 
@@ -141,6 +190,9 @@ describe("deleteAgent", () => {
 describe("deleteAgent — soft-delete", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    // clearAllMocks keeps implementations: without the reset, a delete mock one
+    // test sets would still answer in the next.
+    vi.mocked(db.delete).mockReset().mockReturnValue(deletesNothing());
 
     // Re-wire the update mock after clearAllMocks
     vi.mocked(db.update).mockReturnValue({
@@ -188,9 +240,6 @@ describe("deleteAgent — soft-delete", () => {
       }),
     };
     vi.mocked(db.update).mockReturnValueOnce(mockUpdate as never);
-    vi.mocked(db.delete).mockReturnValue({
-      where: vi.fn().mockResolvedValue(undefined),
-    } as never);
 
     await deleteAgent("agent-1");
 
@@ -199,5 +248,40 @@ describe("deleteAgent — soft-delete", () => {
     // ...but its integration grants are removed at the DB level so they can't
     // be re-emitted into the runtime config.
     expect(db.delete).toHaveBeenCalledWith(agentConnectionPermissions);
+  });
+
+  // The soft-delete, the grant removal and the bot settings commit together.
+  // Outside one transaction, a failing grant delete left an agent that was
+  // gone from the UI while its grants still opened its connections.
+  it("soft-deletes the row and drops its grants and Telegram settings in one transaction", async () => {
+    let insideTransaction = false;
+    const inTransaction: unknown[] = [];
+    vi.mocked(db.transaction).mockImplementationOnce((async (cb: (tx: unknown) => unknown) => {
+      insideTransaction = true;
+      try {
+        return await cb(db);
+      } finally {
+        insideTransaction = false;
+      }
+    }) as never);
+    vi.mocked(db.update).mockImplementationOnce(((table: unknown) => {
+      if (insideTransaction) inTransaction.push(table);
+      return {
+        set: vi.fn().mockReturnThis(),
+        where: vi.fn().mockReturnValue({
+          returning: vi.fn().mockResolvedValue([{ id: "agent-1", name: "Test" }]),
+        }),
+      };
+    }) as never);
+    vi.mocked(db.delete).mockImplementation(((table: unknown) => {
+      if (insideTransaction) inTransaction.push(table);
+      return deletesNothing();
+    }) as never);
+
+    await deleteAgent("agent-1");
+
+    expect(inTransaction).toEqual(
+      expect.arrayContaining([agents, agentConnectionPermissions, settings])
+    );
   });
 });

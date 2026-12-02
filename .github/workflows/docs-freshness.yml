@@ -21,12 +21,12 @@ jobs:
 
       - uses: actions/setup-node@v6
         with:
-          node-version: 22
+          node-version-file: .nvmrc
 
       # Deliberately NOT a PR gate. The question needs the network, the answer
       # changes without anyone touching the repo, and a check that can go red
       # between two identical commits does not belong in front of a merge
-      # button. See AGENTS.md § "Forward-looking claims need an issue".
+      # button. See agent-rules/docs.md § "Forward-looking claims need an issue".
       - name: Check docs freshness
         env:
           GH_TOKEN: ${{ github.token }}
@@ -43,7 +43,7 @@ jobs:
 
       - uses: actions/setup-node@v6
         with:
-          node-version: 22
+          node-version-file: .nvmrc
 
       # Same rationale as the freshness job above — network-dependent,
       # deliberately not a PR gate. See scripts/lib/main-version-pins.mjs and

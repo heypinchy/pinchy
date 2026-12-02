@@ -40,10 +40,14 @@ function mockListDatabases(databases: string[], success = true) {
 }
 
 describe("AddIntegrationDialog", () => {
+  // These suites cover the odoo/google/microsoft/imap flows, none of which
+  // touch MCP. Passing the flag explicitly (rather than relying on a default)
+  // keeps the dialog's MCP gate an intentional decision at every render site.
   const defaultProps = {
     open: true,
     onOpenChange: vi.fn(),
     onSuccess: vi.fn(),
+    mcpEnabled: false,
   };
 
   beforeEach(() => {
@@ -131,6 +135,60 @@ describe("AddIntegrationDialog", () => {
       await waitFor(() => {
         const dbInput = screen.getByLabelText("Database");
         expect(dbInput.tagName).toBe("INPUT");
+      });
+
+      fetchSpy.mockRestore();
+    });
+
+    it("says why the databases could not be listed, in the route's words", async () => {
+      const user = userEvent.setup();
+      const reason =
+        "Odoo did not answer within 60 seconds. The server took the connection but sent no reply.";
+      const fetchSpy = vi
+        .spyOn(global, "fetch")
+        .mockImplementation((url) =>
+          Promise.resolve(
+            resolveUrl(url).includes("/api/integrations/list-databases")
+              ? jsonResponse({ success: false, error: reason })
+              : jsonResponse({})
+          )
+        );
+
+      render(<AddIntegrationDialog {...defaultProps} />);
+      await selectOdooType(user);
+
+      await user.type(screen.getByLabelText("URL"), "https://odoo.example.com");
+      await user.tab();
+
+      await waitFor(() => {
+        expect(screen.getByText(reason)).toBeInTheDocument();
+      });
+      expect(screen.getByLabelText("Database").tagName).toBe("INPUT");
+
+      fetchSpy.mockRestore();
+    });
+
+    it("says why the databases could not be listed when the route refuses the URL", async () => {
+      const user = userEvent.setup();
+      const reason = "This address points at a private network.";
+      const fetchSpy = vi
+        .spyOn(global, "fetch")
+        .mockImplementation((url) =>
+          Promise.resolve(
+            resolveUrl(url).includes("/api/integrations/list-databases")
+              ? jsonResponse({ error: reason }, { status: 400 })
+              : jsonResponse({})
+          )
+        );
+
+      render(<AddIntegrationDialog {...defaultProps} />);
+      await selectOdooType(user);
+
+      await user.type(screen.getByLabelText("URL"), "https://odoo.example.com");
+      await user.tab();
+
+      await waitFor(() => {
+        expect(screen.getByText(reason)).toBeInTheDocument();
       });
 
       fetchSpy.mockRestore();
@@ -474,7 +532,12 @@ describe("AddIntegrationDialog", () => {
       const onSuccess = vi.fn();
       const user = userEvent.setup();
       render(
-        <AddIntegrationDialog open={true} onOpenChange={onOpenChange} onSuccess={onSuccess} />
+        <AddIntegrationDialog
+          open={true}
+          onOpenChange={onOpenChange}
+          onSuccess={onSuccess}
+          mcpEnabled={false}
+        />
       );
       await selectImapType(user);
 
@@ -514,7 +577,12 @@ describe("AddIntegrationDialog", () => {
       const onSuccess = vi.fn();
       const user = userEvent.setup();
       render(
-        <AddIntegrationDialog open={true} onOpenChange={onOpenChange} onSuccess={onSuccess} />
+        <AddIntegrationDialog
+          open={true}
+          onOpenChange={onOpenChange}
+          onSuccess={onSuccess}
+          mcpEnabled={false}
+        />
       );
       await selectImapType(user);
 
@@ -557,7 +625,14 @@ describe("AddIntegrationDialog", () => {
     it("closes the dialog when Cancel is clicked from the IMAP connect step", async () => {
       const onOpenChange = vi.fn();
       const user = userEvent.setup();
-      render(<AddIntegrationDialog open={true} onOpenChange={onOpenChange} onSuccess={vi.fn()} />);
+      render(
+        <AddIntegrationDialog
+          open={true}
+          onOpenChange={onOpenChange}
+          onSuccess={vi.fn()}
+          mcpEnabled={false}
+        />
+      );
       await selectImapType(user);
 
       await user.click(screen.getByRole("button", { name: /cancel/i }));
@@ -588,6 +663,7 @@ describe("AddIntegrationDialog", () => {
           onOpenChange={onOpenChange}
           onSuccess={vi.fn()}
           initialType="google"
+          mcpEnabled={false}
         />
       );
 

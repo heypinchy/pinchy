@@ -611,11 +611,40 @@ export async function getGreenmailMailboxMessages(address: string): Promise<
         from: msg.envelope?.from?.[0]?.address ?? "",
         to: msg.envelope?.to?.map((a) => a.address).join(", ") ?? "",
         subject: msg.envelope?.subject ?? "",
-        date: msg.envelope?.date ? new Date(msg.envelope.date).toISOString() : null,
+        date: msg.envelope?.date instanceof Date ? msg.envelope.date.toISOString() : null,
         seen: msg.flags?.has("\\Seen") ?? false,
       });
     }
     return result;
+  } finally {
+    await client.logout();
+  }
+}
+
+/**
+ * The raw RFC 822 source of every message in a GreenMail mailbox, oldest
+ * first. For specs that need the body — the system mailer's invite link
+ * (#1309) — rather than the envelope `getGreenmailMailboxMessages` returns.
+ */
+export async function getGreenmailMailboxSource(address: string): Promise<string[]> {
+  const { ImapFlow } = await import("imapflow");
+  const client = new ImapFlow({
+    host: GREENMAIL_IMAP_HOST,
+    port: GREENMAIL_IMAP_PORT,
+    secure: false,
+    logger: false,
+    auth: { user: address, pass: "mock-password" },
+  });
+  await client.connect();
+  try {
+    await client.mailboxOpen("INBOX");
+    const uids = await client.search({ all: true }, { uid: true });
+    if (!uids || uids.length === 0) return [];
+    const sources: string[] = [];
+    for await (const msg of client.fetch(uids, { source: true }, { uid: true })) {
+      if (msg.source) sources.push(msg.source.toString("utf8"));
+    }
+    return sources;
   } finally {
     await client.logout();
   }

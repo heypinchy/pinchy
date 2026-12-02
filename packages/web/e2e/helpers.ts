@@ -1,6 +1,7 @@
 import { expect, type Page, type APIRequestContext } from "@playwright/test";
+import { e2eDbUrl } from "./shared/e2e-db";
 
-const TEST_DB_URL = "postgresql://pinchy:pinchy_dev@localhost:5433/pinchy_test";
+const TEST_DB_URL = e2eDbUrl();
 
 export async function seedProviderConfig() {
   const { default: postgres } = await import("postgres");
@@ -24,6 +25,10 @@ export const ADMIN_USER = {
 } as const;
 
 export async function loginAsAdmin(page: Page) {
+  // A signed-in visit to /login shows "already signed in" instead of the form,
+  // so start signed out: these helpers mean "be this user now", whoever was
+  // signed in before.
+  await page.context().clearCookies();
   await page.goto("/login");
   await page.getByLabel(/email/i).fill(ADMIN_USER.email);
   await page.getByLabel("Password", { exact: true }).fill(ADMIN_USER.password);
@@ -105,6 +110,10 @@ export async function createSecondUserViaInvite(
  * Logs in via the UI as a specific user.
  */
 export async function loginAs(page: Page, email: string, password: string): Promise<void> {
+  // A signed-in visit to /login shows "already signed in" instead of the form,
+  // so start signed out: these helpers mean "be this user now", whoever was
+  // signed in before.
+  await page.context().clearCookies();
   await page.goto("/login");
   await page.getByLabel(/email/i).fill(email);
   await page.getByLabel("Password", { exact: true }).fill(password);

@@ -23,6 +23,16 @@ services:
       # used to sit here was not (#1083). Kept byte-identical to
       # `DEV_LICENSE_TOKEN` by committed-license-tokens.test.ts.
       - PINCHY_ENTERPRISE_KEY=${PINCHY_ENTERPRISE_KEY-eyJhbGciOiJFUzI1NiJ9.eyJ0eXBlIjoicGFpZCIsImZlYXR1cmVzIjpbImVudGVycHJpc2UiXSwiaXNzIjoiaGV5cGluY2h5LmNvbSIsInN1YiI6InBpbmNoeS1kZXYiLCJpYXQiOjE3NzM0ODUyMzQsImV4cCI6NDkyNzA4NTIzNH0.x6YibNzmaMdiWJb4GjksKqfvJ1y-Tu0cv-iSZWdPW5fPQIzzJyed4b8oMlBbdQN_CkRFOisjYe9Q75PC6OEZxA}
+      # MCP integration is feature-flagged behind a single server-side runtime
+      # flag (src/lib/feature-flags.ts) — no build-time / NEXT_PUBLIC_
+      # counterpart, so passing it through here (default off) is enough for a
+      # developer to exercise the native-MCP + credential-proxy flow in the
+      # dev stack without a rebuild:
+      #   PINCHY_MCP_ENABLED=1 docker compose ... up --build
+      # ALLOW_PRIVATE_URLS opts out of the SSRF guard for internal/self-hosted
+      # MCP servers; leave it off to test the guard against external servers.
+      - PINCHY_MCP_ENABLED=${PINCHY_MCP_ENABLED:-}
+      - ALLOW_PRIVATE_URLS=${ALLOW_PRIVATE_URLS:-}
     volumes:
       - ./packages/web:/app/packages/web
       - /app/packages/web/node_modules
@@ -45,6 +55,29 @@ services:
       # the workspace-file serve route in web resolve the same paths an agent's
       # allowed_paths reference.
       - ./sample-data:/data/sample-docs:ro
+      # A spool of its own, for both services (same target, so it replaces
+      # the base file's mount). Dev runs them as root, and a capability-less
+      # root converter cannot write a spool the production image prepared —
+      # owned by 999, sticky, its socket owned by 998 — in the same project.
+      - pinchy-office-spool-dev:/var/spool/pinchy-office
+  office-converter:
+    # No image override needed: `pinchy` above builds the image the base file
+    # names, and Compose runs this service on that local build.
+    #
+    # Root, because the dev image has no `pinchy` user and the dev web process
+    # stages its batches as root — the production converter's uid (998, group
+    # 999) could not write the PDFs back. Still no network, no capabilities,
+    # read-only root filesystem.
+    user: "0:0"
+    volumes:
+      # Live source, like the pinchy service, so a change to the converter is
+      # one `docker compose restart office-converter` away.
+      - ./packages/web/src:/app/packages/web/src:ro
+      # log-line.ts (imported by the sidecar) reaches outside web/ for
+      # ../../../plugins/pinchy-files/docx-zip-guard; production COPYs that file
+      # into the image, dev has to mount it. Read-only, like the source.
+      - ./packages/plugins:/app/packages/plugins:ro
+      - pinchy-office-spool-dev:/var/spool/pinchy-office
   openclaw:
     build:
       context: .
@@ -111,6 +144,7 @@ services:
 
 volumes:
   caddy_data_dev:
+  pinchy-office-spool-dev:
   dev-pinchy-files-node-modules:
   dev-pinchy-odoo-node-modules:
   dev-pinchy-web-node-modules:

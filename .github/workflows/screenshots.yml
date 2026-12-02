@@ -32,7 +32,11 @@ jobs:
 
       - uses: ./.github/actions/setup-pnpm
 
+      # Rendered screenshots depend on the fonts `playwright install-deps`
+      # adds, so this job installs them even when Chromium would launch without.
       - uses: ./.github/actions/setup-playwright
+        with:
+          system-deps: always
 
       - name: Install Geist font
         run: |
@@ -150,7 +154,7 @@ jobs:
       - name: Setup Node.js
         uses: actions/setup-node@v6
         with:
-          node-version: 22
+          node-version-file: .nvmrc
           cache: pnpm
           cache-dependency-path: docs/pnpm-lock.yaml
 

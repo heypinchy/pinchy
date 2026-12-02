@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
+import { onTestFinished, describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import type { Mock } from "vitest";
 import { render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -35,8 +35,14 @@ vi.mock("next/navigation", () => ({
   useSearchParams: () => mockSearchParams.current,
 }));
 
+const { mockToastWarning } = vi.hoisted(() => ({ mockToastWarning: vi.fn() }));
 vi.mock("sonner", () => ({
-  toast: { success: vi.fn(), error: vi.fn(), warning: vi.fn() },
+  toast: {
+    warning: mockToastWarning,
+    success: vi.fn(),
+    error: vi.fn(),
+    info: vi.fn(),
+  },
 }));
 
 const mockTemplates = [
@@ -175,6 +181,30 @@ describe("NewAgentForm — URL history", () => {
       expect(mockPush).toHaveBeenCalledWith(expect.stringContaining("template=custom"));
     });
     expect(mockReplace).not.toHaveBeenCalled();
+  });
+
+  // #1280: picking a template far down the list only changes a search param,
+  // so Next keeps the AppShell scroller where it was. The form rendered into
+  // that offset with its heading scrolled up under the banner above it.
+  it("brings the top of the form into view when a template is picked", async () => {
+    const scrollIntoView = vi.fn();
+    const original = HTMLElement.prototype.scrollIntoView;
+    HTMLElement.prototype.scrollIntoView = scrollIntoView;
+    onTestFinished(() => {
+      HTMLElement.prototype.scrollIntoView = original;
+    });
+    render(<NewAgentForm />);
+    await waitFor(() => {
+      expect(screen.getByText(/start from scratch/i)).toBeInTheDocument();
+    });
+    scrollIntoView.mockClear();
+
+    await userEvent.click(screen.getByText(/start from scratch/i));
+
+    await waitFor(() => expect(screen.getByRole("heading", { level: 1 })).toBeInTheDocument());
+    expect(scrollIntoView).toHaveBeenCalledWith({ block: "start" });
+    const target = scrollIntoView.mock.contexts.at(-1) as Element;
+    expect(target.contains(screen.getByRole("heading", { level: 1 }))).toBe(true);
   });
 
   it("returns to template selector when searchParams lose the template parameter (browser Back)", async () => {
@@ -1243,5 +1273,186 @@ describe("NewAgentForm — background loads are cancelled, their failures surfac
     const seen = signals.get("/api/agents") ?? [];
     expect(seen.length).toBeGreaterThan(0);
     expect(seen.map((s) => s?.aborted)).toEqual(seen.map(() => true));
+  });
+});
+
+// #1297: a web template on an instance without a search provider must say so
+// and link to the setup, without blocking creation (page fetch still works).
+describe("NewAgentForm — web template without a search provider", () => {
+  let fetchSpy: Mock<typeof fetch>;
+
+  function webTemplate(webSearchConfigured: boolean) {
+    return {
+      id: "market-monitor",
+      name: "Market & News Monitor",
+      description: "Watch the web",
+      requiresDirectories: false,
+      requiresOdooConnection: false,
+      requiresWeb: true,
+      webSearchConfigured,
+      defaultTagline: "Watches the web",
+      iconName: "Globe",
+    };
+  }
+
+  function stubTemplates(webSearchConfigured: boolean) {
+    fetchSpy = vi.spyOn(global, "fetch").mockImplementation(async (url) => {
+      if (String(url) === "/api/templates") {
+        return jsonResponse({ templates: [...mockTemplates, webTemplate(webSearchConfigured)] });
+      }
+      return jsonResponse({}, { status: 400 });
+    });
+  }
+
+  beforeEach(() => {
+    mockSearchParams.current = new URLSearchParams();
+  });
+
+  afterEach(() => {
+    fetchSpy.mockRestore();
+  });
+
+  it("warns that web search is not set up, links to it, and still allows creating", async () => {
+    stubTemplates(false);
+    render(<NewAgentForm />);
+
+    await userEvent.click(await screen.findByText("Market & News Monitor"));
+
+    expect(await screen.findByText("Web search isn't set up")).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: /set up web search/i })).toHaveAttribute(
+      "href",
+      "/settings?tab=integrations"
+    );
+    expect(screen.getByText("Search the public web (not set up yet)")).toBeInTheDocument();
+    await userEvent.type(screen.getByLabelText(/name/i), "Scout");
+    expect(screen.getByRole("button", { name: "Create" })).toBeEnabled();
+  });
+
+  it("shows no warning when a search provider is configured", async () => {
+    stubTemplates(true);
+    render(<NewAgentForm />);
+
+    await userEvent.click(await screen.findByText("Market & News Monitor"));
+
+    expect(await screen.findByText("Search the public web")).toBeInTheDocument();
+    expect(screen.queryByText("Web search isn't set up")).not.toBeInTheDocument();
+  });
+});
+
+describe("NewAgentForm — MCP skipped-tool notice", () => {
+  let fetchSpy: Mock<typeof fetch>;
+
+  const mcpTemplates = [
+    {
+      id: "github-pr-reviewer",
+      name: "GitHub PR Reviewer",
+      description: "Reviews pull requests",
+      requiresDirectories: false,
+      requiresOdooConnection: false,
+      requiresMcpConnection: "github",
+      mcpRecommendedTools: ["pull_request_read", "list_pull_requests", "pull_request_review_write"],
+      defaultTagline: "Review and summarize pull requests",
+      available: true,
+    },
+  ];
+
+  function mockCreateReturning(skippedMcpTools: string[]) {
+    fetchSpy.mockImplementation(async (url, init) => {
+      if (String(url) === "/api/templates") {
+        return jsonResponse({ templates: mcpTemplates });
+      }
+      if (String(url) === "/api/agents" && init?.method === "POST") {
+        return jsonResponse({ id: "new-agent-id", skippedMcpTools }, { status: 201 });
+      }
+      return jsonResponse({}, { status: 400 });
+    });
+  }
+
+  async function createAgent() {
+    render(<NewAgentForm />);
+    await waitFor(() => {
+      expect(screen.getByText("GitHub PR Reviewer")).toBeInTheDocument();
+    });
+    await userEvent.click(screen.getByText("GitHub PR Reviewer"));
+    await waitFor(() => {
+      expect(screen.getByLabelText(/name/i)).toBeInTheDocument();
+    });
+    const nameInput = screen.getByLabelText(/name/i);
+    await userEvent.clear(nameInput);
+    await userEvent.type(nameInput, "Merlin");
+    await userEvent.click(screen.getByRole("button", { name: /create/i }));
+  }
+
+  beforeEach(() => {
+    mockToastWarning.mockClear();
+    mockPush.mockClear();
+    mockSearchParams.current = new URLSearchParams();
+    fetchSpy = vi.spyOn(global, "fetch");
+  });
+
+  afterEach(() => {
+    fetchSpy.mockRestore();
+  });
+
+  it("warns the user when the API reports tools it could not grant", async () => {
+    // The agent WAS created, so this is a completed action → toast, not an
+    // inline form error (AGENTS.md error/notification policy).
+    mockCreateReturning(["list_pull_requests", "pull_request_review_write"]);
+
+    await createAgent();
+
+    await waitFor(() => {
+      expect(mockToastWarning).toHaveBeenCalledTimes(1);
+    });
+    const [title, opts] = mockToastWarning.mock.calls[0];
+    // Leads with the good news — the agent exists and is usable.
+    expect(title).toMatch(/Merlin/);
+    expect(title).toMatch(/ready|created/i);
+    // Names the tools that are missing, so the gap isn't a surprise later.
+    expect(opts.description).toContain("list_pull_requests");
+    expect(opts.description).toContain("pull_request_review_write");
+    // Tells the user where to act on it.
+    expect(opts.description).toMatch(/settings/i);
+  });
+
+  it("still navigates to the new agent — the notice never blocks the flow", async () => {
+    mockCreateReturning(["list_pull_requests"]);
+
+    await createAgent();
+
+    await waitFor(() => {
+      expect(mockPush).toHaveBeenCalledWith("/chat/new-agent-id");
+    });
+  });
+
+  it("stays quiet when every recommended tool was granted", async () => {
+    mockCreateReturning([]);
+
+    await createAgent();
+
+    await waitFor(() => {
+      expect(mockPush).toHaveBeenCalledWith("/chat/new-agent-id");
+    });
+    expect(mockToastWarning).not.toHaveBeenCalled();
+  });
+
+  it("stays quiet for a template the server reports no skip list for", async () => {
+    // Non-MCP creates must not grow a spurious toast.
+    fetchSpy.mockImplementation(async (url, init) => {
+      if (String(url) === "/api/templates") {
+        return jsonResponse({ templates: mcpTemplates });
+      }
+      if (String(url) === "/api/agents" && init?.method === "POST") {
+        return jsonResponse({ id: "new-agent-id" }, { status: 201 });
+      }
+      return jsonResponse({}, { status: 400 });
+    });
+
+    await createAgent();
+
+    await waitFor(() => {
+      expect(mockPush).toHaveBeenCalledWith("/chat/new-agent-id");
+    });
+    expect(mockToastWarning).not.toHaveBeenCalled();
   });
 });

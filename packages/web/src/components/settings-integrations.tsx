@@ -2,6 +2,7 @@
 
 import { useState, useEffect, useCallback, useRef } from "react";
 import { useRouter } from "next/navigation";
+import Link from "next/link";
 import { useIntegrationActions } from "@/hooks/use-integration-actions";
 import { Card, CardHeader, CardTitle, CardContent } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
@@ -37,13 +38,15 @@ import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/comp
 import { AddIntegrationDialog } from "./add-integration-dialog";
 import { EditCredentialsDialog } from "./edit-credentials-dialog";
 import { ConnectedApps } from "./connected-apps";
-import { BraveIcon, GoogleIcon, MicrosoftIcon, OdooIcon } from "./integration-icons";
-import { ImapIcon } from "./imap-icon";
+import { getConnectionIcon } from "./integration-types";
 import type { IntegrationConnection } from "@/lib/integrations/types";
 import { getAccessibleCategoryLabels } from "@/lib/integrations/odoo-sync";
 import { getOAuthProvider, type OAuthProviderId } from "@/lib/integrations/oauth-providers";
 import { EMAIL_CONNECTION_TYPES } from "@/lib/integrations/oauth-providers";
-import { apiGet } from "@/lib/api-client";
+import { toast } from "sonner";
+import { apiGet, errorMessage } from "@/lib/api-client";
+
+const NEW_INTEGRATION_HREF = "/settings/integrations/new";
 
 function formatRelativeTime(dateString: string): string {
   const date = new Date(dateString);
@@ -98,11 +101,22 @@ const OAUTH_ERROR_MESSAGES = new Map<string, string>([
   ["provider_error", "The provider reported a problem during sign-in. Please try again."],
 ]);
 
-export function SettingsIntegrations({ oauthError }: { oauthError?: string } = {}) {
+export function SettingsIntegrations({
+  oauthError,
+  mcpEnabled = false,
+}: {
+  oauthError?: string;
+  /**
+   * Runtime MCP feature flag, threaded in from the server page via
+   * SettingsPageContent. Defaults to false (fail-closed): this component only
+   * forwards the value to AddIntegrationDialog, so an omitted flag hides the
+   * feature rather than exposing it.
+   */
+  mcpEnabled?: boolean;
+} = {}) {
   const router = useRouter();
   const [connections, setConnections] = useState<IntegrationConnection[]>([]);
   const [loading, setLoading] = useState(true);
-  const [showAddDialog, setShowAddDialog] = useState(false);
   const [deleteTarget, setDeleteTarget] = useState<IntegrationConnection | null>(null);
   const [renameTarget, setRenameTarget] = useState<IntegrationConnection | null>(null);
   const [renameName, setRenameName] = useState("");
@@ -119,7 +133,7 @@ export function SettingsIntegrations({ oauthError }: { oauthError?: string } = {
   // redirect. It's a PERMANENT, actionable config error (e.g. a wrong Client
   // Secret) — so it must persist as an inline banner until dismissed, not a
   // transient toast that vanishes before the user (whose attention is still on
-  // the provider's redirect) can read it. See AGENTS.md "Error And Notification
+  // the provider's redirect) can read it. See agent-rules/ui.md "Error And Notification
   // UI". Seed local state from the prop ONCE so stripping the URL below doesn't
   // also clear the banner; the dismiss button clears it.
   const [oauthErrorState, setOauthErrorState] = useState<string | undefined>(oauthError);
@@ -148,14 +162,37 @@ export function SettingsIntegrations({ oauthError }: { oauthError?: string } = {
     oauthErrorBannerRef.current?.focus();
   }, [loading, oauthErrorState]);
 
-  const fetchConnections = useCallback(async () => {
+  // The first load failed, so an empty list would read as "none configured".
+  const [loadFailed, setLoadFailed] = useState(false);
+  const loaded = useRef(false);
+
+  // `signal` comes from the effects below, which abort it on cleanup. The
+  // refreshes after a mutation pass none and run to completion. The toast
+  // carries an id so the 10s poll replaces it rather than stacking a new one.
+  const fetchConnections = useCallback(async (signal?: AbortSignal) => {
     try {
-      const res = await fetch("/api/integrations");
-      if (res.ok) {
-        setConnections(await res.json());
+      const data = await apiGet<IntegrationConnection[]>("/api/integrations", { signal });
+      if (signal?.aborted) return;
+      setConnections(data);
+      loaded.current = true;
+      setLoadFailed(false);
+    } catch (err) {
+      // Classify on the signal alone: an abort's error is not reliably an
+      // AbortError (see audit-log-table.tsx).
+      if (signal?.aborted) return;
+      // The tab loads in the background, so a toast about the first load is
+      // gone before anyone opens it: that one stands where the list would.
+      // A failed poll or refresh keeps the loaded list and toasts, under one
+      // id so the 10 s poll replaces its toast instead of stacking them.
+      if (!loaded.current) {
+        setLoadFailed(true);
+        return;
       }
+      toast.error(errorMessage(err, "Failed to load integrations"), {
+        id: "integrations-load-failed",
+      });
     } finally {
-      setLoading(false);
+      if (!signal?.aborted) setLoading(false);
     }
   }, []);
 
@@ -205,7 +242,14 @@ export function SettingsIntegrations({ oauthError }: { oauthError?: string } = {
     useIntegrationActions(fetchConnections);
 
   useEffect(() => {
-    fetchConnections();
+    // Deferred past the effect body (react-hooks/set-state-in-effect), same
+    // pattern as settings-groups.tsx.
+    const controller = new AbortController();
+    const { signal } = controller;
+    void Promise.resolve().then(() => {
+      if (!signal.aborted) void fetchConnections(signal);
+    });
+    return () => controller.abort();
   }, [fetchConnections]);
 
   useEffect(() => {
@@ -229,12 +273,12 @@ export function SettingsIntegrations({ oauthError }: { oauthError?: string } = {
   const hasPending = connections.some((conn) => conn.status === "pending");
   useEffect(() => {
     if (!hasPending) return;
-    let cancelled = false;
+    const controller = new AbortController();
     const id = setInterval(() => {
-      if (!cancelled) void fetchConnections();
+      if (!controller.signal.aborted) void fetchConnections(controller.signal);
     }, 10_000);
     return () => {
-      cancelled = true;
+      controller.abort();
       clearInterval(id);
     };
   }, [hasPending, fetchConnections]);
@@ -286,18 +330,26 @@ export function SettingsIntegrations({ oauthError }: { oauthError?: string } = {
       <Card>
         <CardHeader className="flex flex-row items-center justify-between">
           <CardTitle>Integrations</CardTitle>
-          <Button onClick={() => setShowAddDialog(true)}>
-            <Plus className="mr-2 h-4 w-4" />
-            Add Integration
-          </Button>
+          {!loadFailed && (
+            <Button asChild>
+              <Link href={NEW_INTEGRATION_HREF}>
+                <Plus className="mr-2 h-4 w-4" />
+                Add Integration
+              </Link>
+            </Button>
+          )}
         </CardHeader>
         <CardContent>
-          {connections.length === 0 ? (
+          {loadFailed ? (
+            <p role="alert" className="text-sm text-red-600">
+              We couldn&apos;t load your integrations. Reload the page to try again.
+            </p>
+          ) : connections.length === 0 ? (
             <div className="flex flex-col items-center justify-center py-8">
-              <Plug className="h-12 w-12 text-muted-foreground/50 mb-4" />
+              <Plug className="h-12 w-12 text-muted-foreground mb-4" />
               <p className="text-muted-foreground">No integrations configured yet.</p>
-              <Button variant="outline" className="mt-4" onClick={() => setShowAddDialog(true)}>
-                Add your first integration
+              <Button variant="outline" className="mt-4" asChild>
+                <Link href={NEW_INTEGRATION_HREF}>Add your first integration</Link>
               </Button>
             </div>
           ) : (
@@ -335,6 +387,7 @@ export function SettingsIntegrations({ oauthError }: { oauthError?: string } = {
                   );
                 }
                 const isOdoo = conn.type === "odoo";
+                const isMcp = conn.type === "mcp";
                 const categories = isOdoo ? getAccessibleCategoryLabels(conn.data) : [];
                 const lastSyncAt =
                   isOdoo && conn.data && typeof conn.data.lastSyncAt === "string"
@@ -350,21 +403,18 @@ export function SettingsIntegrations({ oauthError }: { oauthError?: string } = {
                   conn.status === "active" &&
                   oauthProvider !== null &&
                   appConfigured[oauthProvider.id] === false;
+                const mcpPreset =
+                  isMcp && conn.data && typeof conn.data.preset === "string"
+                    ? conn.data.preset
+                    : undefined;
+                const ConnectionIcon = getConnectionIcon(conn.type, mcpPreset);
                 return (
                   <div key={conn.id} className="rounded-lg border p-4 space-y-2">
                     <div className="flex items-center justify-between">
                       <div className="flex items-center gap-3">
-                        {conn.type === "google" ? (
-                          <GoogleIcon className="h-6 w-6 shrink-0" />
-                        ) : conn.type === "microsoft" ? (
-                          <MicrosoftIcon className="h-6 w-6 shrink-0" />
-                        ) : conn.type === "web-search" ? (
-                          <BraveIcon className="h-6 w-6 shrink-0" />
-                        ) : conn.type === "imap" ? (
-                          <ImapIcon className="h-6 w-6 shrink-0" />
-                        ) : (
-                          <OdooIcon className="h-6 w-12 shrink-0" />
-                        )}
+                        <span data-connection-icon={mcpPreset ?? conn.type} className="shrink-0">
+                          <ConnectionIcon className={isOdoo ? "h-6 w-12" : "h-6 w-6"} />
+                        </span>
                         <span className="text-sm font-medium">{conn.name}</span>
                       </div>
                       <DropdownMenu>
@@ -432,6 +482,14 @@ export function SettingsIntegrations({ oauthError }: { oauthError?: string } = {
                                       disabled={syncing === conn.id}
                                     >
                                       {syncing === conn.id ? "Syncing..." : "Sync Schema"}
+                                    </DropdownMenuItem>
+                                  )}
+                                  {isMcp && (
+                                    <DropdownMenuItem
+                                      onClick={() => syncSchema(conn.id)}
+                                      disabled={syncing === conn.id}
+                                    >
+                                      {syncing === conn.id ? "Syncing..." : "Re-sync tools"}
                                     </DropdownMenuItem>
                                   )}
                                 </>
@@ -555,16 +613,11 @@ export function SettingsIntegrations({ oauthError }: { oauthError?: string } = {
 
       <ConnectedApps onConnectionsChanged={fetchConnections} />
 
-      <AddIntegrationDialog
-        open={showAddDialog}
-        onOpenChange={setShowAddDialog}
-        onSuccess={() => {
-          fetchConnections();
-          setShowAddDialog(false);
-        }}
-        existingTypes={connections.map((c) => c.type)}
-      />
-
+      {/* "Add Integration" now navigates to /settings/integrations/new (the
+          type-picker grid), which opens this same dialog with initialType
+          pre-filled. The one remaining direct render is the Google resume-setup
+          flow below — reached from the pending connection's dropdown, not from
+          the type picker, so it still needs its own dialog instance. */}
       <AddIntegrationDialog
         open={resumeGoogleSetup}
         onOpenChange={setResumeGoogleSetup}
@@ -573,6 +626,7 @@ export function SettingsIntegrations({ oauthError }: { oauthError?: string } = {
           setResumeGoogleSetup(false);
         }}
         initialType="google"
+        mcpEnabled={mcpEnabled}
       />
 
       <Dialog open={!!renameTarget} onOpenChange={(open) => !open && setRenameTarget(null)}>

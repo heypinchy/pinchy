@@ -2,13 +2,21 @@ import { NextRequest, NextResponse, after } from "next/server";
 import { requireAdmin } from "@/lib/api-auth";
 import { db } from "@/db";
 import { users, agents, sessions } from "@/db/schema";
-import { eq, and, count, inArray } from "drizzle-orm";
+import { eq, and, count, isNull } from "drizzle-orm";
 import { regenerateOpenClawConfig } from "@/lib/openclaw-config";
 import { deleteWorkspace } from "@/lib/workspace";
-import { appendAuditLog } from "@/lib/audit";
+import { softDeleteAgentRows } from "@/lib/agent-soft-delete";
+import { summarizeListForAudit } from "@/lib/audit-list-summary";
+import { applyTelegramRemoval } from "@/lib/telegram-access";
 import { recalculateTelegramAllowStores } from "@/lib/telegram-allow-store";
 import { parseRequestBody } from "@/lib/api-validation";
 import { updateUserSchema } from "@/lib/schemas/users";
+import { getUserSocketRegistry } from "@/server/user-sockets";
+import { getActiveRunsSingleton } from "@/server/active-runs-singleton";
+import { getOpenClawClient } from "@/server/openclaw-client";
+import { abortRunsOfUser, followUpDepsFor } from "@/server/abort-runs";
+import { deferAuditLog } from "@/lib/audit-deferred";
+import { auditChatId } from "@/lib/session-key";
 
 export async function PATCH(
   request: NextRequest,
@@ -53,16 +61,14 @@ export async function PATCH(
   // Update role
   await db.update(users).set({ role }).where(eq(users.id, userId));
 
-  after(() =>
-    appendAuditLog({
-      actorType: "user",
-      actorId: session.user.id!,
-      eventType: "user.role_updated",
-      resource: `user:${userId}`,
-      detail: { changes: { role: { from: user.role, to: role } }, userName: user.name },
-      outcome: "success",
-    })
-  );
+  deferAuditLog({
+    actorType: "user",
+    actorId: session.user.id!,
+    eventType: "user.role_updated",
+    resource: `user:${userId}`,
+    detail: { changes: { role: { from: user.role, to: role } }, userName: user.name },
+    outcome: "success",
+  });
 
   // Telegram routing depends on the role while members may not use a personal
   // agent: a member gets no peer binding (openclaw-config/build.ts). Rebuild
@@ -88,20 +94,21 @@ export async function DELETE(
     return NextResponse.json({ error: "Cannot deactivate your own account" }, { status: 400 });
   }
 
-  // Find user's personal agents to soft-delete and clean up workspaces
+  // Find user's personal agents to soft-delete and clean up workspaces. One
+  // deleted earlier stays as it is: its deletion was audited back then.
   const personalAgents = await db
-    .select({ id: agents.id })
+    .select({ id: agents.id, name: agents.name })
     .from(agents)
-    .where(and(eq(agents.ownerId, userId), eq(agents.isPersonal, true)));
+    .where(and(eq(agents.ownerId, userId), eq(agents.isPersonal, true), isNull(agents.deletedAt)));
 
   // Atomic deactivation: the ban, the session revocation, and the personal-
-  // agent soft-delete must commit or roll back together. As standalone
+  // agent soft-delete (with its grants and bot settings) must commit or roll back together. As standalone
   // statements, a failure partway through (e.g. the session delete) would
   // leave the user already banned with sessions and agents untouched, or vice
   // versa — an inconsistent, partially-deactivated account. The filesystem
   // workspace cleanup below stays OUTSIDE the transaction on purpose: an rm()
   // has no place in a DB rollback.
-  const deactivated = await db.transaction(async (tx) => {
+  const result = await db.transaction(async (tx) => {
     const [row] = await tx
       .update(users)
       .set({ banned: true, banReason: "Deactivated by admin" })
@@ -118,40 +125,83 @@ export async function DELETE(
     // delete sessions.
     await tx.delete(sessions).where(eq(sessions.userId, userId));
 
-    // Soft-delete every personal agent in one batched update instead of one
-    // per agent.
-    if (personalAgents.length > 0) {
-      await tx
-        .update(agents)
-        .set({ deletedAt: new Date() })
-        .where(
-          inArray(
-            agents.id,
-            personalAgents.map((a) => a.id)
-          )
-        );
-    }
+    // Soft-delete every personal agent in one batched update, and drop their
+    // grants and Telegram bot settings with it: a deactivated user's agents
+    // must not keep a connection or a bot open (`softDeleteAgentRows`).
+    // If one of them had the last bot, the Telegram pairings go as well.
+    const { channelLinksCleared } = await softDeleteAgentRows(
+      tx,
+      personalAgents.map((a) => a.id)
+    );
 
-    return row;
+    return { user: row, channelLinksCleared };
   });
 
-  if (!deactivated) {
+  if (!result) {
     return NextResponse.json({ error: "User not found" }, { status: 404 });
   }
+  const { user: deactivated, channelLinksCleared } = result;
 
-  after(() =>
-    appendAuditLog({
+  // Deleting the session rows refuses the next WebSocket upgrade, but a chat
+  // the user already has open was authenticated once, at its upgrade, and
+  // would keep working — agent tools included. Close those sockets now; the
+  // registry also makes ClientRouter refuse a frame still in flight.
+  getUserSocketRegistry().revoke(userId);
+
+  // Closing a socket only detaches it from the run it was listening to:
+  // OpenClaw keeps executing a run it already accepted — tools included —
+  // until it ends on its own. Stop every chat run of theirs the way the stop
+  // button does. Awaited, so the admin's "done" means the aborts went out.
+  // A gateway that can't be reached shows up as a `failure` row, not as a
+  // failed deactivation: the account is deactivated either way. An abort that
+  // stopped nothing is followed up after the response, as this admin
+  // (`abort-runs.ts`): a run OpenClaw had not accepted yet can still start.
+  const abortedRuns = await abortRunsOfUser(userId, {
+    activeRuns: getActiveRunsSingleton(),
+    chatAbort: (sessionKey, runId) => getOpenClawClient().chatAbort(sessionKey, runId),
+    requestedBy: session.user.id!,
+    followUp: followUpDepsFor(() => getOpenClawClient()),
+  });
+  for (const aborted of abortedRuns) {
+    deferAuditLog({
       actorType: "user",
       actorId: session.user.id!,
-      eventType: "user.deleted",
-      resource: `user:${userId}`,
-      // GDPR Art. 17: never record the email here. The audit log is
-      // HMAC-signed and append-only, so we cannot redact later. userId
-      // is in `resource`; name is enough for human-readable diffing.
-      detail: { name: deactivated.name },
-      outcome: "success",
-    })
-  );
+      eventType: "chat.run_aborted",
+      resource: `agent:${aborted.agent.id}`,
+      // No `sessionKey`: a web-chat key is `agent:<id>:direct:<userId>`, the
+      // deactivated user's raw id, and `detail` is out of crypto-erasure's
+      // reach (#824). The agent, the chat and the runId identify the run; the
+      // user is the `resource` of this request's `user.deleted` row.
+      detail: {
+        agent: aborted.agent,
+        chatId: auditChatId(aborted.sessionKey),
+        // Null while pending: the trail must not point at a runId the gateway
+        // never issued.
+        runId: aborted.runId ?? null,
+        reason: "account_deactivated",
+      },
+      outcome: aborted.outcome,
+    });
+  }
+
+  deferAuditLog({
+    actorType: "user",
+    actorId: session.user.id!,
+    eventType: "user.deleted",
+    resource: `user:${userId}`,
+    // GDPR Art. 17: never record the email here. The audit log is
+    // HMAC-signed and append-only, so we cannot redact later. userId
+    // is in `resource`; name is enough for human-readable diffing.
+    // The personal agents go with the account, and with them their
+    // integration grants and Telegram bot, so the row names them.
+    detail: {
+      name: deactivated.name,
+      personalAgents: summarizeListForAudit(personalAgents),
+      // Everyone's pairings, not only this user's: 0 while other bots remain.
+      channelLinksCleared,
+    },
+    outcome: "success",
+  });
 
   // Cleanup workspaces (filesystem, not DB — deliberately outside the
   // transaction above).
@@ -179,8 +229,7 @@ export async function DELETE(
   // and logs its own failures.
   after(() => Promise.all(personalAgents.map((agent) => deleteWorkspace(agent.id))));
 
-  await regenerateOpenClawConfig();
-  await recalculateTelegramAllowStores();
+  await applyTelegramRemoval();
 
   return NextResponse.json({ success: true });
 }

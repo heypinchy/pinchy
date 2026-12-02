@@ -1,4 +1,4 @@
-FROM mirror.gcr.io/library/node:22-slim
+FROM mirror.gcr.io/library/node:24-slim
 WORKDIR /app
 COPY package.json ./
 RUN npm install --omit=dev

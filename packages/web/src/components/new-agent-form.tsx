@@ -28,12 +28,14 @@ import { Alert, AlertDescription } from "@/components/ui/alert";
 import { TemplateSelector } from "@/components/template-selector";
 import { DirectoryPicker } from "@/components/directory-picker";
 import { DocsLink } from "@/components/docs-link";
+import { WebSearchNotSetUpNotice } from "@/components/web-search-not-set-up-notice";
 import { ArrowLeft, Check, ExternalLink, Info, AlertTriangle, X } from "lucide-react";
 import { useRestart } from "@/components/restart-provider";
 import {
   validateOdooTemplate,
   type ValidationResult,
 } from "@/lib/integrations/odoo-template-validation";
+import { getMcpPreset, type McpPresetId } from "@/lib/integrations/mcp-presets";
 import { getTemplate, pickSuggestedName, type OdooTemplateConfig } from "@/lib/agent-templates";
 import { autoSelectConnection, type OdooConnection } from "@/lib/odoo-connection-selection";
 import { EMAIL_CONNECTION_TYPES } from "@/lib/integrations/oauth-providers";
@@ -50,7 +52,12 @@ interface Template {
   requiresDirectories: boolean;
   requiresOdooConnection: boolean;
   requiresEmailConnection?: boolean;
+  /** MCP preset this template needs connected — see TemplateItem. */
+  requiresMcpConnection?: McpPresetId | null;
+  /** Tool names the server auto-grants for this template at creation time. */
+  mcpRecommendedTools?: string[];
   requiresWeb?: boolean;
+  webSearchConfigured?: boolean;
   odooAccessLevel?: string;
   defaultTagline: string | null;
 }
@@ -86,7 +93,7 @@ function PermissionPreview({ template }: { template?: Template }) {
         {items.map((item) => (
           <li key={item.text} className="flex items-center gap-2 text-sm text-muted-foreground">
             {item.icon === "check" && <Check className="size-4 text-green-600 shrink-0" />}
-            {item.icon === "cross" && <X className="size-4 text-muted-foreground/50 shrink-0" />}
+            {item.icon === "cross" && <X className="size-4 text-muted-foreground shrink-0" />}
             {item.icon === "warning" && (
               <AlertTriangle className="size-4 text-yellow-600 shrink-0" />
             )}
@@ -173,6 +180,20 @@ export function NewAgentForm() {
     },
     [router, searchParams]
   );
+  // Picking a template (or going back to the list) changes only a search
+  // param, so Next leaves the AppShell scroller where it was — and a template
+  // picked far down the list rendered the form with its heading scrolled up
+  // under whatever sits above the scroller, the trial banner (#1280). Every
+  // switch between list and form starts at the top. Layout effect, so the
+  // shifted frame is never painted.
+  const rootRef = useRef<HTMLDivElement>(null);
+  const shownTemplate = useRef(selectedTemplate);
+  useLayoutEffect(() => {
+    if (shownTemplate.current === selectedTemplate) return;
+    shownTemplate.current = selectedTemplate;
+    rootRef.current?.scrollIntoView?.({ block: "start" });
+  }, [selectedTemplate]);
+
   const [directories, setDirectories] = useState<Directory[]>([]);
   const [selectedPaths, setSelectedPaths] = useState<string[]>([]);
   const [error, setError] = useState<string | null>(null);
@@ -461,10 +482,10 @@ export function NewAgentForm() {
         body.connectionId = selectedConnectionId;
       }
 
-      const agent = await apiPost<{ id: string; warning?: string }, CreateAgentInput>(
-        "/api/agents",
-        body
-      );
+      const agent = await apiPost<
+        { id: string; warning?: string; skippedMcpTools?: string[] },
+        CreateAgentInput
+      >("/api/agents", body);
       // #880 — the route creates the agent even when applying it to the OC
       // runtime fails, returning a non-blocking `warning` instead of a 500.
       // Surface it as a warning toast (sonner persists across the navigation
@@ -472,6 +493,27 @@ export function NewAgentForm() {
       if (typeof agent?.warning === "string" && agent.warning.length > 0) {
         toast.warning(agent.warning);
       }
+
+      // The agent exists — a missing tool must never look like a failed
+      // create. But it must not be silent either: without this the user gets
+      // an agent quietly short of the tools its template promised and only
+      // finds out mid-conversation. Completed action + caveat → toast, not an
+      // inline error (AGENTS.md error/notification policy).
+      const skipped: string[] = agent?.skippedMcpTools ?? [];
+      if (skipped.length > 0) {
+        const agentName = values.name.trim();
+        const preset = selectedTemplateObj?.requiresMcpConnection;
+        const providerName = preset ? getMcpPreset(preset).displayName : "connection";
+        const noun = skipped.length === 1 ? "tool" : "tools";
+        // Deliberately states no cause: the server reports names only, and a
+        // skip means EITHER the preset has no active connection OR the tool
+        // wasn't in that connection's synced list. Naming the wrong one would
+        // send the user to fix the wrong thing.
+        toast.warning(`${agentName} is ready, but ${skipped.length} ${noun} couldn't be granted`, {
+          description: `Couldn't grant ${providerName} ${noun}: ${skipped.join(", ")}. Check Agent Settings → Permissions to review what ${agentName} can use.`,
+        });
+      }
+
       triggerRestart();
       router.push(`/chat/${agent.id}`);
       router.refresh();
@@ -497,7 +539,7 @@ export function NewAgentForm() {
     hasMissingModels;
 
   return (
-    <div className={"p-4 md:p-8 " + (selectedTemplate ? "max-w-lg" : "max-w-3xl")}>
+    <div ref={rootRef} className={"p-4 md:p-8 " + (selectedTemplate ? "max-w-lg" : "max-w-3xl")}>
       <h1 className="text-2xl font-bold mb-2">Create New Agent</h1>
 
       {!selectedTemplate ? (
@@ -689,11 +731,16 @@ export function NewAgentForm() {
                   {requiresDirectories && (
                     <div className="space-y-3">
                       <h4 className="text-sm font-medium">Data Directories</h4>
-                      <DirectoryPicker
-                        directories={directories}
-                        selected={selectedPaths}
-                        onChange={setSelectedPaths}
-                      />
+                      {/* One empty state, not two: the picker has its own, but
+                          this form's richer box replaces it here. */}
+                      {directories.length > 0 && (
+                        <DirectoryPicker
+                          directories={directories}
+                          selected={selectedPaths}
+                          onChange={setSelectedPaths}
+                          label="Data Directories"
+                        />
+                      )}
 
                       {directories.length === 0 && (
                         <div className="flex items-start gap-2 rounded-md border border-blue-200 bg-blue-50 p-3 dark:border-blue-800 dark:bg-blue-950">
@@ -720,6 +767,13 @@ export function NewAgentForm() {
                       </DocsLink>
                     </div>
                   )}
+
+                  {/* Not a blocker: page fetch works without a search
+                      provider, and search turns on once one is added (#1297). */}
+                  {selectedTemplateObj?.requiresWeb &&
+                    selectedTemplateObj.webSearchConfigured === false && (
+                      <WebSearchNotSetUpNotice />
+                    )}
 
                   <PermissionPreview template={selectedTemplateObj} />
 

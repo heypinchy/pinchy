@@ -23,7 +23,8 @@ import {
   ErrorPrimitive,
   MessagePrimitive,
   ThreadPrimitive,
-  useMessage,
+  useAui,
+  useAuiState,
 } from "@assistant-ui/react";
 import {
   AlertCircle,
@@ -61,16 +62,20 @@ import { useChatSessionRetryHistory } from "@/components/chat-session-provider";
 import { DiagnosticsExportDialog } from "@/components/diagnostics-export-dialog";
 import { useAgentsContext } from "@/components/agents-provider";
 import { normalizeStarterPrompts } from "@/lib/schemas/starter-prompts";
+import {
+  NewConversationPrompts,
+  StarterPromptChips,
+} from "@/components/assistant-ui/new-conversation";
 import { Progress } from "@/components/ui/progress";
 import type { PendingUpload } from "@/hooks/use-ws-runtime";
 import { RetryButton } from "@/components/chat/retry-button";
 import { GatedRetry } from "@/components/chat/gated-retry";
-import { useComposerRuntime } from "@assistant-ui/react";
-import { getDraft, saveDraft, draftKey } from "@/lib/draft-store";
+import { getDraft, saveDraft, draftKey, type Draft } from "@/lib/draft-store";
 import { useShareIntake } from "@/components/share/use-share-intake";
 import { useRouter } from "next/navigation";
 import { toast } from "sonner";
 import { canOfferInstructionHandoff, stashInstructionDraft } from "@/lib/instruction-handoff";
+import { KnowledgeFirstIndexNotice } from "@/components/chat/knowledge-first-index-notice";
 
 function formatTimestamp(iso: string): string {
   const date = new Date(iso);
@@ -92,12 +97,15 @@ function formatTimestamp(iso: string): string {
 }
 
 const MessageTimestamp: FC = () => {
-  const timestamp = useMessage((s) => s.metadata?.custom?.timestamp as string | undefined);
+  const timestamp = useAuiState(
+    ({ message: s }) => s.metadata?.custom?.timestamp as string | undefined
+  );
   if (!timestamp) return null;
-  return <span className="text-xs text-muted-foreground/60">{formatTimestamp(timestamp)}</span>;
+  return <span className="text-xs text-muted-foreground">{formatTimestamp(timestamp)}</span>;
 };
 
 const ThreadInner: FC<{ isReconcilingMessages: boolean }> = ({ isReconcilingMessages }) => {
+  const agentId = useContext(AgentIdContext);
   return (
     <ThreadPrimitive.Viewport className="aui-thread-viewport relative flex flex-1 flex-col overflow-x-auto overflow-y-scroll scroll-smooth px-4 pt-4">
       {!isReconcilingMessages && (
@@ -113,6 +121,8 @@ const ThreadInner: FC<{ isReconcilingMessages: boolean }> = ({ isReconcilingMess
             }}
           />
 
+          <NewConversationPrompts />
+
           {/* At the end of the conversation, because that is where the parked
               run stands (#1132). Inside the viewport rather than the sticky
               footer, so it scrolls with the thread like any other turn. */}
@@ -122,6 +132,9 @@ const ThreadInner: FC<{ isReconcilingMessages: boolean }> = ({ isReconcilingMess
 
       <ThreadPrimitive.ViewportFooter className="aui-thread-viewport-footer sticky bottom-0 mx-auto mt-auto flex w-full max-w-(--thread-max-width) flex-col gap-4 overflow-visible rounded-t-3xl bg-background pb-4 md:pb-6">
         <ThreadScrollToBottom />
+        {/* Above the composer, where it is read before the question it would
+            otherwise answer "nothing found" to (#1280). */}
+        {agentId && <KnowledgeFirstIndexNotice agentId={agentId} />}
         <Composer />
       </ThreadPrimitive.ViewportFooter>
     </ThreadPrimitive.Viewport>
@@ -209,24 +222,14 @@ export const ThreadWelcome: FC = () => {
     // Every agent has a greetingMessage at the schema level, so the server
     // always sends an opening assistant bubble — that's the welcome. A second
     // hardcoded "How can I help you today?" would be redundant and would flash
-    // briefly during the React-state ↔ assistant-ui store sync window. So we
-    // only render the per-agent starter prompts (#570) as clickable chips when
-    // configured; with none set, this stays null as before.
+    // briefly during the React-state ↔ assistant-ui store sync window.
+    // Normally the greeting lands, the thread is no longer empty, and the
+    // starter prompts render below it (NewConversationPrompts, #1275). This
+    // branch only covers a ready thread with no greeting at all.
     if (starterPrompts.length === 0) return null;
     return (
       <div className="aui-thread-welcome-root mx-auto my-auto flex w-full max-w-(--thread-max-width) grow flex-col items-center justify-center gap-4">
-        <div className="flex flex-wrap items-center justify-center gap-2 px-4">
-          {starterPrompts.map((prompt) => (
-            <ThreadPrimitive.Suggestion
-              key={prompt}
-              prompt={prompt}
-              send
-              className="max-w-full rounded-2xl border px-4 py-1.5 text-sm break-words text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
-            >
-              {prompt}
-            </ThreadPrimitive.Suggestion>
-          ))}
-        </div>
+        <StarterPromptChips prompts={starterPrompts} />
       </div>
     );
   }
@@ -269,18 +272,27 @@ export const ThreadWelcome: FC = () => {
 
   if (chatStatus.kind === "unavailable") {
     const { reason } = chatStatus;
+    // The banner under the thread carries the detail and the buttons; this is
+    // the headline for an empty thread. Nothing here asks for a reload — we
+    // keep retrying (#1422).
     const message =
       reason === "disconnected"
         ? "Reconnecting to the agent..."
-        : reason === "configuring"
-          ? "Just a moment — getting things ready..."
-          : "We couldn't reconnect. Please reload to continue.";
+        : reason === "offline"
+          ? "You're offline."
+          : reason === "rejected"
+            ? "Waiting for a free connection..."
+            : reason === "upstreamDown"
+              ? "Waiting for the agent to come back..."
+              : reason === "unreachable"
+                ? "Still trying to reach Pinchy..."
+                : "Just a moment — getting things ready...";
 
     return (
       <div className="aui-thread-welcome-root mx-auto my-auto flex w-full max-w-(--thread-max-width) grow flex-col">
         <div className="aui-thread-welcome-center flex w-full grow flex-col items-center justify-center">
           <div className="flex flex-col items-center gap-3">
-            {reason === "disconnected" && (
+            {reason !== "configuring" && reason !== "offline" && (
               <div
                 data-testid="loading-spinner"
                 className="size-8 animate-spin rounded-full border-2 border-muted-foreground/20 border-t-muted-foreground"
@@ -308,7 +320,7 @@ export const ThreadWelcome: FC = () => {
           <p className="text-sm font-medium text-muted-foreground">Starting agent...</p>
           <p
             data-testid="startup-message"
-            className="text-xs text-muted-foreground/60 transition-opacity duration-300"
+            className="text-xs text-muted-foreground transition-opacity duration-300"
           >
             {STARTUP_MESSAGES[messageIndex]}
           </p>
@@ -331,19 +343,30 @@ export const ThreadWelcome: FC = () => {
  * `persist` behind a `restored` flag and only subscribe once restore has settled,
  * so a notification fired while attachments are still being re-added can never
  * write a partial file set back over the complete stored draft.
+ *
+ * `aui.subscribe` is a root subscription: it fires on ANY runtime state change (a
+ * run starting, a message arriving), not just on composer edits. The stored text is
+ * shared by every tab on this chat, so `persist` writes only when this composer
+ * differs from what it last restored or saved. Without that, a tab nobody is typing
+ * in would replace, or delete, the draft being typed in another one.
  */
 export const DraftPersistence: FC = () => {
   const agentId = useContext(AgentIdContext);
   const chatId = useContext(ChatIdContext);
-  const composerRuntime = useComposerRuntime({ optional: true });
+  const aui = useAui();
+  const hasComposer = useAuiState((s) => s.optional.composer !== undefined);
 
   useEffect(() => {
-    if (!agentId || !composerRuntime) return;
+    if (!agentId || !hasComposer) return;
+    const composerRuntime = aui.composer;
     const key = draftKey(agentId, chatId);
 
     let cancelled = false;
     let restored = false;
     let unsubscribe: (() => void) | undefined;
+
+    // What this composer last restored or saved, i.e. the state that needs no write.
+    let known: Draft = { text: "", files: [] };
 
     const persist = () => {
       if (!restored) return; // never clobber the stored draft mid-restore
@@ -351,7 +374,13 @@ export const DraftPersistence: FC = () => {
       const files = state.attachments
         .filter((a): a is typeof a & { file: File } => "file" in a && a.file instanceof File)
         .map((a) => a.file);
-      saveDraft(key, { text: state.text, files });
+      const unchanged =
+        state.text === known.text &&
+        files.length === known.files.length &&
+        files.every((file, i) => file === known.files[i]);
+      if (unchanged) return;
+      known = { text: state.text, files };
+      saveDraft(key, known);
     };
 
     // Restore this chat's draft, then start persisting. With no attachments this
@@ -361,6 +390,7 @@ export const DraftPersistence: FC = () => {
     const restore = async () => {
       const draft = getDraft(key);
       if (draft) {
+        known = draft;
         composerRuntime.setText(draft.text);
         for (const file of draft.files) {
           await composerRuntime.addAttachment(file);
@@ -368,7 +398,7 @@ export const DraftPersistence: FC = () => {
         }
       }
       restored = true;
-      unsubscribe = composerRuntime.subscribe(persist);
+      unsubscribe = aui.subscribe(persist);
     };
     void restore();
 
@@ -377,7 +407,7 @@ export const DraftPersistence: FC = () => {
       persist(); // flush the latest state (no-op if restore hasn't settled)
       unsubscribe?.();
     };
-  }, [agentId, chatId, composerRuntime]);
+  }, [agentId, chatId, aui, hasComposer]);
 
   return null;
 };
@@ -386,7 +416,7 @@ export const DraftPersistence: FC = () => {
  * Mounts the /share hand-off (use-share-intake.ts) inside the composer so it
  * can reach both the two-phase upload pipeline (`AddPendingUploadContext`,
  * provided higher up by chat.tsx) and the live composer runtime (`setText`,
- * only resolvable here — `useComposerRuntime` needs to be inside
+ * only resolvable here — `aui.composer` needs to be inside
  * `ComposerPrimitive.Root`, which chat.tsx sits above). Text prefill is
  * best-effort: `composerRuntime` is `null` until assistant-ui's composer
  * context mounts, in which case the shared files still attach and only the
@@ -402,7 +432,9 @@ export const DraftPersistence: FC = () => {
  */
 export const ShareIntake: FC = () => {
   const addPendingUpload = useContext(AddPendingUploadContext);
-  const composerRuntime = useComposerRuntime({ optional: true });
+  const aui = useAui();
+  const hasComposer = useAuiState((s) => s.optional.composer !== undefined);
+  const composerRuntime = hasComposer ? aui.composer : null;
 
   useShareIntake({
     addPendingUpload,
@@ -556,6 +588,9 @@ export const Composer: FC = () => {
           rows={1}
           autoFocus={autoFocus}
           aria-label="Message input"
+          // The input hears Escape on the document before the menu's handler
+          // does, and would cancel a running answer along with the menu.
+          cancelOnEscape={!slashMenu.open}
           {...slashMenu.inputAriaProps}
         />
         <ComposerAction />
@@ -618,7 +653,7 @@ const MessageError: FC = () => {
 };
 
 const AssistantErrorOrContent: FC<{ actionSlot?: React.ReactNode }> = ({ actionSlot }) => {
-  const error = useMessage((s) => s.metadata?.custom?.error as ChatError | undefined);
+  const error = useAuiState(({ message: s }) => s.metadata?.custom?.error as ChatError | undefined);
   const agentId = useContext(AgentIdContext) ?? "";
 
   if (error) {
@@ -646,7 +681,7 @@ const AssistantErrorOrContent: FC<{ actionSlot?: React.ReactNode }> = ({ actionS
 };
 
 const AssistantFooter: FC = () => {
-  const isError = useMessage((s) => !!s.metadata?.custom?.error);
+  const isError = useAuiState(({ message: s }) => !!s.metadata?.custom?.error);
 
   if (isError) return null;
 
@@ -665,25 +700,25 @@ const AssistantFooter: FC = () => {
 };
 
 export const AssistantMessage: FC = () => {
-  const isRetryable = useMessage((s) => !!s.metadata?.custom?.retryable);
-  const hasError = useMessage((s) => !!s.metadata?.custom?.error);
-  const retryReason = useMessage(
-    (s) =>
+  const isRetryable = useAuiState(({ message: s }) => !!s.metadata?.custom?.retryable);
+  const hasError = useAuiState(({ message: s }) => !!s.metadata?.custom?.error);
+  const retryReason = useAuiState(
+    ({ message: s }) =>
       (s.metadata?.custom?.retryReason as
         "orphan" | "partial_stream_failure" | "send_failure" | undefined) ??
       "partial_stream_failure"
   );
-  const isLast = useMessage((s) => s.isLast);
+  const isLast = useAuiState(({ message: s }) => s.isLast);
   // What the error frame claimed about tool use. Provisional: the flag is
   // derived from an audit row that OpenClaw's unawaited `after_tool_call` hook
   // may not have written yet (#1013), so `false` here means "not proven", not
   // "read-only". GatedRetry re-asks the server on click, where the answer has
   // had time to settle. `true` short-circuits — the gate never re-opens.
-  const sideEffects = useMessage(
-    (s) => !!(s.metadata?.custom?.error as ChatError | undefined)?.sideEffects
+  const sideEffects = useAuiState(
+    ({ message: s }) => !!(s.metadata?.custom?.error as ChatError | undefined)?.sideEffects
   );
-  const errorAgentName = useMessage(
-    (s) => (s.metadata?.custom?.error as ChatError | undefined)?.agentName
+  const errorAgentName = useAuiState(
+    ({ message: s }) => (s.metadata?.custom?.error as ChatError | undefined)?.agentName
   );
   const onRetryContinue = useContext(RetryContinueContext);
   const retryAgentId = useContext(AgentIdContext);
@@ -719,7 +754,7 @@ export const AssistantMessage: FC = () => {
 };
 
 const AssistantActionBar: FC = () => {
-  const messageId = useMessage((s) => s.id);
+  const messageId = useAuiState(({ message: s }) => s.id);
   const agentId = useContext(AgentIdContext) ?? "";
   const agentName = useContext(AgentNameContext) ?? "Unknown";
   // Only offered to someone who may actually save it — `canWriteAgent`,
@@ -731,7 +766,7 @@ const AssistantActionBar: FC = () => {
   // for a field it only ever reads to decide whether to show a menu item. A
   // message with no text parts is a tool-call or image turn — nothing to
   // promote, which `canOfferInstructionHandoff` already treats as "don't offer".
-  const messageText = useMessage((s) =>
+  const messageText = useAuiState(({ message: s }) =>
     (s.content ?? [])
       .filter((part): part is { type: "text"; text: string } => part.type === "text")
       .map((part) => part.text)
@@ -832,9 +867,9 @@ export function sendingOpacityClass(status: string | undefined): string {
 export { AttachmentPreview as FilePart };
 
 export const UserMessage: FC = () => {
-  const status = useMessage((s) => s.metadata?.custom?.status as string | undefined);
-  const isLast = useMessage((s) => s.isLast);
-  const messageId = useMessage((s) => s.id);
+  const status = useAuiState(({ message: s }) => s.metadata?.custom?.status as string | undefined);
+  const isLast = useAuiState(({ message: s }) => s.isLast);
+  const messageId = useAuiState(({ message: s }) => s.id);
   const onRetryResend = useContext(RetryResendContext);
 
   const isFailed = status === "failed";

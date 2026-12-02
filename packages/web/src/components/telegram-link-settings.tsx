@@ -182,7 +182,7 @@ export function TelegramLinkSettings({ isAdmin }: TelegramLinkSettingsProps) {
           <div className="space-y-4">
             <div className="flex items-center gap-2">
               <CircleCheck className="size-5 text-green-600 shrink-0" />
-              <Badge className="bg-green-600 text-white">Linked</Badge>
+              <Badge className="bg-green-700 text-white">Linked</Badge>
               {primaryBot && (
                 <span className="text-sm text-muted-foreground">via @{primaryBot.botUsername}</span>
               )}

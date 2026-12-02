@@ -8,13 +8,13 @@
     "test:watch": "vitest"
   },
   "devDependencies": {
-    "@types/node": "^26.1.2",
+    "@types/node": "^26.6.6",
     "typescript": "^6.0.3",
-    "vitest": "^4.1.11"
+    "vitest": "^5.1.1"
   },
   "dependencies": {
     "@mozilla/readability": "^0.6.0",
-    "linkedom": "^0.18.13",
-    "undici": "^8.10.2"
+    "linkedom": "^0.18.15",
+    "undici": "^7.30.1"
   }
 }

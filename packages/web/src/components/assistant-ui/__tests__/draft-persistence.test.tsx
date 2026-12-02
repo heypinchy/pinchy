@@ -20,10 +20,10 @@ import { useEffect, type FC } from "react";
 import {
   AssistantRuntimeProvider,
   ComposerPrimitive,
-  useComposerRuntime,
+  useAui,
   useExternalStoreRuntime,
   type ThreadMessageLike,
-  type ComposerRuntime,
+  type AssistantClient,
   type AttachmentAdapter,
   type PendingAttachment,
   type CompleteAttachment,
@@ -57,9 +57,9 @@ const testAttachmentAdapter: AttachmentAdapter = {
   async remove() {},
 };
 
-let composerApi: ComposerRuntime | null = null;
+let composerApi: AssistantClient | null = null;
 const CaptureComposer: FC = () => {
-  const composer = useComposerRuntime();
+  const composer = useAui();
   useEffect(() => {
     composerApi = composer;
   }, [composer]);
@@ -70,10 +70,13 @@ const CaptureComposer: FC = () => {
 // runtime created per (agent, chat). Each mount gets its OWN runtime, exactly
 // like production where switching chats remounts <Chat> against that chat's
 // background runtime.
-const Harness: FC<{ chatId: string | null }> = ({ chatId }) => {
+const Harness: FC<{ chatId: string | null; isRunning?: boolean }> = ({
+  chatId,
+  isRunning = false,
+}) => {
   const runtime = useExternalStoreRuntime({
     messages: [] as ThreadMessageLike[],
-    isRunning: false,
+    isRunning,
     convertMessage: (m: ThreadMessageLike) => m,
     onNew: async () => {},
     adapters: { attachments: testAttachmentAdapter },
@@ -125,7 +128,7 @@ describe("DraftPersistence (per-chat composer draft)", () => {
 
     // Switch to a different chat of the SAME agent — its composer must be empty.
     render(<Harness chatId="chat-b" />);
-    expect(composerApi!.getState().text).toBe("");
+    expect(composerApi!.composer.getState().text).toBe("");
     expect(getDraft(draftKey(AGENT, "chat-b"))).toBeUndefined();
     // Chat A's draft is untouched.
     expect(getDraft(draftKey(AGENT, "chat-a"))?.text).toBe("hello from A");
@@ -137,7 +140,7 @@ describe("DraftPersistence (per-chat composer draft)", () => {
     first.unmount();
 
     render(<Harness chatId="chat-a" />);
-    expect(composerApi!.getState().text).toBe("draft to keep");
+    expect(composerApi!.composer.getState().text).toBe("draft to keep");
   });
 
   it("clears the draft when the composer is emptied (manual delete sticks)", () => {
@@ -156,10 +159,10 @@ describe("DraftPersistence (per-chat composer draft)", () => {
     expect(getDraft(draftKey(AGENT, "chat-a"))?.text).toBe("send me");
 
     await act(async () => {
-      await composerApi!.send();
+      await composerApi!.composer.send();
     });
 
-    expect(composerApi!.getState().text).toBe("");
+    expect(composerApi!.composer.getState().text).toBe("");
     expect(getDraft(draftKey(AGENT, "chat-a"))).toBeUndefined();
   });
 
@@ -171,15 +174,84 @@ describe("DraftPersistence (per-chat composer draft)", () => {
 
     // Attachment restore is async — wait for the file to land in the composer.
     await waitFor(() => {
-      expect(composerApi!.getState().attachments).toHaveLength(1);
+      expect(composerApi!.composer.getState().attachments).toHaveLength(1);
     });
-    expect(composerApi!.getState().attachments[0].name).toBe("report.pdf");
-    expect(composerApi!.getState().text).toBe("see attached");
+    expect(composerApi!.composer.getState().attachments[0].name).toBe("report.pdf");
+    expect(composerApi!.composer.getState().text).toBe("see attached");
 
     // A persist firing while attachments were still being re-added must NOT have
     // written a partial (text-only) set over the complete stored draft.
     const stored = getDraft(draftKey(AGENT, "chat-a"));
     expect(stored?.files).toHaveLength(1);
     expect(stored?.text).toBe("see attached");
+  });
+
+  // Two tabs on one chat share the durable text but not a composer. A tab nobody
+  // is typing in still gets runtime notifications (a run starting or ending, a
+  // message arriving), and none of those may write its own, older composer back.
+  describe("while another tab holds a newer draft", () => {
+    const key = draftKey(AGENT, "chat-a");
+
+    it("keeps that draft when unrelated runtime state changes over an empty composer", () => {
+      const { rerender } = render(<Harness chatId="chat-a" />);
+      saveDraft(key, { text: "typed in the other tab", files: [] });
+
+      act(() => rerender(<Harness chatId="chat-a" isRunning />));
+
+      expect(getDraft(key)?.text).toBe("typed in the other tab");
+    });
+
+    it("keeps that draft when unrelated runtime state changes over a restored composer", () => {
+      saveDraft(key, { text: "older", files: [] });
+      const { rerender } = render(<Harness chatId="chat-a" />);
+      saveDraft(key, { text: "newer, from the other tab", files: [] });
+
+      act(() => rerender(<Harness chatId="chat-a" isRunning />));
+
+      expect(getDraft(key)?.text).toBe("newer, from the other tab");
+    });
+
+    it("keeps that draft when unrelated runtime state changes after typing stopped", () => {
+      const { rerender } = render(<Harness chatId="chat-a" />);
+      type("typed here first");
+      saveDraft(key, { text: "newer, from the other tab", files: [] });
+
+      act(() => rerender(<Harness chatId="chat-a" isRunning />));
+
+      expect(getDraft(key)?.text).toBe("newer, from the other tab");
+    });
+
+    it("keeps that draft when an idle composer unmounts", () => {
+      const { unmount } = render(<Harness chatId="chat-a" />);
+      saveDraft(key, { text: "typed in the other tab", files: [] });
+
+      unmount();
+
+      expect(getDraft(key)?.text).toBe("typed in the other tab");
+    });
+
+    it("keeps that draft when unrelated runtime state changes over a restored attachment", async () => {
+      const file = new File(["data"], "report.pdf", { type: "application/pdf" });
+      saveDraft(key, { text: "older", files: [file] });
+      const { rerender } = render(<Harness chatId="chat-a" />);
+      await waitFor(() => {
+        expect(composerApi!.composer.getState().attachments).toHaveLength(1);
+      });
+      saveDraft(key, { text: "newer, from the other tab", files: [] });
+
+      act(() => rerender(<Harness chatId="chat-a" isRunning />));
+
+      expect(getDraft(key)?.text).toBe("newer, from the other tab");
+    });
+
+    it("still saves what is typed here next", () => {
+      const { rerender } = render(<Harness chatId="chat-a" />);
+      saveDraft(key, { text: "typed in the other tab", files: [] });
+      act(() => rerender(<Harness chatId="chat-a" isRunning />));
+
+      type("typed here last");
+
+      expect(getDraft(key)?.text).toBe("typed here last");
+    });
   });
 });

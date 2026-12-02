@@ -32,14 +32,16 @@ export const INVITE_TYPES = ["invite", "reset"] as const;
 export type InviteType = (typeof INVITE_TYPES)[number];
 
 // Connection types the app writes today (`odoo`, `web-search`, `google`) plus
-// the recognised email types (`microsoft`, `imap`). Expand via a new migration
-// as integrations land — the plugin-first architecture means this list grows.
+// the recognised email types (`microsoft`, `imap`) and generic MCP server
+// connections (`mcp`). Expand via a new migration as integrations land — the
+// plugin-first architecture means this list grows.
 export const INTEGRATION_CONNECTION_TYPES = [
   "odoo",
   "web-search",
   "google",
   "microsoft",
   "imap",
+  "mcp",
 ] as const;
 export type IntegrationConnectionType = (typeof INTEGRATION_CONNECTION_TYPES)[number];
 
@@ -83,9 +85,13 @@ export type KbIndexJobStatus = (typeof KB_INDEX_JOB_STATUSES)[number];
 /** The states in which a job still owns the org's index — see the partial unique index `uq_kb_index_jobs_active`. */
 export const KB_INDEX_JOB_ACTIVE_STATUSES = ["pending", "running"] as const;
 
-// What started a kb_index_jobs row: an admin's "Reindex now" (or the API), or
-// the nightly schedule (src/server/kb-index-scheduler.ts). The audit rows and
-// the status projection both carry it, so "who decided to run this?" has an
-// answer on the record rather than only in `requested_by`'s spelling.
-export const KB_INDEX_JOB_TRIGGERS = ["manual", "scheduled"] as const;
+// What started a kb_index_jobs row: an admin's "Reindex now" (or the API), the
+// nightly schedule (src/server/kb-index-scheduler.ts), or Pinchy itself after
+// an update changed how Office documents are converted
+// (src/server/kb-index-worker.ts, `upgrade`), or Pinchy itself when a folder
+// nothing had indexed yet was granted (lib/knowledge/first-index.ts,
+// `initial`). The audit rows and the status
+// projection all carry it, so "who decided to run this?" has an answer on the
+// record rather than only in `requested_by`'s spelling.
+export const KB_INDEX_JOB_TRIGGERS = ["manual", "scheduled", "upgrade", "initial"] as const;
 export type KbIndexJobTrigger = (typeof KB_INDEX_JOB_TRIGGERS)[number];

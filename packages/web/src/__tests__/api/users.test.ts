@@ -1,3 +1,4 @@
+import { PgDialect } from "drizzle-orm/pg-core";
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import { NextRequest } from "next/server";
 
@@ -47,6 +48,10 @@ vi.mock("@/lib/telegram-allow-store", () => ({
   recalculateTelegramAllowStores: vi.fn().mockResolvedValue(undefined),
 }));
 
+vi.mock("@/lib/user-provenance", () => ({
+  findUnknownOriginUsers: vi.fn().mockResolvedValue([]),
+}));
+
 vi.mock("@/db", () => {
   const db: Record<string, unknown> = {
     query: {
@@ -81,10 +86,13 @@ vi.mock("@/db", () => {
 
 import { auth } from "@/lib/auth";
 import { regenerateOpenClawConfig } from "@/lib/openclaw-config";
+import { recalculateTelegramAllowStores } from "@/lib/telegram-allow-store";
 import { deleteWorkspace } from "@/lib/workspace";
 import { appendAuditLog } from "@/lib/audit";
+import { getAuditWriteFailedCount, resetAuditWriteFailedCount } from "@/lib/audit-deferred";
+import { findUnknownOriginUsers } from "@/lib/user-provenance";
 import { db } from "@/db";
-import { users, sessions, agents } from "@/db/schema";
+import { users, sessions, agents, agentConnectionPermissions, settings } from "@/db/schema";
 
 // ── GET /api/users ───────────────────────────────────────────────────────
 
@@ -118,6 +126,57 @@ describe("GET /api/users", () => {
 
     const body = await response.json();
     expect(body.error).toBe("Forbidden");
+    // Provenance is admin-only information: a member must not even trigger
+    // the lookup.
+    expect(findUnknownOriginUsers).not.toHaveBeenCalled();
+  });
+
+  it("flags the accounts that neither the setup wizard nor a claimed invite created", async () => {
+    vi.mocked(auth.api.getSession).mockResolvedValueOnce({
+      user: { id: "admin-1", role: "admin" },
+      expires: "",
+    } as any);
+    vi.mocked(db.query.users.findMany).mockResolvedValueOnce([
+      {
+        id: "admin-1",
+        name: "Bob",
+        email: "bob@test.com",
+        role: "admin",
+        banned: false,
+        userGroups: [],
+      },
+      {
+        id: "user-1",
+        name: "Alice",
+        email: "alice@test.com",
+        role: "member",
+        banned: false,
+        userGroups: [],
+      },
+      {
+        id: "user-2",
+        name: "Mallory",
+        email: "m@test.com",
+        role: "member",
+        banned: false,
+        userGroups: [],
+      },
+    ] as never);
+    vi.mocked(findUnknownOriginUsers).mockResolvedValueOnce([
+      { id: "user-2", name: "Mallory", role: "member", banned: false, createdAt: new Date() },
+    ]);
+
+    const response = await GET();
+    expect(response.status).toBe(200);
+
+    const body = await response.json();
+    expect(
+      body.users.map((u: { id: string; unknownOrigin: boolean }) => [u.id, u.unknownOrigin])
+    ).toEqual([
+      ["admin-1", false],
+      ["user-1", false],
+      ["user-2", true],
+    ]);
   });
 
   it("returns only selected user fields", async () => {
@@ -163,6 +222,7 @@ describe("GET /api/users", () => {
       "id",
       "name",
       "role",
+      "unknownOrigin",
     ]);
   });
 
@@ -335,7 +395,54 @@ describe("DELETE /api/users/[userId]", () => {
     expect(appendAuditLog).toHaveBeenCalledWith(
       expect.objectContaining({
         eventType: "user.deleted",
-        detail: { name: "Test User" },
+        detail: { name: "Test User", personalAgents: [], channelLinksCleared: 0 },
+      })
+    );
+  });
+
+  it("names the personal agents it soft-deleted in the user.deleted audit detail", async () => {
+    vi.mocked(auth.api.getSession).mockResolvedValueOnce({
+      user: { id: "admin-1", role: "admin" },
+      expires: "",
+    } as never);
+
+    const personalAgentsWhere = vi.fn().mockResolvedValue([
+      { id: "agent-1", name: "Smithers" },
+      { id: "agent-2", name: "Research" },
+    ]);
+    vi.mocked(db.select).mockReturnValueOnce({
+      from: vi.fn().mockReturnValue({ where: personalAgentsWhere }),
+    } as never);
+
+    vi.mocked(db.update).mockReturnValueOnce({
+      set: vi.fn().mockReturnThis(),
+      where: vi.fn().mockReturnValue({
+        returning: vi.fn().mockResolvedValue([{ id: "user-1", name: "Test User" }]),
+      }),
+    } as never);
+    vi.mocked(db.update).mockReturnValueOnce({
+      set: vi.fn().mockReturnThis(),
+      where: vi.fn().mockReturnValue({ returning: vi.fn().mockResolvedValue([]) }),
+    } as never);
+
+    const request = new NextRequest("http://localhost:7777/api/users/user-1", { method: "DELETE" });
+    await DELETE(request, { params: Promise.resolve({ userId: "user-1" }) });
+
+    // An agent deleted earlier is not deleted again, and not reported again.
+    const { sql: whereSql } = new PgDialect().sqlToQuery(personalAgentsWhere.mock.calls[0][0]);
+    expect(whereSql).toContain('"deleted_at" is null');
+
+    expect(appendAuditLog).toHaveBeenCalledWith(
+      expect.objectContaining({
+        eventType: "user.deleted",
+        detail: {
+          name: "Test User",
+          personalAgents: [
+            { id: "agent-1", name: "Smithers" },
+            { id: "agent-2", name: "Research" },
+          ],
+          channelLinksCleared: 0,
+        },
       })
     );
   });
@@ -405,6 +512,34 @@ describe("DELETE /api/users/[userId]", () => {
     expect(JSON.stringify(detail)).not.toContain("secret@example.com");
   });
 
+  it("still answers 200 and counts the failure when the user.deleted audit write fails", async () => {
+    resetAuditWriteFailedCount();
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    vi.mocked(auth.api.getSession).mockResolvedValueOnce({
+      user: { id: "admin-1", role: "admin" },
+      expires: "",
+    } as never);
+    vi.mocked(db.select).mockReturnValueOnce({
+      from: vi.fn().mockReturnValue({
+        where: vi.fn().mockResolvedValue([]),
+      }),
+    } as never);
+    vi.mocked(db.update).mockReturnValueOnce({
+      set: vi.fn().mockReturnThis(),
+      where: vi.fn().mockReturnValue({
+        returning: vi.fn().mockResolvedValue([{ id: "user-1", name: "Test User" }]),
+      }),
+    } as never);
+    vi.mocked(appendAuditLog).mockRejectedValueOnce(new Error("audit db down"));
+
+    const request = new NextRequest("http://localhost:7777/api/users/user-1", { method: "DELETE" });
+    const res = await DELETE(request, { params: Promise.resolve({ userId: "user-1" }) });
+
+    // The user is already deactivated; a retry would answer 404, so the success stands.
+    expect(res.status).toBe(200);
+    expect(getAuditWriteFailedCount()).toBe(1);
+  });
+
   it("returns 404 when user not found", async () => {
     vi.mocked(auth.api.getSession).mockResolvedValueOnce({
       user: { id: "admin-1", role: "admin" },
@@ -463,7 +598,7 @@ describe("DELETE /api/users/[userId]", () => {
     // Mock: update for personal agent soft-delete
     vi.mocked(db.update).mockReturnValueOnce({
       set: vi.fn().mockReturnThis(),
-      where: vi.fn().mockResolvedValue(undefined),
+      where: vi.fn().mockReturnValue({ returning: vi.fn().mockResolvedValue([]) }),
     } as never);
 
     const request = new NextRequest("http://localhost:7777/api/users/user-1", {
@@ -503,7 +638,7 @@ describe("DELETE /api/users/[userId]", () => {
     // Mock: one batched update soft-deletes both personal agents (#…, N+1 fix)
     vi.mocked(db.update).mockReturnValueOnce({
       set: vi.fn().mockReturnThis(),
-      where: vi.fn().mockResolvedValue(undefined),
+      where: vi.fn().mockReturnValue({ returning: vi.fn().mockResolvedValue([]) }),
     } as never);
 
     const request = new NextRequest("http://localhost:7777/api/users/user-1", {
@@ -539,7 +674,7 @@ describe("DELETE /api/users/[userId]", () => {
     } as never);
 
     const agentUpdateSet = vi.fn().mockReturnThis();
-    const agentUpdateWhere = vi.fn().mockResolvedValue(undefined);
+    const agentUpdateWhere = vi.fn().mockReturnValue({ returning: vi.fn().mockResolvedValue([]) });
     vi.mocked(db.update).mockReturnValueOnce({
       set: agentUpdateSet,
       where: agentUpdateWhere,
@@ -582,7 +717,7 @@ describe("DELETE /api/users/[userId]", () => {
 
     vi.mocked(db.update).mockReturnValueOnce({
       set: vi.fn().mockReturnThis(),
-      where: vi.fn().mockResolvedValue(undefined),
+      where: vi.fn().mockReturnValue({ returning: vi.fn().mockResolvedValue([]) }),
     } as never);
 
     const request = new NextRequest("http://localhost:7777/api/users/user-1", {
@@ -597,6 +732,61 @@ describe("DELETE /api/users/[userId]", () => {
     expect(db.transaction).toHaveBeenCalledTimes(1);
     expect(db.update).toHaveBeenCalled();
     expect(db.delete).toHaveBeenCalledWith(sessions);
+  });
+
+  it("drops the personal agents' grants and Telegram bot settings inside the deactivation transaction", async () => {
+    // A soft-deleted agent's grants would otherwise outlive it: the MCP proxy
+    // and the credentials route read grants, and a bot token left behind keeps
+    // a deactivated user's Telegram bot configured.
+    vi.mocked(auth.api.getSession).mockResolvedValueOnce({
+      user: { id: "admin-1", role: "admin" },
+      expires: "",
+    } as any);
+
+    vi.mocked(db.select).mockReturnValueOnce({
+      from: vi.fn().mockReturnValue({
+        where: vi.fn().mockResolvedValue([{ id: "agent-1" }]),
+      }),
+    } as never);
+
+    vi.mocked(db.update).mockReturnValueOnce({
+      set: vi.fn().mockReturnThis(),
+      where: vi.fn().mockReturnValue({
+        returning: vi.fn().mockResolvedValue([{ id: "user-1", name: "Test User" }]),
+      }),
+    } as never);
+
+    vi.mocked(db.update).mockReturnValueOnce({
+      set: vi.fn().mockReturnThis(),
+      where: vi.fn().mockReturnValue({ returning: vi.fn().mockResolvedValue([]) }),
+    } as never);
+
+    let insideTransaction = false;
+    const deletedInTransaction: unknown[] = [];
+    // clearAllMocks keeps implementations, so put the default back below.
+    const defaultDelete = vi.mocked(db.delete).getMockImplementation()!;
+    vi.mocked(db.delete).mockImplementation(((table: unknown) => {
+      if (insideTransaction) deletedInTransaction.push(table);
+      return { where: vi.fn().mockReturnValue({ returning: vi.fn().mockResolvedValue([]) }) };
+    }) as never);
+    vi.mocked(db.transaction).mockImplementationOnce((async (cb: (tx: unknown) => unknown) => {
+      insideTransaction = true;
+      try {
+        return await cb(db);
+      } finally {
+        insideTransaction = false;
+      }
+    }) as never);
+
+    const response = await DELETE(
+      new NextRequest("http://localhost:7777/api/users/user-1", { method: "DELETE" }),
+      { params: Promise.resolve({ userId: "user-1" }) }
+    );
+    vi.mocked(db.delete).mockImplementation(defaultDelete);
+
+    expect(response.status).toBe(200);
+    expect(deletedInTransaction).toContain(agentConnectionPermissions);
+    expect(deletedInTransaction).toContain(settings);
   });
 
   it("does not ban the user when the session revocation fails inside the transaction (atomicity)", async () => {
@@ -682,7 +872,7 @@ describe("DELETE /api/users/[userId]", () => {
 
     vi.mocked(db.update).mockReturnValueOnce({
       set: vi.fn().mockReturnThis(),
-      where: vi.fn().mockResolvedValue(undefined),
+      where: vi.fn().mockReturnValue({ returning: vi.fn().mockResolvedValue([]) }),
     } as never);
 
     // test-setup.ts mocks next/server's after() to run its callback
@@ -732,7 +922,7 @@ describe("DELETE /api/users/[userId]", () => {
   // graceful shutdown mid-request doesn't silently orphan a GB-sized
   // workspace directory (nothing in the repo sweeps for orphans); and a
   // rejection reaches Next's error handler instead of surfacing as an
-  // unhandled rejection, which Node 22 answers by killing the process.
+  // unhandled rejection, which Node answers by killing the process.
   it("returns the deletion promise from the after() callback instead of discarding it", async () => {
     vi.mocked(auth.api.getSession).mockResolvedValueOnce({
       user: { id: "admin-1", role: "admin" },
@@ -754,7 +944,7 @@ describe("DELETE /api/users/[userId]", () => {
 
     vi.mocked(db.update).mockReturnValueOnce({
       set: vi.fn().mockReturnThis(),
-      where: vi.fn().mockResolvedValue(undefined),
+      where: vi.fn().mockReturnValue({ returning: vi.fn().mockResolvedValue([]) }),
     } as never);
 
     // A deletion that is still in flight — the whole question is whether the
@@ -823,7 +1013,7 @@ describe("DELETE /api/users/[userId]", () => {
     // Mock: update for personal agent soft-delete
     vi.mocked(db.update).mockReturnValueOnce({
       set: vi.fn().mockReturnThis(),
-      where: vi.fn().mockResolvedValue(undefined),
+      where: vi.fn().mockReturnValue({ returning: vi.fn().mockResolvedValue([]) }),
     } as never);
 
     const request = new NextRequest("http://localhost:7777/api/users/user-1", {
@@ -835,5 +1025,33 @@ describe("DELETE /api/users/[userId]", () => {
     });
 
     expect(regenerateOpenClawConfig).toHaveBeenCalledOnce();
+  });
+
+  it("rewrites the allow lists even when the config regenerate fails", async () => {
+    vi.mocked(auth.api.getSession).mockResolvedValueOnce({
+      user: { id: "admin-1", role: "admin" },
+      expires: "",
+    } as never);
+    vi.mocked(db.select).mockReturnValueOnce({
+      from: vi.fn().mockReturnValue({ where: vi.fn().mockResolvedValue([]) }),
+    } as never);
+    vi.mocked(db.update).mockReturnValueOnce({
+      set: vi.fn().mockReturnThis(),
+      where: vi.fn().mockReturnValue({
+        returning: vi.fn().mockResolvedValue([{ id: "user-1", name: "Ada" }]),
+      }),
+    } as never);
+    vi.mocked(regenerateOpenClawConfig).mockRejectedValueOnce(new Error("EACCES openclaw.json"));
+
+    const request = new NextRequest("http://localhost:7777/api/users/user-1", {
+      method: "DELETE",
+    });
+
+    // The ban is committed by now. The allow lists are what stops the user's
+    // Telegram messages, so a config that can't be written must not keep them.
+    await expect(
+      DELETE(request, { params: Promise.resolve({ userId: "user-1" }) })
+    ).rejects.toThrow("EACCES openclaw.json");
+    expect(recalculateTelegramAllowStores).toHaveBeenCalledOnce();
   });
 });
