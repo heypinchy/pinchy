@@ -14,7 +14,8 @@ export const FAKE_MAIL_HOST = "mail.fake.test";
 /** One DER element: tag, length, content. */
 function der(tag: number, ...parts: Buffer[]): Buffer {
   const body = Buffer.concat(parts);
-  const length = body.length < 128 ? [body.length] : [0x82, body.length >> 8, body.length & 0xff];
+  const n = body.length;
+  const length = n < 0x80 ? [n] : n < 0x100 ? [0x81, n] : [0x82, n >> 8, n & 0xff];
   return Buffer.concat([Buffer.from([tag, ...length]), body]);
 }
 const sequence = (...parts: Buffer[]) => der(0x30, ...parts);

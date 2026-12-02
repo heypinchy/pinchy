@@ -7,7 +7,7 @@
  * port, the system mailer and the agent's adapter in pinchy-email.
  */
 import { createSecureContext, getCACertificates, setDefaultCACertificates } from "node:tls";
-import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 
 const LOOPBACK = vi.hoisted(() => [{ address: "127.0.0.1", family: 4 as const }]);
 
@@ -101,11 +101,10 @@ beforeAll(() => {
 }, 60_000);
 
 afterEach(async () => {
-  await server.close();
+  // Restore the trusted set first: a failed close must not leak the fake CA
+  // into the next test.
   setDefaultCACertificates(trusted);
-});
-afterAll(() => {
-  setDefaultCACertificates(trusted);
+  await server?.close();
 });
 
 describe.each(CONNECTIONS)('security "none" (%s)', (_name, protocol, connect) => {
