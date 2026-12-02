@@ -40,6 +40,20 @@ describe("incompletePermissionsDetail", () => {
     });
   });
 
+  it("keeps an email address in the connection name out of the detail", () => {
+    const detail = incompletePermissionsDetail(
+      agent,
+      gap({ connectionName: "Odoo jane@example.com" })
+    );
+    expect(detail.connectionName).toBe("Odoo <email-redacted>");
+  });
+
+  it("keeps the null name of a deleted connection", () => {
+    expect(incompletePermissionsDetail(agent, gap({ connectionName: null })).connectionName).toBe(
+      null
+    );
+  });
+
   it("carries denied operations, not only absent models", () => {
     const detail = incompletePermissionsDetail(
       agent,
