@@ -35,6 +35,11 @@ vi.mock("@/lib/pairing-candidates", () => ({
   PAIRING_PUBLIC_AGENT_NAME: "Smithers",
 }));
 
+const mockHasMainTelegramBot = vi.fn();
+vi.mock("@/lib/telegram", () => ({
+  hasMainTelegramBot: () => mockHasMainTelegramBot(),
+}));
+
 import { GET } from "@/app/api/settings/telegram/bots/route";
 import { makeNextRequest, routeContext } from "@/test-helpers/route";
 
@@ -59,6 +64,19 @@ describe("GET /api/settings/telegram/bots", () => {
     );
     mockGetVisibleAgents.mockResolvedValue([]);
     mockGetOrgPairingSmithers.mockResolvedValue([]);
+    mockHasMainTelegramBot.mockResolvedValue(false);
+  });
+
+  it.each([true, false])("says whether a main bot exists (%s)", async (exists) => {
+    mockHasMainTelegramBot.mockResolvedValueOnce(exists);
+    mockGetVisibleAgents.mockResolvedValueOnce([
+      { id: "a2", name: "Support", isPersonal: false, visibility: "all" },
+    ]);
+    mockSettings.set("telegram_bot_username:a2", "support_bot");
+
+    const response = await GET(makeNextRequest(), routeContext());
+
+    expect((await response.json()).mainBotConfigured).toBe(exists);
   });
 
   it("returns 401 when not authenticated", async () => {
@@ -209,7 +227,9 @@ describe("GET /api/settings/telegram/bots", () => {
     expect(JSON.stringify(data)).not.toContain("admin-smithers-real-uuid");
   });
 
-  it("passes visible agent ids to getOrgPairingSmithers to dedupe", async () => {
+  it("passes visible agent ids and the agents with a bot to getOrgPairingSmithers", async () => {
+    mockSettings.set("telegram_bot_username:a2", "support_bot");
+    mockSettings.set("telegram_bot_username:other-smithers", "main_bot");
     mockGetVisibleAgents.mockResolvedValueOnce([
       { id: "a1", name: "Smithers", isPersonal: true, ownerId: "user-1" },
       { id: "a2", name: "Support", isPersonal: false, visibility: "all" },
@@ -217,7 +237,10 @@ describe("GET /api/settings/telegram/bots", () => {
 
     await GET(makeNextRequest(), routeContext());
 
-    expect(mockGetOrgPairingSmithers).toHaveBeenCalledWith(new Set(["a1", "a2"]));
+    expect(mockGetOrgPairingSmithers).toHaveBeenCalledWith(
+      new Set(["a1", "a2"]),
+      new Set(["a2", "other-smithers"])
+    );
   });
 
   it("fetches bot usernames in a single batched prefix query, not per-candidate (#261)", async () => {
