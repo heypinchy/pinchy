@@ -8,8 +8,10 @@
 # runs as root, Pinchy mounts it at /openclaw-config and runs as uid 999. Only
 # root can chown, so this script — running in the OpenClaw container — is the
 # only place in the stack that can repair cross-uid state. start-openclaw.sh
-# calls it on every gateway start AND on a 50 ms background tick, because
-# OpenClaw rewrites these paths on every internal reload.
+# calls it on every gateway start AND, through watch_config_permissions below,
+# whenever one of these paths changes, because OpenClaw rewrites them on every
+# internal reload. (Up to v0.10 that was a 50 ms tick; several comments below
+# still explain a gate by what it cost at that rate.)
 #
 # Paths and the target uid are env-overridable so the unit test can drive the
 # real function against temp dirs; production uses the defaults.
@@ -124,7 +126,7 @@ fix_config_permissions() {
     # be recreated.
     #
     # Scoped to the bootstrap filenames rather than a recursive sweep: this runs
-    # on a 50 ms tick, and workspaces also hold uploads/ and memory/ with
+    # on every watched change, and workspaces also hold uploads/ and memory/ with
     # unbounded file counts. Same `! -uid` ctime gate as above.
     #
     # The directory pass has no `-mindepth`, so it covers workspaces/ ITSELF as
@@ -166,7 +168,7 @@ fix_config_permissions() {
 # deployment runs `doctor --fix`, and there is nothing to migrate: the file held only a keyRef to
 # the provider key that openclaw.json already passes to OpenClaw as a
 # SecretRef. Pinchy no longer writes the file, so start-openclaw.sh runs this
-# once before each gateway start rather than on the 50 ms tick.
+# once before each gateway start rather than on every pass.
 remove_retired_auth_profiles() {
     find "$OPENCLAW_STATE_DIR/agents" -mindepth 3 -maxdepth 3 -type f -path "*/agent/auth-profiles.json" \
         -delete 2>/dev/null || true
@@ -205,4 +207,170 @@ restore_credentials_privacy() {
 restore_gateway_lock_ownership() {
     [ -d "$OPENCLAW_STATE_DIR/tmp" ] || return 0
     find "$OPENCLAW_STATE_DIR/tmp" ! -uid 0 -exec chown root:root {} \; 2>/dev/null || true
+}
+
+# ---------------------------------------------------------------------------
+# watch_config_permissions — runs fix_config_permissions when something it
+# repairs changes, instead of on a clock.
+#
+# Up to Pinchy v0.10 start-openclaw.sh ran fix_config_permissions every 50 ms.
+# Its repairs are gated, so a pass over a correct volume changes nothing, but
+# the pass itself is eight `find` forks: 160 processes a second per container,
+# forever. At the TEDAI workshop (29 Oct 2026) ~130 awake instances on one
+# CCX63 held the host at a load of 60–88 while users barely typed — that load
+# was this tick, not the agents.
+#
+# What the tick guaranteed still holds:
+#
+#   * openclaw.json is 0666 again within milliseconds of OpenClaw writing it
+#     root-only (rename → moved_to, in-place chmod → attrib). Pinchy's
+#     readExistingConfig retries 5 × 100 ms and then writes a stripped config.
+#   * A new agents/<id>, agents/<id>/agent, workspaces/<id> or bootstrap file
+#     is handed to the pinchy uid as soon as OpenClaw creates it (#934, #1095).
+#   * secrets.json is root's and 0600 right after Pinchy renames it in (#200).
+#
+# Our own chmod/chown raises an attrib event on what it repaired. That costs
+# one more pass, which finds nothing to repair, so it ends there: the gates in
+# fix_config_permissions are what keeps this from becoming a feedback loop.
+#
+# The watches are not recursive. The state dir holds extensions/ and plugin
+# node_modules (thousands of directories, and fs.inotify.max_user_watches is
+# shared by every root process on the host), and workspaces hold the agents'
+# own files. So the watch list is exactly the directories the passes look
+# into, and inotifywait is restarted when one of them appears.
+#
+# The secrets watcher used to be its own inotifywait. It runs in this one now
+# (start-openclaw.sh defines on_secrets_written): every container on a host
+# runs as root, and fs.inotify.max_user_instances (128 by default) is shared
+# between all of them, gateway included, so a second instance per container
+# would halve how many fit before watchers stop starting.
+#
+# If inotifywait cannot run at all, each retry still runs a pass, paced by
+# CONFIG_PERMISSIONS_RESPAWN_SECONDS. While it runs, a pass also runs every
+# CONFIG_PERMISSIONS_SAFETY_PASS_SECONDS in case an event was lost (queue
+# overflow). Both env-overridable for the unit test
+# (packages/web/src/__tests__/lib/watch-config-permissions.test.ts).
+#
+# Written for bash 3.2 as well (no fractional read timeouts, no {fd}
+# allocation, no mapfile) so that test runs on a developer's Mac.
+# ---------------------------------------------------------------------------
+
+CONFIG_PERMISSIONS_SAFETY_PASS_SECONDS="${CONFIG_PERMISSIONS_SAFETY_PASS_SECONDS:-5}"
+CONFIG_PERMISSIONS_RESPAWN_SECONDS="${CONFIG_PERMISSIONS_RESPAWN_SECONDS:-1}"
+
+# Directories a pass looks into, one per line, existing ones only.
+_config_watch_dirs() {
+    local d
+    for d in "$OPENCLAW_STATE_DIR" "$OPENCLAW_STATE_DIR/agents" \
+        "$OPENCLAW_STATE_DIR/workspaces" "$(dirname "$SECRETS_FILE")"; do
+        [ -d "$d" ] && printf '%s\n' "$d"
+    done
+    for d in "$OPENCLAW_STATE_DIR"/agents/*/ "$OPENCLAW_STATE_DIR"/workspaces/*/; do
+        [ -d "$d" ] && printf '%s\n' "${d%/}"
+    done
+    return 0
+}
+
+# Decides what one inotify event means. Sets _cfg_fix=1 when a pass is due,
+# _cfg_rewatch=1 when a directory to watch appeared, and calls
+# on_secrets_written (if defined) for a finished write of the secrets file.
+_classify_config_event() {
+    local events="$1" dir="${2%/}" name="$3"
+    local state="$OPENCLAW_STATE_DIR"
+    local new_dir=0
+    case "$events" in
+        *Q_OVERFLOW*) _cfg_fix=1; return 0 ;;
+    esac
+    case "$events" in
+        *ISDIR*) case "$events" in *CREATE*|*MOVED_TO*) new_dir=1 ;; esac ;;
+    esac
+    case "$dir" in
+        "$state")
+            case "$name" in
+                openclaw.json) _cfg_fix=1 ;;
+                agents|workspaces) _cfg_fix=1; [ "$new_dir" = 1 ] && _cfg_rewatch=1 ;;
+            esac
+            ;;
+        "$state/agents"|"$state/workspaces")
+            _cfg_fix=1
+            [ "$new_dir" = 1 ] && _cfg_rewatch=1
+            ;;
+        "$state/agents/"*)
+            [ "$name" = agent ] && _cfg_fix=1
+            ;;
+        "$state/workspaces/"*)
+            case "$name" in
+                AGENTS.md|SOUL.md|TOOLS.md|IDENTITY.md|USER.md|HEARTBEAT.md) _cfg_fix=1 ;;
+            esac
+            ;;
+        "$(dirname "$SECRETS_FILE")")
+            if [ "$name" = "$(basename "$SECRETS_FILE")" ]; then
+                _cfg_fix=1
+                case "$events" in
+                    *CLOSE_WRITE*|*MOVED_TO*)
+                        if declare -F on_secrets_written >/dev/null; then
+                            on_secrets_written "$SECRETS_FILE"
+                        fi
+                        ;;
+                esac
+            fi
+            ;;
+    esac
+    return 0
+}
+
+watch_config_permissions() {
+    local safety="$CONFIG_PERMISSIONS_SAFETY_PASS_SECONDS"
+    local respawn="$CONFIG_PERMISSIONS_RESPAWN_SECONDS"
+    local fifo_dir fifo pid line events dir name established dirs d
+    fifo_dir=$(mktemp -d)
+    fifo="$fifo_dir/events"
+    mkfifo "$fifo"
+    local tab
+    tab=$(printf '\t')
+
+    while true; do
+        # Directory names come from agent ids (UUIDs): no newlines, no tabs.
+        dirs=()
+        while IFS= read -r d; do dirs+=("$d"); done < <(_config_watch_dirs)
+
+        inotifywait -m -e create,moved_to,close_write,attrib \
+            --format "%e${tab}%w${tab}%f" "${dirs[@]}" > "$fifo" 2>&1 &
+        pid=$!
+        exec 3< "$fifo"
+
+        # Wait until the watches are up, so the pass below cannot miss a
+        # change made while they were being set up.
+        established=0
+        while IFS= read -r -t 10 -u 3 line; do
+            if [ "$line" = "Watches established." ]; then established=1; break; fi
+        done
+
+        fix_config_permissions
+
+        _cfg_rewatch=0
+        if [ "$established" = 1 ]; then
+            while [ "$_cfg_rewatch" = 0 ]; do
+                if IFS="$tab" read -r -t "$safety" -u 3 events dir name; then
+                    _cfg_fix=0
+                    _classify_config_event "$events" "$dir" "$name"
+                    [ "$_cfg_fix" = 1 ] && fix_config_permissions
+                elif kill -0 "$pid" 2>/dev/null; then
+                    # Timed out with inotifywait alive: the safety pass.
+                    fix_config_permissions
+                else
+                    break
+                fi
+            done
+        fi
+
+        kill "$pid" 2>/dev/null || true
+        wait "$pid" 2>/dev/null || true
+        exec 3<&-
+
+        if [ "$_cfg_rewatch" = 0 ]; then
+            echo "[config-perms] inotifywait not running; retrying in ${respawn}s"
+            sleep "$respawn"
+        fi
+    done
 }

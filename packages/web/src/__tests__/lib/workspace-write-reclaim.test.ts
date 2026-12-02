@@ -5,7 +5,7 @@ import { join } from "node:path";
 
 // #1095, the half that does not need root.
 //
-// The OpenClaw container repairs ownership on a 50 ms tick, but only root can
+// The OpenClaw container repairs ownership within milliseconds, but only root can
 // chown — so that repair reaches a customer's instance only when they upgrade
 // the OpenClaw image, and never through Pinchy alone. Pinchy can do better on
 // its own, because of a POSIX detail we measured in the production container:

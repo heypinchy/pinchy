@@ -47,7 +47,7 @@
 //
 // The decision needs only openclaw.json (0666) and the bundle Pinchy just
 // built — never secrets.json, which Pinchy cannot read in production
-// (fix-config-permissions.sh chowns it to root:root 0600 every 50 ms). Earlier
+// (fix-config-permissions.sh chowns it to root:root 0600 after every write). Earlier
 // designs kept the old key in secrets.json instead, while the file still named
 // it; they read the old value from that file, so in production they silently
 // retained nothing.

@@ -13,9 +13,10 @@ import {
 import { tmpdir } from "node:os";
 import { join, resolve, delimiter } from "node:path";
 
-// config/fix-config-permissions.sh is start-openclaw.sh's 50 ms permission tick,
+// config/fix-config-permissions.sh is start-openclaw.sh's permission repair (run
+// on every watched change — see watch-config-permissions.test.ts),
 // extracted into a sourceable helper (same pattern as install-plugin-deps.sh and
-// stage-llama-cpp-provider.sh) so its invariants are unit-testable. The tick is
+// stage-llama-cpp-provider.sh) so its invariants are unit-testable. It is
 // the only place in the stack that can repair cross-uid state on the shared
 // `openclaw-config` volume: OpenClaw runs as root, Pinchy as uid 999, and only
 // root can chown.
@@ -71,7 +72,7 @@ function stubChown(): void {
  * Record every `chmod` invocation while still performing it, and return a
  * reader for the recorded argument lines.
  *
- * The 50 ms tick's gates are asserted on the chmod call, not on ctime: Linux
+ * The gates are asserted on the chmod call, not on ctime: Linux
  * rewrites ctime on a chmod to the mode a file already has (and raises an
  * inotify attribute event), macOS does not, so a ctime assertion would pass on
  * a developer's Mac whatever the script did.
@@ -322,10 +323,10 @@ describe("fix_config_permissions — workspace bootstrap file ownership (#1095)"
   });
 
   it("leaves agent-created content below the bootstrap level alone", () => {
-    // The tick runs every 50 ms. Workspaces hold uploads/ and memory/ with
-    // unbounded file counts, so the repair is scoped to the bootstrap files
-    // Pinchy actually writes — a recursive sweep would re-stat the whole
-    // corpus 20 times a second for no benefit.
+    // A pass runs on every watched change. Workspaces hold uploads/ and
+    // memory/ with unbounded file counts, so the repair is scoped to the
+    // bootstrap files Pinchy actually writes — a recursive sweep would re-stat
+    // the whole corpus on each pass for no benefit.
     const dir = join(stateDir, "workspaces", "agent-a", "uploads");
     mkdirSync(dir, { recursive: true });
     const upload = join(dir, "invoice.pdf");
@@ -671,7 +672,7 @@ describe("fix_config_permissions — wiring", () => {
   });
 
   it("removes the retired auth-profiles.json before every gateway start", () => {
-    // Before the start, not on the 50 ms tick: OpenClaw reads the file when the
+    // Before the start, not on every pass: OpenClaw reads the file when the
     // gateway boots, and Pinchy no longer writes one, so once per start covers
     // the upgraded install.
     const startScript = readFileSync(resolve(REPO_ROOT, "config/start-openclaw.sh"), "utf8");

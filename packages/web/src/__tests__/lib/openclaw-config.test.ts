@@ -536,7 +536,7 @@ describe("regenerateOpenClawConfig", () => {
     // 200 ms race window where Pinchy could read 600 in the Docker smoke
     // test's `Verify OpenClaw config writable by Pinchy` check. Writing
     // 0o666 directly closes Pinchy's contribution to that race. (OpenClaw's
-    // 600 writes still need the chmod-loop, which now ticks at 50 ms.)
+    // 600 writes still need start-openclaw.sh's permission watcher.)
     await regenerateOpenClawConfig();
 
     expect(mockedWriteFileSync).toHaveBeenCalledWith(expect.any(String), expect.any(String), {
@@ -10507,7 +10507,7 @@ describe("regenerateOpenClawConfig size-drop guard vs deliberate provider remova
 
   /**
    * secrets.json as production has it: Pinchy (uid 999) cannot read it —
-   * fix-config-permissions.sh chowns it to root:root 0600 every 50 ms. Here
+   * fix-config-permissions.sh chowns it to root:root 0600 on every write. Here
    * the mocked `fs.readFileSync` throws EACCES for its path, and that is the
    * one call both of Pinchy's reads of it go through: `readSecretsFile`, and
    * `writeSecretsFile`'s read of the previous file (for its reload flag and
