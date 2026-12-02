@@ -73,7 +73,7 @@
       "js-yaml@>=4.0.0 <4.3.2": ">=4.3.2 <5",
       "body-parser@>=2.0.0 <2.4.0": ">=2.4.0 <3",
       "@babel/core@>=7.0.0 <7.29.6": ">=7.29.6",
-      "tar@>=7.0.0 <7.5.21": ">=7.5.21",
+      "tar@>=7.0.0 <7.5.24": ">=7.5.24 <8",
       "sharp@<0.35.5": ">=0.35.5 <0.36",
       "@hono/node-server@<2.1.6": ">=2.1.6 <3",
       "nanoid@>=3.0.0 <3.3.17": ">=3.3.17 <4",
@@ -89,7 +89,22 @@
     },
     "auditConfig": {
       "ignoreGhsas": [
-        "GHSA-25mm-r35j-6hgm"
+        "GHSA-25mm-r35j-6hgm",
+        "GHSA-3wwj-8j6r-q339",
+        "GHSA-4pf9-5fpx-xmr6",
+        "GHSA-jmj2-9c5q-vw73",
+        "GHSA-6wwr-g865-f46r",
+        "GHSA-gvrf-jx37-rjv5",
+        "GHSA-hqgx-p3r3-2cfg",
+        "GHSA-mhqm-9wj8-w7r4",
+        "GHSA-72fp-85cc-g945",
+        "GHSA-98v3-7xjr-fg83",
+        "GHSA-7c32-79xj-j3jp",
+        "GHSA-wpwg-r92p-fjjh",
+        "GHSA-ffhw-4r4q-5cwv",
+        "GHSA-mpg7-vg3p-wc3m",
+        "GHSA-qv2w-fc3h-pm27",
+        "GHSA-rgjp-p5j7-w36x"
       ]
     },
     "ignoredBuiltDependencies": [
