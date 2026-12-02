@@ -235,7 +235,10 @@ export const PATCH = withAdmin<RouteContext>(async (request, { params }, session
   if (body.description !== undefined) {
     updateData.description = body.description;
     if (body.description !== existing.description) {
-      changes.description = { from: existing.description, to: body.description };
+      changes.description = {
+        from: existing.description ? scrubEmails(existing.description) : existing.description,
+        to: body.description ? scrubEmails(body.description) : body.description,
+      };
     }
   }
   if (parsedCredentials !== undefined) {
