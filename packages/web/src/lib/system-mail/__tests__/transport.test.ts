@@ -49,7 +49,7 @@ describe("transportOptions", () => {
     });
   });
 
-  it("none sends without encryption", () => {
+  it("none demands no encryption", () => {
     expect(transportOptions({ ...config, port: 25, security: "none" })).toMatchObject({
       secure: false,
       requireTLS: false,

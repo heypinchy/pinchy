@@ -788,7 +788,7 @@ describe("tlsModeForPort", () => {
     });
   });
 
-  it("disables all encryption for security 'none' on any port", () => {
+  it("demands no encryption for security 'none' on any port", () => {
     expect(tlsModeForPort(993, "none")).toEqual({
       secure: false,
       requireTLS: false,

@@ -30,7 +30,9 @@ export function transportOptions(config: SystemMailConfig): SMTPTransport.Option
         ? // requireTLS: a server that doesn't offer STARTTLS fails the send
           // instead of silently carrying the password in plaintext.
           { secure: false, requireTLS: true }
-        : { secure: false, requireTLS: false };
+        : // "none" demands nothing, but still upgrades (and checks the
+          // certificate) when the server offers STARTTLS.
+          { secure: false, requireTLS: false };
 
   return {
     host: config.host,
