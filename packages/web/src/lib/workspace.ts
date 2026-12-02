@@ -200,11 +200,13 @@ export function ensureWorkspace(agentId: string): void {
   mkdirSync(join(workspacePath, "memory"), { recursive: true });
 
   for (const file of ALLOWED_FILES) {
-    const filePath = join(workspacePath, file);
-    if (!existsSync(filePath)) {
-      // Empty on purpose: anything written here is part of the agent's prompt.
-      // The example lives in the editor (workspace-file-guidance.ts).
-      writeFileSync(filePath, "", "utf-8");
+    // Empty on purpose: anything written here is part of the agent's prompt.
+    // The example lives in the editor (workspace-file-guidance.ts).
+    // "wx" creates only if missing, in one step: no check-then-write race.
+    try {
+      writeFileSync(join(workspacePath, file), "", { encoding: "utf-8", flag: "wx" });
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code !== "EEXIST") throw err;
     }
   }
 }
