@@ -367,7 +367,34 @@ exit 1
 
     await waitFor(() => mode(config) === 0o666, 2000);
     await waitFor(() => lines(invocationsFile).length >= 2, 3000);
-    // Retries are paced, not a tight loop.
-    expect(lines(invocationsFile).length).toBeLessThan(5);
+    // Retries are paced, not a tight loop. Checking right after the second
+    // invocation proves nothing — an unpaced retry takes ~30 ms, so it too
+    // shows two or three — so watch a fixed window: with the 1 s retry delay
+    // it holds about two more, an unpaced loop dozens.
+    await sleep(2000);
+    expect(lines(invocationsFile).length).toBeLessThanOrEqual(5);
+    expect(lines(passesFile).length).toBeLessThanOrEqual(6);
+  });
+
+  it("restarts inotifywait that dies after its watches are up, without spinning", async () => {
+    // A watcher that dies mid-run, e.g. killed by the OOM killer. Its fifo hits
+    // end-of-file, where `read` returns at once: the loop must leave and
+    // respawn, not run a pass per failed read.
+    writeExecutable(
+      join(binDir, "inotifywait"),
+      `#!/bin/bash
+printf '%s\\n' "$*" >> "$FAKE_INVOCATIONS_FILE"
+echo "Setting up watches." >&2
+echo "Watches established." >&2
+sleep 0.3
+exit 0
+`
+    );
+    startWatcher();
+
+    await waitFor(() => lines(invocationsFile).length >= 2, 3000);
+    await sleep(1500);
+    // About one pass per (re)start; a pass per failed read would be hundreds.
+    expect(lines(passesFile).length).toBeLessThanOrEqual(lines(invocationsFile).length + 3);
   });
 });
