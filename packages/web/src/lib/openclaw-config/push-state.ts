@@ -154,16 +154,27 @@ export function trackConfigPushStarted(generation: number): void {
 
 /**
  * Record that a push coroutine reached a terminal state — applied via WS,
- * superseded by a newer push, or file-write fallback. Floors at zero so a
- * spurious double-settle can never wedge the counter negative.
+ * superseded by a newer push, or file-write fallback. A spurious double-settle
+ * counts once; the floor keeps the counter from ever going negative.
  */
 // `generation` is required so `.finally(trackConfigPushSettled)` cannot type-
 // check: called with no argument, it would leave the generation in the set,
 // and newestPushInFlight() would defer every reconnect to a push long gone.
 export function trackConfigPushSettled(generation: number): void {
   const s = state();
+  // A push _resetConfigPushState has forgotten is already off the count:
+  // settling it again would take a newer push off instead.
+  if (!s.inFlightGenerations.delete(generation)) return;
   s.pending = Math.max(0, s.pending - 1);
-  s.inFlightGenerations.delete(generation);
+}
+
+/**
+ * Whether this push is still counted as in flight. In the app a running push
+ * always is; only the test reset forgets one whose coroutine is still running,
+ * and what that coroutine owes must not land in the next test.
+ */
+export function isConfigPushTracked(generation: number): boolean {
+  return state().inFlightGenerations.has(generation);
 }
 
 /**
@@ -625,7 +636,8 @@ export function configWriteInFlight(): Promise<void> | undefined {
  * Test-only: reset the pending counter, the recorded secrets shape, the
  * last-known-good bound (reloaded from disk on next use), an undelivered
  * change and the newest delivered regenerate, and drop a queued follow-up
- * regenerate between tests. Do not call in app code.
+ * regenerate between tests. A push still running is forgotten: when it ends it
+ * touches neither the count nor the follow-ups. Do not call in app code.
  */
 export function _resetConfigPushState(): void {
   const s = state();

@@ -226,6 +226,19 @@ describe("POST /api/integrations (type=mcp)", () => {
     );
   });
 
+  it("keeps an email address in the connection name out of the create audit row", async () => {
+    const { POST } = await import("@/app/api/integrations/route");
+
+    const request = makeRequest("/api/integrations", {
+      method: "POST",
+      body: JSON.stringify({ ...validMcpBody, name: "MCP jane@example.com" }),
+    });
+    await POST(request, routeContext());
+
+    const call = mockDeferAuditLog.mock.calls.find((c) => c[0].eventType === "integration.created");
+    expect(call![0].detail).toMatchObject({ name: "MCP <email-redacted>" });
+  });
+
   it("records the server origin in the create audit — for a generic server it is the identity", async () => {
     // What changes on create is that this deployment can now reach a specific
     // external endpoint; the endpoint itself must be in the log (AGENTS.md:

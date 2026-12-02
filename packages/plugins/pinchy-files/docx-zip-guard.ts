@@ -397,27 +397,9 @@ export interface ZipPart {
   data: Buffer;
 }
 
-const CRC_TABLE = (() => {
-  const table = new Uint32Array(256);
-  for (let n = 0; n < 256; n++) {
-    let c = n;
-    for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
-    table[n] = c >>> 0;
-  }
-  return table;
-})();
-
-/**
- * CRC-32 (IEEE) as zip stores it, continuing from `previous`. Native when the
- * runtime has it (`zlib.crc32`, Node >= 22.2); `engines` admits 22.0, so the
- * table walk stays as the fallback.
- */
+/** CRC-32 (IEEE) as zip stores it, continuing from `previous`. */
 export function crc32(data: Buffer, previous = 0): number {
-  const native = (zlib as { crc32?: (data: Buffer, value?: number) => number }).crc32;
-  if (typeof native === "function") return native(data, previous) >>> 0;
-  let crc = (previous ^ 0xffffffff) >>> 0;
-  for (let i = 0; i < data.length; i++) crc = CRC_TABLE[(crc ^ data[i]) & 0xff] ^ (crc >>> 8);
-  return (crc ^ 0xffffffff) >>> 0;
+  return zlib.crc32(data, previous) >>> 0;
 }
 
 /**

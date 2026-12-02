@@ -120,6 +120,22 @@ describe("AddIntegrationDialog — GitHub named-preset flow", () => {
     expect(screen.getByText(/Generate new token/i)).toBeInTheDocument();
   });
 
+  // A hovered link in the primary orange is under 2.8:1 on the dialog and on
+  // both note fills; link text needs 4.5:1.
+  it("hovers links in the setup note and steps in the accent orange", async () => {
+    const user = userEvent.setup();
+    renderDialog();
+
+    await user.click(screen.getByRole("button", { name: /Atlassian/i }));
+    await user.click(screen.getByRole("button", { name: /Step-by-step guide/i }));
+
+    for (const text of [/Two prerequisites/, /Signed in as the service account/]) {
+      const block = screen.getByText(text).closest("div");
+      expect(block).toHaveClass("[&_a:hover]:text-primary-accent");
+      expect(block).not.toHaveClass("[&_a:hover]:text-primary");
+    }
+  });
+
   it("token field is type=password", async () => {
     const user = userEvent.setup();
     renderDialog();

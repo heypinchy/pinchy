@@ -1,9 +1,10 @@
 import { execSync } from "child_process";
 import path from "path";
+import { e2eDbUrl } from "./shared/e2e-db";
 
-const ADMIN_URL = "postgresql://pinchy:pinchy_dev@localhost:5433/postgres";
+const ADMIN_URL = e2eDbUrl("postgres");
 const TEST_DB = "pinchy_test";
-const TEST_DB_URL = `postgresql://pinchy:pinchy_dev@localhost:5433/${TEST_DB}`;
+const TEST_DB_URL = e2eDbUrl(TEST_DB);
 
 export default async function globalSetup() {
   const postgres = (await import("postgres")).default;

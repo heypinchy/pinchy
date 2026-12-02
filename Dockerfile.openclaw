@@ -7,7 +7,7 @@
 # and ship their prebuilt binaries (inside the package, or in per-platform
 # optional packages), so nothing here compiles and the image carries no
 # python3 / build-essential. Through better-sqlite3 12 the install compiled
-# from source when no prebuild matched the node:22-slim point release, which
+# from source when no prebuild matched the base image's Node point release, which
 # is why this image once had a ~400 MB toolchain; see agent-rules/dependencies.md
 # § "A Documented Fallback That Cannot Run Is Not A Fallback".
 #
@@ -15,7 +15,7 @@
 # the ~300 MB npm download cache (/root/.npm) into production for no runtime
 # benefit. A `builder` stage produces the installed artifacts (the
 # lockfile-resolved openclaw install + the /opt/*-deps bundles). The `runtime`
-# stage starts from a clean node:22-slim and copies ONLY those artifacts,
+# stage starts from a clean node:24-slim and copies ONLY those artifacts,
 # installing just the few apt packages the gateway actually uses at runtime
 # (git, inotify-tools, procps). The npm download cache never reaches
 # production. Sibling change: Dockerfile.pinchy (PR #561).
@@ -84,7 +84,7 @@ ARG LLAMA_SERVER_SOURCE_SHA256=3454315947eaab0b8f7f8155e52fa39168dca01c9d925e7e6
 # milliseconds and the sleeping is the whole cost. A transfer that stalls
 # mid-flight is a different failure needing different flags (-m /
 # --speed-limit); this bound does not pretend to cover it.
-FROM mirror.gcr.io/library/node:22-slim AS embedding-model
+FROM mirror.gcr.io/library/node:24-slim AS embedding-model
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl \
     && rm -rf /var/lib/apt/lists/*
 RUN mkdir -p /opt/embedding-models \
@@ -112,14 +112,14 @@ RUN mkdir -p /opt/embedding-models \
 # shipping a server the provider was never tested against.
 #
 # amd64 (the released images) ships that verified release binary: it needs
-# glibc 2.34 and node:22-slim (bookworm) has 2.36. The arm64 release binary
+# glibc 2.34 and node:24-slim (bookworm) has 2.36. The arm64 release binary
 # needs glibc 2.38 and a newer libstdc++ than bookworm has, so it does not load
 # here; on arm64 — local dev stacks on Apple Silicon — the stage compiles
 # llama-server from the same release's source tarball (pinned by digest)
 # instead, so memory search keeps working there too. Only llama-server and its
 # shared libraries are kept. The runtime stage adds libgomp1, which both builds
 # link against.
-FROM mirror.gcr.io/library/node:22-slim AS llama-server
+FROM mirror.gcr.io/library/node:24-slim AS llama-server
 ARG TARGETARCH
 ARG LLAMA_SERVER_RELEASE
 ARG LLAMA_SERVER_SHA256_AMD64
@@ -163,10 +163,10 @@ RUN set -e; mkdir -p /tmp/llama /opt/llama-server; \
 # ---------------------------------------------------------------------------
 # Stage: builder — lockfile-resolved openclaw + installed plugin deps.
 # ---------------------------------------------------------------------------
-# Pull node:22-slim via Google's Docker Hub mirror to avoid Docker Hub
+# Pull node:24-slim via Google's Docker Hub mirror to avoid Docker Hub
 # anonymous-pull rate limits in CI. mirror.gcr.io is a free, no-auth
 # pull-through cache for `library/*` images on Docker Hub.
-FROM mirror.gcr.io/library/node:22-slim AS builder
+FROM mirror.gcr.io/library/node:24-slim AS builder
 
 # Install pinchy-files plugin dependencies (better-sqlite3 and @napi-rs/canvas
 # arrive as prebuilt binaries; nothing is compiled).
@@ -308,7 +308,7 @@ RUN openclaw plugins install @openclaw/llama-cpp-provider@2026.9.2 \
 # ---------------------------------------------------------------------------
 # Must be the LAST stage: CI builds with `-f Dockerfile.openclaw` and no
 # `--target`, so Docker publishes the final stage. Keep `runtime` last.
-FROM mirror.gcr.io/library/node:22-slim AS runtime
+FROM mirror.gcr.io/library/node:24-slim AS runtime
 
 # Build-time metadata. CI passes --build-arg PINCHY_VERSION + PINCHY_BUILD_SHA;
 # local builds without --build-arg get "dev". OpenClaw's own version is the

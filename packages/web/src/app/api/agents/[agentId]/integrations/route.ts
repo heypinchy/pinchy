@@ -5,6 +5,7 @@ import { getAgentWithAccess } from "@/lib/agent-access";
 import { db } from "@/db";
 import { agentConnectionPermissions, integrationConnections } from "@/db/schema";
 import { appendAuditLog, type AuditLogEntry } from "@/lib/audit";
+import { scrubEmails } from "@/lib/scrub-emails";
 import { recordAuditFailure } from "@/lib/audit-deferred";
 import { summarizeListForAudit } from "@/lib/audit-list-summary";
 import { parseRequestBody } from "@/lib/api-validation";
@@ -271,7 +272,7 @@ export const PUT = withAdmin<RouteContext>(async (request, { params }, session) 
       agentId,
       agent: { id: agentId, name: agentOrError.name },
       connectionId,
-      connection: { id: connectionId, name: connectionName },
+      connection: { id: connectionId, name: scrubEmails(connectionName) },
       changes: { added: summarizeListForAudit(added), removed: summarizeListForAudit(removed) },
     },
     outcome: "success",

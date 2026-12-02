@@ -1,7 +1,7 @@
 import { and, eq, ne } from "drizzle-orm";
 import { db } from "@/db";
 import { integrationConnections } from "@/db/schema";
-import { appendAuditLog } from "@/lib/audit";
+import { appendAuditLog, safeProviderError, scrubEmails } from "@/lib/audit";
 import { recordAuditFailure } from "@/lib/audit-deferred";
 import { regenerateOpenClawConfig } from "@/lib/openclaw-config";
 
@@ -91,7 +91,13 @@ export async function setIntegrationAuthFailed(args: {
     actorId: actor.id,
     eventType: "integration.auth_failed" as const,
     resource: `integration:${connectionId}`,
-    detail: { id: connectionId, name: existing.name, reason },
+    // A mailbox connection is named after its address, and an upstream error
+    // can echo one; this row can never be rewritten.
+    detail: {
+      id: connectionId,
+      name: scrubEmails(existing.name),
+      reason: safeProviderError(reason),
+    },
     outcome: "success" as const,
   };
   try {
@@ -135,7 +141,7 @@ export async function clearIntegrationAuthError(args: {
     actorId: actor.id,
     eventType: "integration.auth_recovered" as const,
     resource: `integration:${connectionId}`,
-    detail: { id: connectionId, name: existing.name },
+    detail: { id: connectionId, name: scrubEmails(existing.name) },
     outcome: "success" as const,
   };
   try {

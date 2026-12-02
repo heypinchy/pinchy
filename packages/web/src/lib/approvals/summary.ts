@@ -118,7 +118,13 @@ import {
   type SummaryNode,
   type SummaryNote,
 } from "./display";
-import { mailboxAddress, readUrl, shownAs, urlHostAsWritten } from "./presentation";
+import {
+  hasUndecodableLabel,
+  mailboxAddress,
+  readUrl,
+  shownAs,
+  urlHostAsWritten,
+} from "./presentation";
 
 const SECRET_KEY = /(token|secret|password|passwd|api[-_]?key|authorization|cookie|credential)/i;
 /** A record id or a list of them, whatever the rest of the key says. */
@@ -295,7 +301,7 @@ const MARKER_BRACKET = new Set(["\u27E8", "\u27E9"]);
  * after a space, a digit, a `/`, punctuation or a marker the summary wrote,
  * and on another script's letter.
  *
- * The scripts that have marks of their own, as Node 22's engine (Unicode 17)
+ * The scripts that have marks of their own, as Node 24.22's engine (Unicode 17)
  * knows them; `summary.test.ts` checks that every mark not of every script
  * belongs to one. A name the engine does not know is skipped rather than
  * failing at load: an engine that old has none of that script's characters.
@@ -552,7 +558,7 @@ interface Reach {
  * Where a mail domain reaches. A non-ASCII one is named in punycode:
  * `boss@fіrma.at` with a Cyrillic "і" renders exactly like the real domain,
  * and its ASCII form (`xn--…`) is what shows that it is not. One that does
- * not parse — a label such as `xn--a` that does not decode — has no resolved
+ * not parse, or has a label that does not decode (`xn--a`), has no resolved
  * form, yet a mail library sends to it and a browser opens it as written. So
  * it reaches the domain it spells, named as written (ASCII case aside, every
  * hidden character marked), and the card names it and says it is no domain
@@ -562,7 +568,7 @@ function domainReach(domain: string): Reach | null {
   // An address that ends at its `@` names no domain: nothing to reach or name.
   if (domain === "") return null;
   const ascii = domainToASCII(domain);
-  if (!ascii) {
+  if (!ascii || hasUndecodableLabel(ascii)) {
     const written = renderText(domain.replace(/[A-Z]/g, (c) => c.toLowerCase()));
     return { note: { kind: "not-a-domain", host: written }, host: written, plain: false };
   }
@@ -580,7 +586,7 @@ function domainReach(domain: string): Reach | null {
  * backslashed slashes and a stripped leading control character all reach a
  * host the text does not show. For a value that is one mailbox, read the way
  * the mail tool reads it (`mailboxAddress`: trimmed, out of `Name <…>`), its
- * domain. For a URL the parser refuses that a browser still opens
+ * domain. For a URL `readUrl` refuses that a browser still opens
  * (`urlHostAsWritten`), the host the browser opens, read like a mail domain —
  * whatever follows it. `null` for a URL with no host (`file:///…`), for free
  * text no parser reads a host from — "https://firma.at, see above" — and for

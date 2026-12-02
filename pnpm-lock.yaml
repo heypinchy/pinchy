@@ -58,7 +58,7 @@ patchedDependencies:
     hash: 0da9bdf93ffa538a4e21a14951506d1a9befda0840281d94879231f72663f675
     path: patches/@assistant-ui__react@0.15.38.patch
   openclaw-node@0.14.0:
-    hash: c82941763f87dc331a5304fde750a496b2531d3e920a86664145298181c5b2ba
+    hash: bbd8b65030cb4a35374598d06c89edb06b1e110ab9c531d9ad8e5c7a82529b69
     path: patches/openclaw-node@0.14.0.patch
 
 importers:
@@ -377,7 +377,7 @@ importers:
         version: 0.4.1
       openclaw-node:
         specifier: 0.14.0
-        version: 0.14.0(patch_hash=c82941763f87dc331a5304fde750a496b2531d3e920a86664145298181c5b2ba)
+        version: 0.14.0(patch_hash=bbd8b65030cb4a35374598d06c89edb06b1e110ab9c531d9ad8e5c7a82529b69)
       pdfjs-dist:
         specifier: ^6.5.438
         version: 6.5.438
@@ -14185,7 +14185,7 @@ snapshots:
       ws: 8.21.3
       zod: 4.6.7
 
-  openclaw-node@0.14.0(patch_hash=c82941763f87dc331a5304fde750a496b2531d3e920a86664145298181c5b2ba):
+  openclaw-node@0.14.0(patch_hash=bbd8b65030cb4a35374598d06c89edb06b1e110ab9c531d9ad8e5c7a82529b69):
     optionalDependencies:
       ws: 8.23.0
     transitivePeerDependencies:
