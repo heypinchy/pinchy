@@ -51,7 +51,7 @@ You'll also need your IMAP and SMTP server hostnames and ports — but Pinchy tr
     - **IMAP host** and **IMAP port** — usually port `993`
     - **SMTP host** and **SMTP port** — usually port `465` or `587`
     - **Username** — pre-filled with your email address, which is what almost every provider expects
-    - **Security** — leave on `Automatic (TLS)`; Pinchy picks implicit TLS or STARTTLS based on the port. `None` disables encryption entirely and is only for special setups like a local Proton Mail Bridge.
+    - **Security** — leave on `Automatic (TLS)`; Pinchy picks implicit TLS or STARTTLS based on the port. `None` doesn't require encryption: Pinchy still encrypts, and checks the certificate, when the server offers STARTTLS, and sends your password in plain text when it doesn't. Only use it for a server on a network you trust.
 
     Your provider's help pages usually list these under "IMAP/SMTP settings" or "set up a mail client." Search for `<your provider> IMAP settings` if you're not sure.
 
@@ -146,17 +146,30 @@ When email permissions are granted, the agent gets access to these tools — the
 
 The most common cause is using your regular account password instead of an app-specific password on a provider that requires one. Generate an app password in your provider's account settings and use that instead.
 
-**"Could not connect to the server — check the host and port"**
+**"Could not connect to the server — check the host and port"**, **"Connection refused — check the host and port"** or **"Could not resolve the host — check the hostname"**
 
 The IMAP or SMTP host is unreachable — a typo in the hostname, a firewall blocking the port, or a provider that uses non-standard ports. Double-check the values against your provider's documented IMAP/SMTP settings.
 
 **"Could not establish a secure connection — check the security setting"**
 
-The **Security** setting doesn't match what the server expects. Try `TLS` for port 993 (IMAP) or 465 (SMTP submission), and `STARTTLS` for port 587.
+The server doesn't offer the encryption Pinchy expects on that port. Unless **Security** is `None`, the port decides: implicit TLS on 993 (IMAP) and 465 (SMTP submission), and STARTTLS on every other port. Check the port first. A server that offers no encryption at all needs **Security** set to `None`, and then the password travels unencrypted — do that only on a network you trust.
 
-**"Connection timed out — check the host and port"**
+**"Could not establish a secure connection — Pinchy did not accept the server's certificate (…)"**
 
-The server didn't respond in time — usually a network issue or an incorrect host/port combination.
+The server answered, but its certificate didn't pass the check, so Pinchy didn't send the password. The code in the brackets says why. The common ones:
+
+- `ERR_TLS_CERT_ALTNAME_INVALID` — the certificate is for another name. Enter the host name it was issued for, not an IP address or an alias.
+- `CERT_HAS_EXPIRED` — renew the certificate on the mail server.
+- `DEPTH_ZERO_SELF_SIGNED_CERT`, `SELF_SIGNED_CERT_IN_CHAIN`, `UNABLE_TO_GET_ISSUER_CERT` or `UNABLE_TO_GET_ISSUER_CERT_LOCALLY` — the certificate is self-signed or comes from your own certificate authority. [Make Pinchy trust it](/guides/customizing-deployment/#recipe-5-trust-your-own-certificate-authority).
+- `UNABLE_TO_VERIFY_LEAF_SIGNATURE` — either the same, or the mail server doesn't send the intermediate certificate along with its own.
+
+Setting **Security** to `None` doesn't get around this: a server that offers STARTTLS has its certificate checked either way, and Pinchy has no switch to skip the check.
+
+**"Connection timed out — …"**
+
+**Test & Save** adds that cloud hosts often block the port; **Test connection** only asks you to check the host and port. Either way, the server didn't respond in time — usually a network issue or an incorrect host/port combination.
+
+It also happens when the server expects TLS from the first byte and Pinchy doesn't start with it, because both sides then wait for the other. If **Security** is `None` on port 993 or 465, set it to `Automatic (TLS)` (`TLS` in the edit dialog). If the server uses implicit TLS on any other port, Pinchy can't connect to it there — use 993 or 465.
 
 **"Blocked: enter the mail server as a plain host name or IP address"**
 
@@ -185,6 +198,8 @@ ALLOW_PRIVATE_MAIL_HOSTS=1
 ```
 
 Then run `docker compose up -d` so the Pinchy container picks it up.
+
+If that server's certificate comes from your own certificate authority, [make both containers trust it](/guides/customizing-deployment/#recipe-5-trust-your-own-certificate-authority): `pinchy` runs the connection test and the inbox sweeps, `openclaw` runs the agents' email tools.
 
 Loopback, link-local, the cloud metadata endpoints and the reserved ranges stay blocked either way — `127.0.0.1`, `::1`, `0.0.0.0/8`, `169.254.169.254`, the documentation ranges, multicast and the rest of the [always-refused list](/reference/network-address-checks/#always-refused). No mail server lives there, so there's nothing to trade off.
 
@@ -220,7 +235,7 @@ Cloud providers block outbound mail ports by default on new servers — it's an 
 | DigitalOcean      | 25, 465, 587     | none by default | Open a support ticket requesting outbound mail ports be unblocked                  |
 | AWS / GCP / Azure | 25               | 465, 587        | Port 25 stays blocked by policy; use 465 or 587 instead                            |
 
-Port `587` (STARTTLS submission) is the safest default for a new cloud server — it's the one port most providers leave open. Port `465` (implicit TLS) is the next most likely to work. Port `25` (unencrypted SMTP relay) is blocked almost everywhere and isn't worth troubleshooting for outbound mail.
+Port `587` (STARTTLS submission) is the safest default for a new cloud server — it's the one port most providers leave open. Port `465` (implicit TLS) is the next most likely to work. Port `25` (server-to-server relay) is blocked almost everywhere and isn't worth troubleshooting for outbound mail.
 
 ### Testing reachability yourself
 

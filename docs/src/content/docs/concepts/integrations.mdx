@@ -52,7 +52,7 @@ Pinchy connects to email in three ways: OAuth 2.0 for Google (Gmail) and Microso
 
 ### IMAP / Other email
 
-IMAP connections skip the OAuth app entirely — there's no shared app to register first. An admin enters the mailbox's IMAP host/port (defaults to `993`), SMTP host/port (defaults to `587`), a security mode (`TLS`, `STARTTLS`, or `None`), a username, and a password. Pinchy tries to prefill the server settings from an offline table of common providers plus a DNS-SRV lookup, keyed off the email address. Many providers require an app-specific password instead of the account password once two-factor authentication is on.
+IMAP connections skip the OAuth app entirely — there's no shared app to register first. An admin enters the mailbox's IMAP host/port (defaults to `993`), SMTP host/port (defaults to `587`), a security mode (`Automatic (TLS)` or `None`), a username, and a password. Pinchy tries to prefill the server settings from an offline table of common providers plus a DNS-SRV lookup, keyed off the email address. Many providers require an app-specific password instead of the account password once two-factor authentication is on.
 
 Pinchy tests both the IMAP and SMTP login before the connection can be saved. Each IMAP connection is independent — there's no "one app, many mailboxes" relationship the way there is for Google and Microsoft.
 
