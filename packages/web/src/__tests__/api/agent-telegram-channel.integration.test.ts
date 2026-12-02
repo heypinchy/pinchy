@@ -1,4 +1,4 @@
-// Real-DB integration test for DELETE /api/agents/[agentId]/channels/telegram.
+// Real-DB integration test for /api/agents/[agentId]/channels/telegram.
 //
 // The unit test in agent-telegram-channel.test.ts mocks `@/db` entirely, so it
 // only proves "db.delete was called" — not that the right rows actually
@@ -77,7 +77,7 @@ vi.mock("@/lib/telegram-allow-store", () => ({
 import { db } from "@/db";
 import { users, agents, channelLinks, settings, auditLog } from "@/db/schema";
 import { setSetting } from "@/lib/settings";
-import { DELETE, POST } from "@/app/api/agents/[agentId]/channels/telegram/route";
+import { DELETE, GET, POST } from "@/app/api/agents/[agentId]/channels/telegram/route";
 
 // ── Fixtures / helpers ───────────────────────────────────────────────────
 
@@ -144,6 +144,52 @@ function makeParams(agentId: string) {
 
 beforeEach(() => {
   vi.clearAllMocks();
+});
+
+describe("GET /api/agents/[agentId]/channels/telegram as a member (real DB)", () => {
+  function getAs(user: { id: string; email: string }, agentId: string) {
+    mockGetSession.mockResolvedValue({ user: { ...user, role: "member" } });
+    return GET(new NextRequest("http://localhost"), makeParams(agentId));
+  }
+
+  it("shows the owner their own bot's state, but neither token hint nor raw error", async () => {
+    const owner = await seedUser();
+    const agent = await seedPersonalAgent(owner.id);
+    await seedTelegramBot(agent.id, "111");
+
+    const response = await getAs(owner, agent.id);
+
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({
+      configured: true,
+      mainBotConfigured: true,
+      conflictDisabled: false,
+    });
+  });
+
+  it("answers another user's personal agent exactly like an unknown id", async () => {
+    const owner = await seedUser();
+    const agent = await seedPersonalAgent(owner.id);
+    await seedTelegramBot(agent.id, "111");
+    const stranger = await seedUser();
+
+    const foreign = await getAs(stranger, agent.id);
+    const unknown = await getAs(stranger, "00000000-0000-4000-8000-000000000000");
+
+    expect(foreign.status).toBe(404);
+    expect(unknown.status).toBe(404);
+    expect(await foreign.json()).toEqual(await unknown.json());
+  });
+
+  it("refuses a shared agent the member can see", async () => {
+    const member = await seedUser();
+    const agent = await seedPersonalAgent(member.id, { isPersonal: false, visibility: "all" });
+    await seedTelegramBot(agent.id, "111");
+
+    const response = await getAs(member, agent.id);
+
+    expect(response.status).toBe(403);
+  });
 });
 
 describe("DELETE /api/agents/[agentId]/channels/telegram (real DB)", () => {

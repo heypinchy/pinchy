@@ -14,10 +14,10 @@ Every agent in Pinchy is configured through a settings page. To open it, navigat
 | **Instructions**                                      | AGENTS.md operating instructions      | Everyone who can edit      |
 | **Permissions**                                       | Tool allow-list, directory access     | Admins only, shared agents |
 | **Access** <Badge text="Enterprise" variant="note" /> | Visibility mode, group assignment     | Admins only, shared agents |
-| **Telegram**                                          | Connect a Telegram bot to this agent  | Admins only                |
+| **Telegram**                                          | Connect a Telegram bot to this agent  | Admins, Smithers' owner    |
 | **Automations**                                       | Email workflows the agent runs itself | Admins only, shared agents |
 
-The Permissions, Access and Automations tabs exist only for shared agents. Personal agents (the auto-created Smithers each user gets) don't show Permissions or Access because there's nothing to share — and Automations follows them, because an automation needs a mailbox the agent may read, and email access is granted on the Permissions tab. A personal agent has no way to hold one, so the tab would only ever offer an empty mailbox list. Admins still see the Telegram tab on Smithers, but the main Smithers bot is managed centrally via **Settings → Telegram** rather than per-agent.
+The Permissions, Access and Automations tabs exist only for shared agents. Personal agents (the auto-created Smithers each user gets) don't show Permissions or Access because there's nothing to share — and Automations follows them, because an automation needs a mailbox the agent may read, and email access is granted on the Permissions tab. A personal agent has no way to hold one, so the tab would only ever offer an empty mailbox list. The Telegram tab does exist on Smithers: only an admin can connect a bot there, and only to their own Smithers. Disconnecting your own Smithers' bot doesn't take an admin.
 
 :::note[Enterprise feature]
 The **Access** tab requires a Pinchy Enterprise license. Without a license, the tab shows an upgrade prompt. See [Enterprise Setup](/guides/enterprise-setup/) for details.
@@ -150,7 +150,7 @@ When visibility is set to **Restricted**, a group picker appears listing all gro
 
 The Telegram tab lets admins connect a Telegram bot directly to this agent, so users can chat with the agent from their phone. Each agent can have its own bot with its own Telegram username.
 
-The main Pinchy bot must be set up first via **Settings → Telegram** — users link their Telegram accounts once via the main bot and can then message any bot they have permission to use. The tab works the same for every agent: a token field and a Connect button while no bot is connected, the bot's status and a Disconnect button once one is. Smithers is the one agent you can connect before the main bot exists, because its bot is the main bot. Connecting and disconnecting here takes an admin. To disconnect every bot and unlink all users at once, use "Remove Telegram for everyone" in **Settings → Telegram**.
+The main Pinchy bot must be set up first via **Settings → Telegram** — users link their Telegram accounts once via the main bot and can then message any bot they have permission to use. Once it is, admins see the same tab on every agent they manage: a token field and a Connect button while no bot is connected, the bot's status and a Disconnect button once one is. Smithers is the one agent you can connect before the main bot exists, because its bot is the main bot. Only admins can connect a bot, and only to shared agents or their own Smithers; everyone else reaches their Smithers through the main bot. On your own Smithers you can disconnect the bot without being an admin, even after we disabled it because another deployment uses the same token. To disconnect every bot and unlink all users at once, use "Remove Telegram for everyone" in **Settings → Telegram**.
 
 For the full flow including BotFather setup and account linking, see [Set Up Telegram](/guides/telegram-setup/).
 
