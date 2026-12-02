@@ -308,6 +308,7 @@ _classify_config_event() {
                 _cfg_fix=1
                 case "$events" in
                     *CLOSE_WRITE*|*MOVED_TO*)
+                        _cfg_secrets_seen=$(_secrets_signature)
                         if declare -F on_secrets_written >/dev/null; then
                             on_secrets_written "$SECRETS_FILE"
                         fi
@@ -316,6 +317,15 @@ _classify_config_event() {
             fi
             ;;
     esac
+    return 0
+}
+
+# Identifies one version of the secrets file: Pinchy writes it tmp + rename,
+# so every write brings a new inode. Empty when the file is missing.
+_secrets_signature() {
+    [ -f "$SECRETS_FILE" ] || return 0
+    ls -i "$SECRETS_FILE" 2>/dev/null | awk '{print $1}'
+    wc -c < "$SECRETS_FILE" 2>/dev/null | tr -d ' '
     return 0
 }
 
@@ -328,6 +338,11 @@ watch_config_permissions() {
     mkfifo "$fifo"
     local tab
     tab=$(printf '\t')
+    # The secrets file as the hook last saw it. Between one inotifywait and
+    # the next (a rewatch or a respawn) nothing is watched, and events still
+    # queued in the fifo are dropped, so a write there has no event. Each new
+    # watch compares against this and calls the hook for a write it missed.
+    _cfg_secrets_seen=$(_secrets_signature)
 
     while true; do
         # Directory names come from agent ids (UUIDs): no newlines, no tabs.
@@ -345,6 +360,13 @@ watch_config_permissions() {
         while IFS= read -r -t 10 -u 3 line; do
             if [ "$line" = "Watches established." ]; then established=1; break; fi
         done
+
+        if [ "$established" = 1 ] && [ "$(_secrets_signature)" != "$_cfg_secrets_seen" ]; then
+            _cfg_secrets_seen=$(_secrets_signature)
+            if [ -n "$_cfg_secrets_seen" ] && declare -F on_secrets_written >/dev/null; then
+                on_secrets_written "$SECRETS_FILE"
+            fi
+        fi
 
         fix_config_permissions
 

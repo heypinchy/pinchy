@@ -7,6 +7,7 @@ import {
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  renameSync,
   rmSync,
   statSync,
   writeFileSync,
@@ -285,6 +286,61 @@ describe("watch_config_permissions — repairs on events", () => {
     emit("CREATE,ISDIR", agentIdDir, "agent");
 
     await waitFor(() => lines(passesFile).length === 2, 400);
+  });
+});
+
+describe("watch_config_permissions — secrets hook across a rewatch", () => {
+  // A new agent or workspace directory makes the watcher drop its inotifywait
+  // and start one that covers it. A secrets.json write in that gap, or queued
+  // behind the directory event, has no event of its own — but on a fresh
+  // install that write is the one that must restart the gateway (setup writes
+  // Smithers' workspace and then secrets.json, a few ms apart).
+  function replaceSecrets(content: string): void {
+    const tmp = `${secretsFile}.tmp`;
+    writeFileSync(tmp, content);
+    renameSync(tmp, secretsFile);
+  }
+
+  function addAgentDir(): void {
+    mkdirSync(join(stateDir, "agents", "agent-new"));
+    emit("CREATE,ISDIR", join(stateDir, "agents"), "agent-new");
+  }
+
+  it("calls the hook for a secrets write it saw no event for while re-watching", async () => {
+    startWatcher();
+    await waitForWatch(1);
+
+    replaceSecrets('{"providers":{}}');
+    addAgentDir();
+
+    await waitForWatch(2);
+    await waitFor(() => lines(hookFile).length === 1);
+  });
+
+  it("does not call the hook on a rewatch when secrets.json did not change", async () => {
+    replaceSecrets("{}");
+    startWatcher();
+    await waitForWatch(1);
+
+    addAgentDir();
+    await waitForWatch(2);
+    await sleep(200);
+
+    expect(lines(hookFile)).toHaveLength(0);
+  });
+
+  it("does not call the hook twice for a write whose event it already handled", async () => {
+    startWatcher();
+    await waitForWatch(1);
+    replaceSecrets("{}");
+    emit("MOVED_TO", secretsDir, "secrets.json");
+    await waitFor(() => lines(hookFile).length === 1);
+
+    addAgentDir();
+    await waitForWatch(2);
+    await sleep(200);
+
+    expect(lines(hookFile)).toHaveLength(1);
   });
 });
 
