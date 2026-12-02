@@ -185,8 +185,9 @@ openclaw/openclaw --json state,closedAt`). But **"issue closed" is
      4.4.3 as of 2026.7.1-2) against the new release's `dist/` and drop a
      note once its inlined version is fixed.
    - Check `npm view openclaw@<target> engines.node` against `.nvmrc` —
-     2026.9.x requires Node >=24.16, which means a repo-wide Node bump
-     (`scripts/lib/node-version-pin.mjs`) before the OpenClaw bump.
+     2026.11.x requires Node >=24.16. The pinned major covers it, and the
+     images float to the newest 24.x; a target that needs another major means
+     a repo-wide Node bump (`scripts/lib/node-version-pin.mjs`) first.
 
 5. **Check `openclaw-node`** (`packages/web/package.json` →
    `dependencies["openclaw-node"]`, our own client library in

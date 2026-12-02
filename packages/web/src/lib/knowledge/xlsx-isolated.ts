@@ -341,7 +341,15 @@ function runChild(request: SheetReaderRequest, options: SheetReaderOptions): Pro
       child = fork(options.entry ?? CHILD_ENTRY, [], {
         // tsx so the child can load the same TypeScript the server runs;
         // the heap cap is the point of the whole exercise.
-        execArgv: ["--import", "tsx", `--max-old-space-size=${maxHeapMb}`],
+        execArgv: [
+          "--import",
+          "tsx",
+          `--max-old-space-size=${maxHeapMb}`,
+          // The young generation is not part of that cap. Node 24 raised its
+          // default from 16 to 64 MB; the measurements this cap rests on
+          // were taken at 16.
+          "--max-semi-space-size=16",
+        ],
         env: childEnv(),
         stdio: ["ignore", "ignore", "pipe", "ipc"],
         // Structured clone instead of JSON: a big workbook's chunks are tens

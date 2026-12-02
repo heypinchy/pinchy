@@ -6,8 +6,8 @@ import { describe, expect, it } from "vitest";
 
 // pinned-fetch.ts imports `undici` at load time, so whatever that module does
 // on load, it does to the whole OpenClaw process. undici 8 reads only the `.2`
-// global-dispatcher slot, which Node 22's bundled undici never sets — so it
-// installs a fresh Agent and overwrites the `.1` slot Node's global fetch
+// global-dispatcher slot, which older Node 24 releases (24.13's undici 7.18)
+// never set, as Node 22 never did — so it installs a fresh Agent and overwrites the `.1` slot Node's global fetch
 // reads. Every plain fetch() in the process then bypasses the dispatcher Node
 // configured, including the EnvHttpProxyAgent an operator gets from
 // NODE_USE_ENV_PROXY=1 + HTTPS_PROXY. pinchy-odoo pins undici 7 for that

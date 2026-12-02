@@ -7,7 +7,7 @@
 #   3. `prod-deps` — a SEPARATE `pnpm install --prod` so devDependencies
 #      (@playwright/test, vitest, eslint, tailwindcss, typescript, prettier,
 #      @types/*, …) are pruned from the node_modules that ships at runtime.
-#   4. runtime  — a clean node:22-slim that copies in ONLY what the server
+#   4. runtime  — a clean node:24-slim that copies in ONLY what the server
 #      needs at boot: pruned node_modules, the built `.next` (minus the
 #      build-only `.next/cache`), the TypeScript source `tsx` executes
 #      directly, the drizzle migrations `pnpm db:migrate` applies, the
@@ -28,10 +28,10 @@
 # ---------------------------------------------------------------------------
 # Stage: base — shared layout + corepack-enabled pnpm.
 # ---------------------------------------------------------------------------
-# Pull node:22-slim via Google's Docker Hub mirror to avoid Docker Hub
+# Pull node:24-slim via Google's Docker Hub mirror to avoid Docker Hub
 # anonymous-pull rate limits in CI. mirror.gcr.io is a free, no-auth
 # pull-through cache for `library/*` images on Docker Hub.
-FROM mirror.gcr.io/library/node:22-slim AS base
+FROM mirror.gcr.io/library/node:24-slim AS base
 
 # Cache pnpm in a shared location so the non-root pinchy user can use it
 # without re-downloading on every container start.
@@ -140,7 +140,7 @@ RUN rm -rf packages/web/.next/cache
 # --retry-max-time bounds when a retry may still start, not the total wall
 # clock. Keep these flags in step with that file.
 # ---------------------------------------------------------------------------
-FROM mirror.gcr.io/library/node:22-slim AS embedding-model
+FROM mirror.gcr.io/library/node:24-slim AS embedding-model
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl \
     && rm -rf /var/lib/apt/lists/*
 RUN mkdir -p /opt/embedding-models \
@@ -152,7 +152,7 @@ RUN mkdir -p /opt/embedding-models \
 # ---------------------------------------------------------------------------
 # Stage: runtime — minimal image that actually boots the server.
 # ---------------------------------------------------------------------------
-FROM mirror.gcr.io/library/node:22-slim AS runtime
+FROM mirror.gcr.io/library/node:24-slim AS runtime
 
 # Build-time metadata. CI passes --build-arg PINCHY_VERSION + PINCHY_BUILD_SHA;
 # local builds without --build-arg get "dev" so `/api/version` makes that obvious.
@@ -182,8 +182,8 @@ RUN corepack enable
 # renderable artifact the citation chain needs, so a citation can never point
 # at something the reader cannot open.
 #
-# Measured on node:22-slim (247 MB): writer+impress+fonts-liberation = 669 MB
-# (+422 MB); the full `libreoffice` metapackage would be 772 MB. We install
+# Measured on node:22-slim, the same bookworm base (247 MB):
+# writer+impress+fonts-liberation = 669 MB (+422 MB); the full `libreoffice` metapackage would be 772 MB. We install
 # the two page-shaped filters plus Calc:
 #   - libreoffice-calc is here for ONE job: turning a legacy BIFF `.xls` into
 #     an `.xlsx` (#1373). A sheet is still never made into a PDF — a sheet is

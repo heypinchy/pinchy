@@ -33,13 +33,13 @@ overrides:
   ip-address@>=10.0.0 <10.7.1: '>=10.7.1 <11'
   protobufjs@<7.5.8: '>=7.5.8 <8'
   protobufjs@>=8.0.0 <8.6.6: '>=8.6.6 <9'
-  ws@>=8.0.0 <8.20.1: '>=8.20.1'
+  ws@>=8.0.0 <8.23.0: '>=8.23.0 <9'
   qs@<6.16.1: '>=6.16.1 <7'
   uuid@8.3.2: '>=11.1.1'
   js-yaml@>=4.0.0 <4.3.2: '>=4.3.2 <5'
   body-parser@>=2.0.0 <2.4.0: '>=2.4.0 <3'
   '@babel/core@>=7.0.0 <7.29.6': '>=7.29.6'
-  tar@>=7.0.0 <7.5.21: '>=7.5.21'
+  tar@>=7.0.0 <7.5.24: '>=7.5.24 <8'
   sharp@<0.35.5: '>=0.35.5 <0.36'
   '@hono/node-server@<2.1.6': '>=2.1.6 <3'
   nanoid@>=3.0.0 <3.3.17: '>=3.3.17 <4'
@@ -58,7 +58,7 @@ patchedDependencies:
     hash: 0da9bdf93ffa538a4e21a14951506d1a9befda0840281d94879231f72663f675
     path: patches/@assistant-ui__react@0.15.38.patch
   openclaw-node@0.14.0:
-    hash: c82941763f87dc331a5304fde750a496b2531d3e920a86664145298181c5b2ba
+    hash: bbd8b65030cb4a35374598d06c89edb06b1e110ab9c531d9ad8e5c7a82529b69
     path: patches/openclaw-node@0.14.0.patch
 
 importers:
@@ -377,7 +377,7 @@ importers:
         version: 0.4.1
       openclaw-node:
         specifier: 0.14.0
-        version: 0.14.0(patch_hash=c82941763f87dc331a5304fde750a496b2531d3e920a86664145298181c5b2ba)
+        version: 0.14.0(patch_hash=bbd8b65030cb4a35374598d06c89edb06b1e110ab9c531d9ad8e5c7a82529b69)
       pdfjs-dist:
         specifier: ^6.5.438
         version: 6.5.438
@@ -6462,7 +6462,7 @@ packages:
       '@aws-sdk/credential-provider-node': '>=3.972.0 <4'
       '@smithy/hash-node': '>=4.3.0 <5'
       '@smithy/signature-v4': '>=5.4.0 <6'
-      ws: '>=8.20.1'
+      ws: '>=8.23.0 <9'
       zod: ^3.25 || ^4.0
     peerDependenciesMeta:
       '@aws-sdk/credential-provider-node':
@@ -7380,12 +7380,8 @@ packages:
     resolution: {integrity: sha512-ujeqbceABgwMZxEJnk2HDY2DlnUZ+9oEcb1KzTVfYHio0UE6dG71n60d8D2I4qNvleWrrXpmjpt7vZeF1LnMZQ==}
     engines: {node: '>=6'}
 
-  tar@7.5.22:
-    resolution: {integrity: sha512-MFO/QzvtAOmJbkhOaCTvbGcFN9L9b+JunIsDwaKljSOdcLMea3NJ1k9Usz/rjdfSXTq4dfzfeS7W4p4YOAAHeA==}
-    engines: {node: '>=18'}
-
-  tar@7.5.23:
-    resolution: {integrity: sha512-lkukzdoGngZHJZXxW4S/E4Fp9ghTDlyZXrQGRNoJ/LXvDKcXUTq2sg5yQe74po7Voea6n/IN09+wE/QvJMiifA==}
+  tar@7.5.24:
+    resolution: {integrity: sha512-to/OxuCk5DeVONcjjODT7aeoRq5NIPPlfPc0tNML+wLlnf6u5BcJz97Uukv3pT3jzorkFhUevylkAiBr+ZmV2w==}
     engines: {node: '>=18'}
 
   thread-stream@4.2.0:
@@ -7898,18 +7894,6 @@ packages:
 
   wrappy@1.0.2:
     resolution: {integrity: sha512-l4Sp/DRseor9wL6EvV2+TuQn63dMkPjZ/sp9XkghTEbV9KlPS1xUsZ3u7/IQO4wxtcFB4bgpQPRcR3QCvezPcQ==}
-
-  ws@8.21.3:
-    resolution: {integrity: sha512-201TZ/kPWxoPr/OKWjquZR1SWKXcvxdH+e1xrx89b3YbmzLMFCLfnaG1HFIgWzJOEWZ7MvpK++odZufgYR50Rw==}
-    engines: {node: '>=10.0.0'}
-    peerDependencies:
-      bufferutil: ^4.0.1
-      utf-8-validate: '>=5.0.2'
-    peerDependenciesMeta:
-      bufferutil:
-        optional: true
-      utf-8-validate:
-        optional: true
 
   ws@8.23.0:
     resolution: {integrity: sha512-wCkmX8QMOrKjgO8HW2WyDbTSGeqkocxgDzS9iR79rEAexty6/2qzilx3Ag8Tqf9ykop3irLKle0MtVn5qjVnoQ==}
@@ -8839,7 +8823,7 @@ snapshots:
       google-auth-library: 10.9.0
       p-retry: 4.6.2
       protobufjs: 7.6.6
-      ws: 8.21.3
+      ws: 8.23.0
     optionalDependencies:
       '@modelcontextprotocol/sdk': 1.32.1(zod@4.6.7)
     transitivePeerDependencies:
@@ -9127,7 +9111,7 @@ snapshots:
   '@mistralai/mistralai@2.6.4(@opentelemetry/api@1.9.1)':
     dependencies:
       '@opentelemetry/semantic-conventions': 1.41.1
-      ws: 8.21.3
+      ws: 8.23.0
       zod: 4.6.7
       zod-to-json-schema: 3.25.2(zod@4.6.7)
     optionalDependencies:
@@ -9314,12 +9298,12 @@ snapshots:
 
   '@nolyfill/is-core-module@1.0.39': {}
 
-  '@openclaw/ai@2026.9.2(@aws-sdk/credential-provider-node@3.972.98)(@modelcontextprotocol/sdk@1.32.1(zod@4.6.7))(@opentelemetry/api@1.9.1)(@smithy/hash-node@4.5.2)(@smithy/signature-v4@5.7.5)(ws@8.21.3)(zod@4.6.7)':
+  '@openclaw/ai@2026.9.2(@aws-sdk/credential-provider-node@3.972.98)(@modelcontextprotocol/sdk@1.32.1(zod@4.6.7))(@opentelemetry/api@1.9.1)(@smithy/hash-node@4.5.2)(@smithy/signature-v4@5.7.5)(ws@8.23.0)(zod@4.6.7)':
     dependencies:
       '@anthropic-ai/sdk': 0.120.0(zod@4.6.7)
       '@google/genai': 2.18.0(@modelcontextprotocol/sdk@1.32.1(zod@4.6.7))
       '@mistralai/mistralai': 2.6.4(@opentelemetry/api@1.9.1)
-      openai: 7.5.0(@aws-sdk/credential-provider-node@3.972.98)(@smithy/hash-node@4.5.2)(@smithy/signature-v4@5.7.5)(ws@8.21.3)(zod@4.6.7)
+      openai: 7.5.0(@aws-sdk/credential-provider-node@3.972.98)(@smithy/hash-node@4.5.2)(@smithy/signature-v4@5.7.5)(ws@8.23.0)(zod@4.6.7)
       partial-json: 0.1.7
       typebox: 1.3.18
     transitivePeerDependencies:
@@ -9368,7 +9352,7 @@ snapshots:
       '@openclaw/fs-safe-linux-x64-musl': 0.8.1
       '@openclaw/fs-safe-win32-x64-msvc': 0.8.1
       jszip: 3.10.1
-      tar: 7.5.22
+      tar: 7.5.24
 
   '@openclaw/proxyline@0.3.7(undici@8.12.2)':
     dependencies:
@@ -11621,7 +11605,7 @@ snapshots:
       node-api-headers: 1.9.0
       rc: 1.2.8
       semver: 7.8.6
-      tar: 7.5.23
+      tar: 7.5.24
       url-join: 4.0.1
       which: 6.0.1
       yargs: 17.7.3
@@ -14025,7 +14009,7 @@ snapshots:
   node-edge-tts@1.2.10:
     dependencies:
       https-proxy-agent: 7.0.6
-      ws: 8.21.3
+      ws: 8.23.0
       yargs: 17.7.2
     transitivePeerDependencies:
       - bufferutil
@@ -14177,15 +14161,15 @@ snapshots:
     dependencies:
       mimic-function: 5.0.1
 
-  openai@7.5.0(@aws-sdk/credential-provider-node@3.972.98)(@smithy/hash-node@4.5.2)(@smithy/signature-v4@5.7.5)(ws@8.21.3)(zod@4.6.7):
+  openai@7.5.0(@aws-sdk/credential-provider-node@3.972.98)(@smithy/hash-node@4.5.2)(@smithy/signature-v4@5.7.5)(ws@8.23.0)(zod@4.6.7):
     optionalDependencies:
       '@aws-sdk/credential-provider-node': 3.972.98
       '@smithy/hash-node': 4.5.2
       '@smithy/signature-v4': 5.7.5
-      ws: 8.21.3
+      ws: 8.23.0
       zod: 4.6.7
 
-  openclaw-node@0.14.0(patch_hash=c82941763f87dc331a5304fde750a496b2531d3e920a86664145298181c5b2ba):
+  openclaw-node@0.14.0(patch_hash=bbd8b65030cb4a35374598d06c89edb06b1e110ab9c531d9ad8e5c7a82529b69):
     optionalDependencies:
       ws: 8.23.0
     transitivePeerDependencies:
@@ -14207,7 +14191,7 @@ snapshots:
       '@mistralai/mistralai': 2.6.4(@opentelemetry/api@1.9.1)
       '@modelcontextprotocol/sdk': 1.32.1(zod@4.6.7)
       '@mozilla/readability': 0.6.0
-      '@openclaw/ai': 2026.9.2(@aws-sdk/credential-provider-node@3.972.98)(@modelcontextprotocol/sdk@1.32.1(zod@4.6.7))(@opentelemetry/api@1.9.1)(@smithy/hash-node@4.5.2)(@smithy/signature-v4@5.7.5)(ws@8.21.3)(zod@4.6.7)
+      '@openclaw/ai': 2026.9.2(@aws-sdk/credential-provider-node@3.972.98)(@modelcontextprotocol/sdk@1.32.1(zod@4.6.7))(@opentelemetry/api@1.9.1)(@smithy/hash-node@4.5.2)(@smithy/signature-v4@5.7.5)(ws@8.23.0)(zod@4.6.7)
       '@openclaw/fs-safe': 0.8.1
       '@openclaw/proxyline': 0.3.7(undici@8.12.2)
       '@silvia-odwyer/photon-node': 0.3.4
@@ -14238,7 +14222,7 @@ snapshots:
       minimatch: 10.2.6
       ms: 2.1.3
       node-edge-tts: 1.2.10
-      openai: 7.5.0(@aws-sdk/credential-provider-node@3.972.98)(@smithy/hash-node@4.5.2)(@smithy/signature-v4@5.7.5)(ws@8.21.3)(zod@4.6.7)
+      openai: 7.5.0(@aws-sdk/credential-provider-node@3.972.98)(@smithy/hash-node@4.5.2)(@smithy/signature-v4@5.7.5)(ws@8.23.0)(zod@4.6.7)
       p-limit: 7.3.1
       p-map: 7.0.6
       partial-json: 0.1.7
@@ -14248,7 +14232,7 @@ snapshots:
       quickjs-wasi: 3.5.0
       rastermill: 0.3.2
       semver: 7.8.5
-      tar: 7.5.22
+      tar: 7.5.24
       tree-sitter-bash: 0.25.1
       tslog: 4.11.0
       typebox: 1.3.18
@@ -14256,7 +14240,7 @@ snapshots:
       undici: 8.12.2
       web-push: 3.6.7
       web-tree-sitter: 0.26.13
-      ws: 8.21.3
+      ws: 8.23.0
       yaml: 2.9.0
       zod: 4.6.7
     optionalDependencies:
@@ -15341,15 +15325,7 @@ snapshots:
       inherits: 2.0.4
       readable-stream: 3.6.2
 
-  tar@7.5.22:
-    dependencies:
-      '@isaacs/fs-minipass': 4.0.1
-      chownr: 3.0.0
-      minipass: 7.1.3
-      minizlib: 3.1.0
-      yallist: 5.0.0
-
-  tar@7.5.23:
+  tar@7.5.24:
     dependencies:
       '@isaacs/fs-minipass': 4.0.1
       chownr: 3.0.0
@@ -15871,8 +15847,6 @@ snapshots:
       strip-ansi: 6.0.1
 
   wrappy@1.0.2: {}
-
-  ws@8.21.3: {}
 
   ws@8.23.0: {}
 

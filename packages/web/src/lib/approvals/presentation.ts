@@ -8,13 +8,16 @@
  *
  * Both questions need knowledge that differs between environments. Whether a
  * value is a URL is answered by a URL parser, and Chromium's and WebKit's
- * accept hosts Node's refuses (`xn--a`, any invalid punycode label); where a
+ * accept hosts we refuse (`xn--a`, any invalid punycode label); where a
  * character ends is answered by Intl.Segmenter, which browsers before Firefox
  * 125 lack. Asked in the approver's browser, every such difference is a card
  * that draws more than the summary charged — a value priced as a 200-character
  * preview, drawn whole at 8,000 characters. Asked here, there is one answer:
- * Node's, which is also the parser the tools that fetch a URL use.
+ * Node's, which is also the parser the tools that fetch a URL use — except
+ * for a label that does not decode, which Node answers one way or the other
+ * depending on its release and we always refuse (`hasUndecodableLabel`).
  */
+import { domainToUnicode } from "node:url";
 import {
   PREVIEW_LEN,
   WHOLE_MAX,
@@ -75,13 +78,27 @@ export interface UrlRead {
 }
 
 /**
+ * Does a host the URL parser resolved hold a label that starts `xn--` and does
+ * not decode (`xn--a`)? Up to Node 24.13 the parser refuses such a host; by
+ * 24.22 it accepts one that is all ASCII, as Chromium and WebKit do. So ask
+ * for the decoding itself: `domainToUnicode` leaves such a label as it is.
+ * pinchy-email's `recipient.ts` asks the same (`recipient-domain-drift.test.ts`).
+ */
+export function hasUndecodableLabel(host: string): boolean {
+  return domainToUnicode(host)
+    .split(".")
+    .some((label) => label.startsWith("xn--"));
+}
+
+/**
  * Reads `text` as a URL with the parser the tools use (`new URL`, WHATWG, as
  * Node implements it) — not with a pattern. The parser accepts far more than
  * `scheme://host`: no slashes (`https:fіrma.at`), one, backslashes,
  * percent-encoding, a leading control character it strips, tabs and line
  * breaks it drops. Every one of those reaches a host the text does not show
- * after `//`. `null` for text the parser refuses, and for a scheme without a
- * host (`mailto:`, `urn:`), which no tool fetches.
+ * after `//`. `null` for text the parser refuses, for a host with a label that
+ * does not decode (`hasUndecodableLabel`; `urlHostAsWritten` reads that one),
+ * and for a scheme without a host (`mailto:`, `urn:`), which no tool fetches.
  */
 export function readUrl(text: string): UrlRead | null {
   let url: URL;
@@ -90,7 +107,7 @@ export function readUrl(text: string): UrlRead | null {
   } catch {
     return null;
   }
-  if (!SPECIAL_SCHEMES.has(url.protocol)) return null;
+  if (!SPECIAL_SCHEMES.has(url.protocol) || hasUndecodableLabel(url.hostname)) return null;
   const stripped = text.replace(URL_PADDING, "");
   const shown = `${url.protocol}//${url.hostname}`;
   // ASCII case only: a non-ASCII letter that lowercases to an ASCII one (the
@@ -112,10 +129,10 @@ export function readUrl(text: string): UrlRead | null {
 const FORBIDDEN_IN_HOST = /[\u0000-\u0020#%/:<>?@[\\\]^|\u007f]/;
 
 /**
- * The host a URL spells that Node's parser refuses but a browser opens.
- * Node's refuses a host with a label that does not decode (`xn--a`);
- * Chromium's and WebKit's check no such label in a host that is all ASCII,
- * so a link to it opens the host it spells. Read the way the parser reads
+ * The host a URL spells that `readUrl` refuses but a browser opens. `readUrl`
+ * refuses a host with a label that does not decode (`xn--a`); Chromium's,
+ * WebKit's and newer Nodes' parsers check no such label in a host that is all
+ * ASCII, so a link to it opens the host it spells. Read the way the parser reads
  * one — the WHATWG URL standard: padding stripped from both ends, every tab
  * and line break deleted, a scheme that has a host, then past any slashes
  * and backslashes and any userinfo, up to the port, path, query or fragment.

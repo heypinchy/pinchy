@@ -808,10 +808,10 @@ describe("DELETE /api/agents/[agentId] audit logging", () => {
     // moment the soft-delete commits, so a mock that skips it proves nothing.
     vi.mocked(deleteAgent).mockImplementationOnce((async (
       _id: unknown,
-      onDeleted?: (agent: unknown) => void
+      onDeleted?: (agent: unknown, removed: { channelLinksCleared: number }) => void
     ) => {
       const row = { id: "agent-1", name: "Shared Agent" };
-      onDeleted?.(row);
+      onDeleted?.(row, { channelLinksCleared: 2 });
       return row;
     }) as never);
 
@@ -830,7 +830,7 @@ describe("DELETE /api/agents/[agentId] audit logging", () => {
       eventType: "agent.deleted",
       resource: "agent:agent-1",
       outcome: "success",
-      detail: { name: "Shared Agent" },
+      detail: { name: "Shared Agent", channelLinksCleared: 2 },
     });
   });
 });

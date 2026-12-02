@@ -86,6 +86,7 @@ vi.mock("@/db", () => {
 
 import { auth } from "@/lib/auth";
 import { regenerateOpenClawConfig } from "@/lib/openclaw-config";
+import { recalculateTelegramAllowStores } from "@/lib/telegram-allow-store";
 import { deleteWorkspace } from "@/lib/workspace";
 import { appendAuditLog } from "@/lib/audit";
 import { getAuditWriteFailedCount, resetAuditWriteFailedCount } from "@/lib/audit-deferred";
@@ -394,7 +395,7 @@ describe("DELETE /api/users/[userId]", () => {
     expect(appendAuditLog).toHaveBeenCalledWith(
       expect.objectContaining({
         eventType: "user.deleted",
-        detail: { name: "Test User", personalAgents: [] },
+        detail: { name: "Test User", personalAgents: [], channelLinksCleared: 0 },
       })
     );
   });
@@ -440,6 +441,7 @@ describe("DELETE /api/users/[userId]", () => {
             { id: "agent-1", name: "Smithers" },
             { id: "agent-2", name: "Research" },
           ],
+          channelLinksCleared: 0,
         },
       })
     );
@@ -920,7 +922,7 @@ describe("DELETE /api/users/[userId]", () => {
   // graceful shutdown mid-request doesn't silently orphan a GB-sized
   // workspace directory (nothing in the repo sweeps for orphans); and a
   // rejection reaches Next's error handler instead of surfacing as an
-  // unhandled rejection, which Node 22 answers by killing the process.
+  // unhandled rejection, which Node answers by killing the process.
   it("returns the deletion promise from the after() callback instead of discarding it", async () => {
     vi.mocked(auth.api.getSession).mockResolvedValueOnce({
       user: { id: "admin-1", role: "admin" },
@@ -1023,5 +1025,33 @@ describe("DELETE /api/users/[userId]", () => {
     });
 
     expect(regenerateOpenClawConfig).toHaveBeenCalledOnce();
+  });
+
+  it("rewrites the allow lists even when the config regenerate fails", async () => {
+    vi.mocked(auth.api.getSession).mockResolvedValueOnce({
+      user: { id: "admin-1", role: "admin" },
+      expires: "",
+    } as never);
+    vi.mocked(db.select).mockReturnValueOnce({
+      from: vi.fn().mockReturnValue({ where: vi.fn().mockResolvedValue([]) }),
+    } as never);
+    vi.mocked(db.update).mockReturnValueOnce({
+      set: vi.fn().mockReturnThis(),
+      where: vi.fn().mockReturnValue({
+        returning: vi.fn().mockResolvedValue([{ id: "user-1", name: "Ada" }]),
+      }),
+    } as never);
+    vi.mocked(regenerateOpenClawConfig).mockRejectedValueOnce(new Error("EACCES openclaw.json"));
+
+    const request = new NextRequest("http://localhost:7777/api/users/user-1", {
+      method: "DELETE",
+    });
+
+    // The ban is committed by now. The allow lists are what stops the user's
+    // Telegram messages, so a config that can't be written must not keep them.
+    await expect(
+      DELETE(request, { params: Promise.resolve({ userId: "user-1" }) })
+    ).rejects.toThrow("EACCES openclaw.json");
+    expect(recalculateTelegramAllowStores).toHaveBeenCalledOnce();
   });
 });
