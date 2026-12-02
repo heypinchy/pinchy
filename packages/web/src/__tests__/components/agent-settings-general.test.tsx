@@ -625,6 +625,28 @@ describe("AgentSettingsGeneral baseline after a save", () => {
     await expectLast({ starterPrompts: ["Hi"] }, false);
   });
 
+  it("is clean when the save stored the same prompts as before", async () => {
+    const { saved, expectLast } = setup();
+    await retype(screen.getByLabelText(/name/i), "Grace");
+    await userEvent.click(screen.getByRole("button", { name: /add prompt/i }));
+
+    saved({ name: "Grace" });
+
+    await expectLast({ name: "Grace", starterPrompts: ["Hello"] }, false);
+  });
+
+  it("keeps a value changed back while the save was running", async () => {
+    const { saved, expectLast } = setup();
+    // "Grace" was sent, then the field went back to "Ada" before the answer.
+    await retype(screen.getByLabelText(/name/i), "Grace");
+    await retype(screen.getByLabelText(/name/i), "Ada");
+
+    saved({ name: "Grace" });
+
+    await expectLast({ name: "Ada" }, true);
+    expect(screen.getByLabelText(/name/i)).toHaveValue("Ada");
+  });
+
   it("keeps an edit typed after the save was sent", async () => {
     const { saved, expectLast } = setup();
     await retype(screen.getByLabelText(/name/i), "Grace");

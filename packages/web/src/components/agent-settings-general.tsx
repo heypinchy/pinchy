@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { useForm, useWatch } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { z } from "zod";
@@ -88,34 +88,32 @@ export function AgentSettingsGeneral({
   // validated scalars and avoids a FieldArray typing mismatch with the
   // zodResolver generic. The onChange effect below merges them into the values
   // the parent saves.
-  const initialPrompts = agent.starterPrompts ?? [];
-  const [starterPrompts, setStarterPrompts] = useState<string[]>(initialPrompts);
-  const initialPromptsRef = useRef(initialPrompts);
+  const [starterPrompts, setStarterPrompts] = useState<string[]>(agent.starterPrompts ?? []);
+  const savedPromptsJson = JSON.stringify(agent.starterPrompts ?? []);
 
   const values = useWatch({ control: form.control });
 
-  // Saving trims and drops blank rows; show what was actually stored. Adjusted
-  // during render rather than in an effect, like the Access tab does.
-  const savedPromptsJson = JSON.stringify(agent.starterPrompts ?? []);
-  const [seenPromptsJson, setSeenPromptsJson] = useState(savedPromptsJson);
-  if (savedPromptsJson !== seenPromptsJson) {
-    setSeenPromptsJson(savedPromptsJson);
+  // The tab stays mounted across a save, and the page hands it a new `agent`
+  // after every refetch. Saving trims and drops blank rows, so show what was
+  // stored. Adjusted during render, like the Access tab does.
+  const [seenAgent, setSeenAgent] = useState(agent);
+  if (agent !== seenAgent) {
+    setSeenAgent(agent);
     if (JSON.stringify(normalizeStarterPrompts(starterPrompts)) === savedPromptsJson) {
       setStarterPrompts(JSON.parse(savedPromptsJson));
     }
   }
 
-  // The tab stays mounted across a save, so the baseline has to follow the
-  // refetched agent. Otherwise going back to an old value reads as clean.
-  // Declared before the onChange effect, which has to see the new baseline.
+  // The baseline follows the refetched agent, otherwise going back to an old
+  // value reads as clean. Only the baseline: what the form shows stays, so
+  // nothing typed during the save is overwritten.
   useEffect(() => {
-    // keepDirtyValues: whatever was typed since the save stays in the form.
-    form.reset(
-      { name: agent.name, tagline: agent.tagline || "", model: agent.model },
-      { keepDirtyValues: true }
-    );
-    initialPromptsRef.current = JSON.parse(savedPromptsJson);
-  }, [form, agent.name, agent.tagline, agent.model, savedPromptsJson]);
+    form.resetDefaultValues({
+      name: agent.name,
+      tagline: agent.tagline || "",
+      model: agent.model,
+    });
+  }, [form, agent]);
 
   // Join the configured model list (from /api/providers/models, which carries no
   // capability flags) with the capability map so the picker can render each
@@ -145,12 +143,11 @@ export function AgentSettingsGeneral({
         model: values.model ?? "",
         starterPrompts,
       },
-      form.formState.isDirty ||
-        JSON.stringify(starterPrompts) !== JSON.stringify(initialPromptsRef.current)
+      form.formState.isDirty || JSON.stringify(starterPrompts) !== savedPromptsJson
     );
     // onChange must be stable (useCallback in parent) to avoid loops
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [values, form.formState.isDirty, starterPrompts, savedPromptsJson]);
+  }, [values, form.formState.isDirty, starterPrompts, agent]);
 
   useEffect(() => {
     if (typeof window !== "undefined" && window.location.hash === "#model") {
