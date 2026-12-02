@@ -304,10 +304,10 @@ export function TelegramLinkSettings({ isAdmin }: TelegramLinkSettingsProps) {
         {/* Step indicator */}
         <div className="flex items-center gap-2 mb-6">
           <div
-            className={`h-1.5 flex-1 rounded-full ${pairingStep >= 1 ? "bg-primary" : "bg-muted"}`}
+            className={`h-1.5 flex-1 rounded-full ${pairingStep >= 1 ? "bg-primary-accent" : "bg-muted"}`}
           />
           <div
-            className={`h-1.5 flex-1 rounded-full ${pairingStep >= 2 ? "bg-primary" : "bg-muted"}`}
+            className={`h-1.5 flex-1 rounded-full ${pairingStep >= 2 ? "bg-primary-accent" : "bg-muted"}`}
           />
         </div>
 
@@ -343,13 +343,13 @@ export function TelegramLinkSettings({ isAdmin }: TelegramLinkSettingsProps) {
               below.
             </p>
 
-            {/* Mock Telegram incoming message bubble */}
+            {/* Mock Telegram incoming message bubble: white in both themes, so fixed text colors */}
             <div className="flex select-none pointer-events-none">
-              <div className="max-w-xs rounded-2xl rounded-bl-sm bg-white border shadow px-3.5 py-2.5 text-sm text-gray-400 space-y-2">
+              <div className="max-w-xs rounded-2xl rounded-bl-sm bg-white border shadow px-3.5 py-2.5 text-sm text-gray-500 space-y-2">
                 <p>OpenClaw: access not configured.</p>
                 <p>Your Telegram user id: 1234567890</p>
                 <div className="rounded-md border-2 border-primary/30 bg-primary/5 px-2.5 py-1.5 text-gray-800">
-                  Pairing code: <span className="font-bold text-primary-accent">ABC123XY</span>
+                  Pairing code: <span className="font-bold text-orange-800">ABC123XY</span>
                 </div>
                 <p>
                   Ask the bot owner to approve with:

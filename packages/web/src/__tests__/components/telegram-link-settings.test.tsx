@@ -89,6 +89,39 @@ describe("TelegramLinkSettings", () => {
     expect(screen.getByRole("button", { name: /Unlink/i })).toBeInTheDocument();
   });
 
+  async function renderPairing() {
+    global.fetch = mockFetch({ linked: false }, [
+      { agentId: "a1", agentName: "Smithers", botUsername: "acme_smithers_bot" },
+    ]);
+    const view = render(<TelegramLinkSettings isAdmin={false} />);
+    await screen.findByText(/Scan this code/i);
+    return view;
+  }
+
+  // The example bubble is white in both themes, so its text needs fixed colors:
+  // the theme's orange is 1.94:1 on white in dark mode, gray-400 is 2.60:1.
+  it("keeps the example bubble readable in both themes", async () => {
+    await renderPairing();
+    await userEvent.click(screen.getByRole("button", { name: /I sent a message/i }));
+
+    const code = screen.getByText("ABC123XY", { selector: "span" });
+    expect(code).toHaveClass("text-orange-800");
+    expect(code).not.toHaveClass("text-primary-accent");
+    const bubble = screen.getByText(/access not configured/i).parentElement;
+    expect(bubble).toHaveClass("bg-white", "text-gray-500");
+  });
+
+  // A filled step must reach 3:1 against the card; bg-primary is 2.78:1 on white.
+  it("fills the step indicator with a color that stands out from the card", async () => {
+    const { container } = await renderPairing();
+    const bars = () => [...container.querySelectorAll(".h-1\\.5")];
+
+    expect(bars()[0]).toHaveClass("bg-primary-accent");
+    expect(bars()[1]).toHaveClass("bg-muted");
+    await userEvent.click(screen.getByRole("button", { name: /I sent a message/i }));
+    expect(bars()[1]).toHaveClass("bg-primary-accent");
+  });
+
   // White 12px text needs 4.5:1. On green-600 it is 3.22:1, on green-700 4.95:1.
   it("keeps the 'Linked' badge readable", async () => {
     global.fetch = mockFetch({ linked: true, channelUserId: "12345" }, []);
