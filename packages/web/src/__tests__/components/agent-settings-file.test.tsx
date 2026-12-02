@@ -9,12 +9,15 @@ vi.mock("@/components/markdown-editor", () => ({
     value,
     onChange,
     className,
+    placeholder,
   }: {
+    placeholder?: string;
     value: string;
     onChange: (v: string) => void;
     className?: string;
   }) => (
     <textarea
+      placeholder={placeholder}
       className={`font-mono ${className ?? ""}`}
       value={value}
       onChange={(e) => onChange(e.target.value)}
@@ -75,6 +78,20 @@ describe("AgentSettingsFile", () => {
       expect(link).toHaveAttribute("rel", expect.stringContaining("noopener"));
       // Should not include the legacy trailing arrow — uses the shared DocsLink convention.
       expect(link.textContent).not.toMatch(/→/);
+    });
+  });
+
+  describe("example guidance", () => {
+    it.each([
+      ["AGENTS.md", /HR policies/],
+      ["SOUL.md", /project manager/],
+    ] as const)("shows the %s example as a placeholder, not as content", (filename, example) => {
+      render(<AgentSettingsFile agentId="a" filename={filename} content="" onChange={vi.fn()} />);
+
+      const textarea = screen.getByRole("textbox") as HTMLTextAreaElement;
+      expect(textarea.placeholder).toMatch(example);
+      expect(textarea.placeholder).not.toContain("<!--");
+      expect(textarea).toHaveValue("");
     });
   });
 

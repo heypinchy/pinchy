@@ -161,7 +161,7 @@ describe("ensureWorkspace", () => {
     });
   });
 
-  it("should create SOUL.md with placeholder content when missing", () => {
+  it("should create an empty SOUL.md when missing, so no example reaches the prompt", () => {
     ensureWorkspace("agent-123");
 
     const soulCall = mockedWriteFileSync.mock.calls.find(
@@ -169,7 +169,7 @@ describe("ensureWorkspace", () => {
     );
     expect(soulCall).toBeDefined();
     expect(soulCall![0]).toBe("/openclaw-config/workspaces/agent-123/SOUL.md");
-    expect(soulCall![1]).toContain("Describe your agent's personality here");
+    expect(soulCall![1]).toBe("");
   });
 
   it("should not create USER.md placeholder", () => {
@@ -194,7 +194,7 @@ describe("ensureWorkspace", () => {
     expect(soulCall).toBeUndefined();
   });
 
-  it("should create AGENTS.md with placeholder content when missing", () => {
+  it("should create an empty AGENTS.md when missing, so no example reaches the prompt", () => {
     ensureWorkspace("agent-123");
 
     const agentsCall = mockedWriteFileSync.mock.calls.find(
@@ -202,7 +202,7 @@ describe("ensureWorkspace", () => {
     );
     expect(agentsCall).toBeDefined();
     expect(agentsCall![0]).toBe("/openclaw-config/workspaces/agent-123/AGENTS.md");
-    expect(agentsCall![1]).toContain("Define your agent's instructions here");
+    expect(agentsCall![1]).toBe("");
   });
 
   it("should not overwrite existing AGENTS.md", () => {

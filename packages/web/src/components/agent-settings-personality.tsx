@@ -3,6 +3,7 @@
 import { useState, useEffect, useRef } from "react";
 import { Button } from "@/components/ui/button";
 import { MarkdownEditor } from "@/components/markdown-editor";
+import { EDITOR_PLACEHOLDER } from "@/lib/workspace-file-guidance";
 import { Badge } from "@/components/ui/badge";
 import {
   AlertDialog,
@@ -199,6 +200,7 @@ export function AgentSettingsPersonality({
             </p>
             <MarkdownEditor
               label="Personality"
+              placeholder={EDITOR_PLACEHOLDER["SOUL.md"]}
               value={content}
               onChange={handleContentChange}
               className="min-h-[300px]"

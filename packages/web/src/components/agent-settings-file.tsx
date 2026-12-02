@@ -4,6 +4,7 @@ import { useState, useEffect, useRef } from "react";
 import { appendInstructionDraft } from "@/lib/instruction-handoff";
 import { MarkdownEditor } from "@/components/markdown-editor";
 import { DocsLink } from "@/components/docs-link";
+import { EDITOR_PLACEHOLDER } from "@/lib/workspace-file-guidance";
 
 type Filename = "SOUL.md" | "AGENTS.md";
 
@@ -76,6 +77,7 @@ export function AgentSettingsFile({
       <MarkdownEditor
         label={filename === "SOUL.md" ? "Personality" : "Instructions"}
         value={content}
+        placeholder={EDITOR_PLACEHOLDER[filename]}
         onChange={handleChange}
       />
     </div>
