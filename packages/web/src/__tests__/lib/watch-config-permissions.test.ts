@@ -62,11 +62,11 @@ function installFakeInotifywait(): void {
   writeExecutable(
     join(binDir, "inotifywait"),
     `#!/bin/bash
-offset=$(wc -c < '${eventsFile}' | tr -d ' ')
-printf '%s\\n' "$*" >> '${invocationsFile}'
+offset=$(wc -c < "$FAKE_EVENTS_FILE" | tr -d ' ')
+printf '%s\\n' "$*" >> "$FAKE_INVOCATIONS_FILE"
 echo "Setting up watches." >&2
 echo "Watches established." >&2
-exec tail -c +$((offset + 1)) -f '${eventsFile}'
+exec tail -c +$((offset + 1)) -f "$FAKE_EVENTS_FILE"
 `
   );
 }
@@ -74,11 +74,12 @@ exec tail -c +$((offset + 1)) -f '${eventsFile}'
 function startWatcher(env: Record<string, string> = {}): void {
   // Count fix passes by wrapping the real function, so every assertion about
   // repairs below goes through the real find/chmod logic.
+  // Paths reach bash as environment values, never spliced into the program.
   const program = `
-source '${SCRIPT}'
+source "$WATCH_TEST_SCRIPT"
 eval "$(declare -f fix_config_permissions | sed '1s/fix_config_permissions/real_fix_config_permissions/')"
-fix_config_permissions() { echo pass >> '${passesFile}'; real_fix_config_permissions; }
-on_secrets_written() { echo "$1" >> '${hookFile}'; }
+fix_config_permissions() { echo pass >> "$WATCH_TEST_PASSES_FILE"; real_fix_config_permissions; }
+on_secrets_written() { echo "$1" >> "$WATCH_TEST_HOOK_FILE"; }
 watch_config_permissions
 `;
   watcher = spawn("bash", ["-c", program], {
@@ -94,6 +95,11 @@ watch_config_permissions
       OPENCLAW_UID: String(process.getuid?.() ?? 0),
       CONFIG_PERMISSIONS_SAFETY_PASS_SECONDS: "60",
       CONFIG_PERMISSIONS_RESPAWN_SECONDS: "1",
+      WATCH_TEST_SCRIPT: SCRIPT,
+      WATCH_TEST_PASSES_FILE: passesFile,
+      WATCH_TEST_HOOK_FILE: hookFile,
+      FAKE_EVENTS_FILE: eventsFile,
+      FAKE_INVOCATIONS_FILE: invocationsFile,
       ...env,
     },
     detached: true,
@@ -340,7 +346,7 @@ describe("watch_config_permissions — when inotifywait fails", () => {
     writeExecutable(
       join(binDir, "inotifywait"),
       `#!/bin/bash
-printf '%s\\n' "$*" >> '${invocationsFile}'
+printf '%s\\n' "$*" >> "$FAKE_INVOCATIONS_FILE"
 echo "Couldn't initialize inotify." >&2
 exit 1
 `
