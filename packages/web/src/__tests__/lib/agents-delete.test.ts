@@ -14,7 +14,7 @@ vi.mock("@/db", () => {
       ]),
     }),
   });
-  const deleteMock = vi.fn().mockReturnValue({ where: vi.fn().mockResolvedValue(undefined) });
+  const deleteMock = vi.fn();
   const db: Record<string, unknown> = { update: updateMock, delete: deleteMock };
   // Runs the callback against the same mocks, so tx.update / tx.delete are
   // the db.update / db.delete each test configures.
@@ -45,9 +45,17 @@ import { regenerateOpenClawConfig } from "@/lib/openclaw-config";
 import { recalculateTelegramAllowStores } from "@/lib/telegram-allow-store";
 import { deleteWorkspace } from "@/lib/workspace";
 
+/** A `db.delete(table)` that matches no row. */
+function deletesNothing() {
+  return { where: vi.fn().mockReturnValue({ returning: vi.fn().mockResolvedValue([]) }) } as never;
+}
+
 describe("deleteAgent", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    // clearAllMocks keeps implementations: without the reset, a delete mock one
+    // test sets would still answer in the next.
+    vi.mocked(db.delete).mockReset().mockReturnValue(deletesNothing());
 
     // Re-wire the update mock after clearAllMocks
     vi.mocked(db.update).mockReturnValue({
@@ -157,7 +165,9 @@ describe("deleteAgent", () => {
 
     await expect(deleteAgent("agent-1", onDeleted)).rejects.toThrow("openclaw unreachable");
 
-    expect(onDeleted).toHaveBeenCalledWith(expect.objectContaining({ id: "agent-1" }));
+    expect(onDeleted).toHaveBeenCalledWith(expect.objectContaining({ id: "agent-1" }), {
+      channelLinksCleared: 0,
+    });
     expect(calls).toEqual(["onDeleted", "regen"]);
   });
 
@@ -180,6 +190,9 @@ describe("deleteAgent", () => {
 describe("deleteAgent — soft-delete", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    // clearAllMocks keeps implementations: without the reset, a delete mock one
+    // test sets would still answer in the next.
+    vi.mocked(db.delete).mockReset().mockReturnValue(deletesNothing());
 
     // Re-wire the update mock after clearAllMocks
     vi.mocked(db.update).mockReturnValue({
@@ -227,9 +240,6 @@ describe("deleteAgent — soft-delete", () => {
       }),
     };
     vi.mocked(db.update).mockReturnValueOnce(mockUpdate as never);
-    vi.mocked(db.delete).mockReturnValue({
-      where: vi.fn().mockResolvedValue(undefined),
-    } as never);
 
     await deleteAgent("agent-1");
 
@@ -265,7 +275,7 @@ describe("deleteAgent — soft-delete", () => {
     }) as never);
     vi.mocked(db.delete).mockImplementation(((table: unknown) => {
       if (insideTransaction) inTransaction.push(table);
-      return { where: vi.fn().mockResolvedValue(undefined) };
+      return deletesNothing();
     }) as never);
 
     await deleteAgent("agent-1");

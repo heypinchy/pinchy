@@ -906,6 +906,43 @@ describe("PATCH /api/integrations/[connectionId] — credential probe", () => {
       expect(credCall![0].detail.name).toBe("<email-redacted>");
     });
 
+    it("scrubs an email address from a changed description in the audit detail", async () => {
+      const described = { ...mockImapConnection, description: "Ask anna@example.com" };
+      mockSelectWhere.mockResolvedValue([described]);
+      mockUpdateSet.mockReturnValue({
+        where: vi.fn().mockReturnValue({
+          returning: vi
+            .fn()
+            .mockResolvedValue([{ ...described, description: "Ask bob@example.com" }]),
+        }),
+      });
+
+      const { PATCH } = await import("@/app/api/integrations/[connectionId]/route");
+
+      await PATCH(
+        makeRequest("/api/integrations/conn-imap-1", {
+          method: "PATCH",
+          body: JSON.stringify({ description: "Ask bob@example.com" }),
+        }),
+        { params: Promise.resolve({ connectionId: "conn-imap-1" }) }
+      );
+
+      // The connection itself keeps what the admin typed; only the row is scrubbed.
+      expect(mockUpdateSet).toHaveBeenCalledWith(
+        expect.objectContaining({ description: "Ask bob@example.com" })
+      );
+      expect(mockAppendAuditLog).toHaveBeenCalledWith(
+        expect.objectContaining({
+          eventType: "integration.updated",
+          detail: expect.objectContaining({
+            changes: {
+              description: { from: "Ask <email-redacted>", to: "Ask <email-redacted>" },
+            },
+          }),
+        })
+      );
+    });
+
     it("PATCH with a CR/LF senderName returns 400 and writes nothing", async () => {
       const { PATCH } = await import("@/app/api/integrations/[connectionId]/route");
 
