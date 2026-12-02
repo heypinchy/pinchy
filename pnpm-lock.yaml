@@ -39,7 +39,7 @@ overrides:
   js-yaml@>=4.0.0 <4.3.2: '>=4.3.2 <5'
   body-parser@>=2.0.0 <2.4.0: '>=2.4.0 <3'
   '@babel/core@>=7.0.0 <7.29.6': '>=7.29.6'
-  tar@>=7.0.0 <7.5.21: '>=7.5.21'
+  tar@>=7.0.0 <7.5.24: '>=7.5.24 <8'
   sharp@<0.35.5: '>=0.35.5 <0.36'
   '@hono/node-server@<2.1.6': '>=2.1.6 <3'
   nanoid@>=3.0.0 <3.3.17: '>=3.3.17 <4'
@@ -7380,12 +7380,8 @@ packages:
     resolution: {integrity: sha512-ujeqbceABgwMZxEJnk2HDY2DlnUZ+9oEcb1KzTVfYHio0UE6dG71n60d8D2I4qNvleWrrXpmjpt7vZeF1LnMZQ==}
     engines: {node: '>=6'}
 
-  tar@7.5.22:
-    resolution: {integrity: sha512-MFO/QzvtAOmJbkhOaCTvbGcFN9L9b+JunIsDwaKljSOdcLMea3NJ1k9Usz/rjdfSXTq4dfzfeS7W4p4YOAAHeA==}
-    engines: {node: '>=18'}
-
-  tar@7.5.23:
-    resolution: {integrity: sha512-lkukzdoGngZHJZXxW4S/E4Fp9ghTDlyZXrQGRNoJ/LXvDKcXUTq2sg5yQe74po7Voea6n/IN09+wE/QvJMiifA==}
+  tar@7.5.24:
+    resolution: {integrity: sha512-to/OxuCk5DeVONcjjODT7aeoRq5NIPPlfPc0tNML+wLlnf6u5BcJz97Uukv3pT3jzorkFhUevylkAiBr+ZmV2w==}
     engines: {node: '>=18'}
 
   thread-stream@4.2.0:
@@ -9356,7 +9352,7 @@ snapshots:
       '@openclaw/fs-safe-linux-x64-musl': 0.8.1
       '@openclaw/fs-safe-win32-x64-msvc': 0.8.1
       jszip: 3.10.1
-      tar: 7.5.22
+      tar: 7.5.24
 
   '@openclaw/proxyline@0.3.7(undici@8.12.2)':
     dependencies:
@@ -11609,7 +11605,7 @@ snapshots:
       node-api-headers: 1.9.0
       rc: 1.2.8
       semver: 7.8.6
-      tar: 7.5.23
+      tar: 7.5.24
       url-join: 4.0.1
       which: 6.0.1
       yargs: 17.7.3
@@ -14236,7 +14232,7 @@ snapshots:
       quickjs-wasi: 3.5.0
       rastermill: 0.3.2
       semver: 7.8.5
-      tar: 7.5.22
+      tar: 7.5.24
       tree-sitter-bash: 0.25.1
       tslog: 4.11.0
       typebox: 1.3.18
@@ -15329,15 +15325,7 @@ snapshots:
       inherits: 2.0.4
       readable-stream: 3.6.2
 
-  tar@7.5.22:
-    dependencies:
-      '@isaacs/fs-minipass': 4.0.1
-      chownr: 3.0.0
-      minipass: 7.1.3
-      minizlib: 3.1.0
-      yallist: 5.0.0
-
-  tar@7.5.23:
+  tar@7.5.24:
     dependencies:
       '@isaacs/fs-minipass': 4.0.1
       chownr: 3.0.0
