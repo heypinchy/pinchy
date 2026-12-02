@@ -3,12 +3,11 @@ import { requireAdmin } from "@/lib/api-auth";
 import { db } from "@/db";
 import { users, agents, sessions } from "@/db/schema";
 import { eq, and, count, isNull } from "drizzle-orm";
-import { regenerateOpenClawConfig } from "@/lib/openclaw-config";
 import { deleteWorkspace } from "@/lib/workspace";
 import { softDeleteAgentRows } from "@/lib/agent-soft-delete";
 import { summarizeListForAudit } from "@/lib/audit-list-summary";
 import { applyTelegramRemoval } from "@/lib/telegram-access";
-import { recalculateTelegramAllowStores } from "@/lib/telegram-allow-store";
+import { applyTelegramAccessChange } from "@/lib/telegram-access-change";
 import { parseRequestBody } from "@/lib/api-validation";
 import { updateUserSchema } from "@/lib/schemas/users";
 import { getUserSocketRegistry } from "@/server/user-sockets";
@@ -71,11 +70,9 @@ export async function PATCH(
   });
 
   // Telegram routing depends on the role while members may not use a personal
-  // agent: a member gets no peer binding (openclaw-config/build.ts). Rebuild
-  // the bindings with the allow stores, or a promoted member is allowed in
-  // with no binding and lands on whatever agent OpenClaw picks for them.
-  await regenerateOpenClawConfig();
-  await recalculateTelegramAllowStores();
+  // agent: a member gets no peer binding (openclaw-config/build.ts). So the
+  // bindings are rebuilt together with the allow stores.
+  await applyTelegramAccessChange();
 
   return NextResponse.json({ success: true });
 }
