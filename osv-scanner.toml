@@ -40,6 +40,13 @@
 # the /opt/pinchy-*-deps bundles (npm install of each plugin's package.json) —
 # a scan here says nothing about those.
 #
+# Second case, 2026-12-01 wave, openclaw@2026.9.2: dist/worker/worker.mjs (the
+# bundle openclaw ships to worker environments) inlines ws, tar and minimatch.
+# It carries no `//#region` markers, so the grep above does not list it. The ws
+# override (GHSA-37g9-w4hg-h9qr, fixed 8.23.0) reaches every dist file that
+# imports ws, which is the gateway itself, and not that bundle. Re-check on every
+# OpenClaw bump.
+#
 # MAL-2026-3432, GHSA-w5hq-g745-h8pq (uuid) and GHSA-q8mj-m7cp-5q26 (qs) were
 # dropped 2026-07-21, and GHSA-v2v4-37r5-5v8g (with MAL-2026-3432 as its alias)
 # on 2026-10-17: osv-scanner reported each of them as UNUSED (fail-on-unused) —
@@ -96,6 +103,34 @@
 id = "GHSA-g3hv-75wg-m249"
 ignoreUntil = 2026-12-15
 reason = "minimatch >=7.0.0 <11.0.1 (resolved 10.2.6), globparts amplification in firstPhasePreProcess() at optimizationLevel >= 2 (medium); fixed only in 11.0.1, outside the exact version openclaw pins. openclaw is the only route: it imports minimatch and calls it at the default optimizationLevel 1 with config- and code-authored tool-policy and model-id patterns. No request-supplied pattern reaches it."
+
+# Same package, same exact pin, same route: minimatch GHSA-c859-jr93-m5j4 (medium,
+# fixed 11.0.8, published with the 2026-12-01 wave). It is in minimatch.escape()
+# alone. openclaw calls minimatch(), minimatch.match() and new Minimatch(), never
+# escape(); the copies inlined in dist/worker/worker.mjs define and export it
+# without a caller. Below the `pnpm audit --audit-level=high` threshold, so no
+# `ignoreGhsas` mirror.
+
+[[IgnoredVulns]]
+id = "GHSA-c859-jr93-m5j4"
+ignoreUntil = 2027-01-15
+reason = "minimatch >=7.4.0 <11.0.8 (resolved 10.2.6), defect in minimatch.escape() (medium); fixed only in 11.0.8, outside the exact version openclaw pins. openclaw is the only route: it calls minimatch(), minimatch.match() and new Minimatch(), never escape(), and the copies inlined in its dist/worker/worker.mjs export escape() without a caller."
+
+# tar GHSA-25mm-r35j-6hgm (high, >=7.5.22 <8.0.0). The fix exists only in 8.x,
+# days old on 2026-12-01 and outside what both dependents declare (openclaw pins
+# 7.5.22 exactly, cmake-js ^7). Holding tar at 7.5.21 would silence both scanners
+# without changing the code: its unpacker is the same as 7.5.22's, so do not
+# reach for that.
+#
+# Reachability: the defect is in the synchronous unpacker fed as a stream, i.e.
+# UnpackSync or tar.x({ sync: true }) without `file`. Every extraction on the two
+# routes is asynchronous. `pnpm audit --audit-level=high --prod` fails on it, so
+# the id is mirrored in `pnpm.auditConfig.ignoreGhsas`; drop both together.
+
+[[IgnoredVulns]]
+id = "GHSA-25mm-r35j-6hgm"
+ignoreUntil = 2027-01-15
+reason = "tar >=7.5.22 <8.0.0 (resolved 7.5.22 and 7.5.23), synchronous stream extraction only (high); fixed only in 8.0.0, outside every dependent's declared range. Routes: openclaw (runtime image; backup, project import, worker-bundle and bootstrap extraction) and its @openclaw/fs-safe archive reader, both with the asynchronous tar.x/tar.extract; node-llama-cpp > cmake-js, whose downloader extracts asynchronously. None uses UnpackSync or sync: true, and no Pinchy source imports tar."
 
 # A docs-build-only advisory whose fix exists only in a major the consuming
 # package does not declare. Overriding past the declared range was tried (#1222)
