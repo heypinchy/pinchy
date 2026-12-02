@@ -68,6 +68,7 @@ export function AgentTelegramSettings({
   const { triggerRestart } = useRestart();
   const [config, setConfig] = useState<TelegramConfig | null>(null);
   const [loading, setLoading] = useState(true);
+  const [loadFailed, setLoadFailed] = useState(false);
   const [botToken, setBotToken] = useState("");
   const [saving, setSaving] = useState(false);
   const [removing, setRemoving] = useState(false);
@@ -87,12 +88,14 @@ export function AgentTelegramSettings({
   const fetchConfig = useCallback(async () => {
     try {
       const res = await fetch(`/api/agents/${agentId}/channels/telegram`);
-      if (res.ok) {
-        const data = await res.json();
-        setConfig(data);
+      if (!res.ok) {
+        setLoadFailed(true);
+        return;
       }
+      setConfig(await res.json());
+      setLoadFailed(false);
     } catch {
-      setConfig({ configured: false });
+      setLoadFailed(true);
     } finally {
       setLoading(false);
     }
@@ -110,9 +113,10 @@ export function AgentTelegramSettings({
 
   // Poll live channel health so a degraded Telegram poller (e.g. a
   // cross-environment getUpdates-409 conflict) surfaces here, not only in the
-  // audit log. Only while a bot is configured for this agent.
+  // audit log. Only while a bot is configured for this agent, and not for a
+  // non-admin owner: the snapshot is admin-only and every poll would be refused.
   useEffect(() => {
-    if (!config?.configured) return;
+    if (!config?.configured || isAdmin === false) return;
     let cancelled = false;
     const poll = async () => {
       try {
@@ -145,7 +149,7 @@ export function AgentTelegramSettings({
       cancelled = true;
       clearInterval(id);
     };
-  }, [config?.configured, agentId]);
+  }, [config?.configured, agentId, isAdmin]);
 
   async function handleConnect() {
     if (!botToken.trim()) return;
@@ -212,9 +216,50 @@ export function AgentTelegramSettings({
   // normal connect form takes over.
   const conflictDisabled = isConfigured && config?.conflictDisabled === true && !showReconnectForm;
 
+  const disconnectDialog = (
+    <AlertDialog>
+      <AlertDialogTrigger asChild>
+        <Button
+          type="button"
+          variant="ghost"
+          className="text-destructive hover:text-destructive"
+          disabled={removing}
+        >
+          {removing ? "Disconnecting..." : "Disconnect"}
+        </Button>
+      </AlertDialogTrigger>
+      <AlertDialogContent>
+        <AlertDialogHeader>
+          <AlertDialogTitle>Disconnect Telegram bot?</AlertDialogTitle>
+          <AlertDialogDescription>
+            {isSmithers
+              ? "This will disconnect Pinchy's main Telegram bot for everyone who chats with their own Smithers through it, not just for you."
+              : "This will remove the Telegram bot connection for this agent. Users will no longer be able to chat with the agent via Telegram."}{" "}
+            If this is the last Telegram bot, everyone&apos;s account link is removed too.
+          </AlertDialogDescription>
+        </AlertDialogHeader>
+        <AlertDialogFooter>
+          <AlertDialogCancel>Cancel</AlertDialogCancel>
+          <AlertDialogAction variant="destructive" onClick={handleDisconnect}>
+            Disconnect
+          </AlertDialogAction>
+        </AlertDialogFooter>
+      </AlertDialogContent>
+    </AlertDialog>
+  );
+
   const content = (
     <div className="space-y-4">
-      {conflictDisabled ? (
+      {loadFailed ? (
+        <div className="space-y-3">
+          <p role="alert" className="text-sm text-destructive">
+            We couldn&apos;t load this agent&apos;s Telegram settings.
+          </p>
+          <Button type="button" variant="outline" onClick={() => void fetchConfig()}>
+            Try again
+          </Button>
+        </div>
+      ) : conflictDisabled ? (
         <div className="space-y-3">
           <div className="flex items-center gap-2">
             <TriangleAlert className="size-5 text-destructive shrink-0" />
@@ -222,12 +267,18 @@ export function AgentTelegramSettings({
             {config?.hint && <Badge variant="secondary">····{config.hint}</Badge>}
           </div>
           <p className="text-sm text-muted-foreground">
-            This bot token is being polled by another deployment. Reconnect once you&apos;ve stopped
-            it there or switched to a separate token.
+            {isAdmin === false
+              ? "This bot token is being polled by another deployment. You'd need admin rights to reconnect it yourself, but you can disconnect it."
+              : "This bot token is being polled by another deployment. Reconnect once you've stopped it there or switched to a separate token."}
           </p>
-          <Button type="button" onClick={() => setShowReconnectForm(true)}>
-            Reconnect
-          </Button>
+          <div className="flex items-center gap-2">
+            {isAdmin !== false && (
+              <Button type="button" onClick={() => setShowReconnectForm(true)}>
+                Reconnect
+              </Button>
+            )}
+            {disconnectDialog}
+          </div>
         </div>
       ) : mainBotMissing ? (
         <div className="space-y-4 text-center py-6">
@@ -274,37 +325,18 @@ export function AgentTelegramSettings({
               Token ending in ····{config.hint}
             </p>
           )}
-          <AlertDialog>
-            <AlertDialogTrigger asChild>
-              <Button
-                type="button"
-                variant="ghost"
-                className="text-destructive hover:text-destructive"
-                disabled={removing}
-              >
-                {removing ? "Disconnecting..." : "Disconnect"}
-              </Button>
-            </AlertDialogTrigger>
-            <AlertDialogContent>
-              <AlertDialogHeader>
-                <AlertDialogTitle>Disconnect Telegram bot?</AlertDialogTitle>
-                <AlertDialogDescription>
-                  This will remove the Telegram bot connection for this agent. Users will no longer
-                  be able to chat with the agent via Telegram.
-                </AlertDialogDescription>
-              </AlertDialogHeader>
-              <AlertDialogFooter>
-                <AlertDialogCancel>Cancel</AlertDialogCancel>
-                <AlertDialogAction variant="destructive" onClick={handleDisconnect}>
-                  Disconnect
-                </AlertDialogAction>
-              </AlertDialogFooter>
-            </AlertDialogContent>
-          </AlertDialog>
+          {disconnectDialog}
         </>
       ) : isAdmin === false ? (
         <p className="text-sm text-muted-foreground">
-          This agent&apos;s Telegram bot isn&apos;t connected. Ask an administrator to set it up.
+          This agent has no Telegram bot of its own. To chat with it on Telegram,{" "}
+          <Link
+            href="/settings?tab=telegram"
+            className="text-primary-accent underline hover:no-underline"
+          >
+            link your account
+          </Link>{" "}
+          to the main bot. If Telegram isn&apos;t set up yet, ask an administrator.
         </p>
       ) : (
         <>

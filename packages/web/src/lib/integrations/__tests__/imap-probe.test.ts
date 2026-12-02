@@ -187,7 +187,7 @@ describe("imap-probe", () => {
       }
     );
 
-    it("disables encryption for security 'none'", async () => {
+    it("demands no encryption for security 'none'", async () => {
       await testImapLogin({ ...input, security: "none", imapPort: 143 });
 
       expect(ImapFlowMock).toHaveBeenCalledWith(
@@ -259,7 +259,7 @@ describe("imap-probe", () => {
   });
 
   describe("tlsModeForPort", () => {
-    it("disables all encryption for security 'none' regardless of port", () => {
+    it("demands no encryption for security 'none' regardless of port", () => {
       expect(tlsModeForPort(993, "none")).toEqual({ secure: false, requireTLS: false });
       expect(tlsModeForPort(587, "none")).toEqual({ secure: false, requireTLS: false });
       expect(tlsModeForPort(465, "none")).toEqual({ secure: false, requireTLS: false });
@@ -326,7 +326,7 @@ describe("imap-probe", () => {
       );
     });
 
-    it("disables encryption for security 'none'", async () => {
+    it("demands no encryption for security 'none'", async () => {
       await testSmtpVerify({ ...input, security: "none", smtpPort: 25 });
 
       expect(createTransportMock).toHaveBeenCalledWith(
@@ -464,6 +464,16 @@ describe("imap-probe", () => {
         ""
       );
       expect(classifyProbeError(failure).code).toBe("refused");
+    });
+
+    it.each([
+      ["imapflow", { code: "CERT_HAS_EXPIRED" }],
+      // nodemailer puts its own code over the certificate's.
+      ["nodemailer", { code: "ESOCKET", originalCode: "CERT_HAS_EXPIRED" }],
+    ])("names a refused certificate and its reason (%s)", (_n, codes) => {
+      const failure = Object.assign(new Error("certificate has expired"), codes);
+      expect(classifyProbeError(failure).code).toBe("tls");
+      expect(classifyProbeError(failure).message).toMatch(/certificate \(CERT_HAS_EXPIRED\)/);
     });
 
     it.each([

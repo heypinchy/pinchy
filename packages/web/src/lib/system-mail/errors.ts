@@ -24,5 +24,10 @@ export function classifyMailError(error: unknown): string {
   if (e.code === "ETLS") {
     return "Could not establish a secure connection — check the encryption setting";
   }
-  return classifyProbeError(error).message;
+  const message = classifyProbeError(error).message;
+  // The shared diagnosis names the IMAP form's "Security" field; on Email
+  // delivery the same choice is labelled "Encryption".
+  return message === "Could not establish a secure connection — check the security setting"
+    ? "Could not establish a secure connection — check the encryption setting"
+    : message;
 }

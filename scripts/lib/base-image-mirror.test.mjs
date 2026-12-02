@@ -21,6 +21,7 @@ import {
   commands,
   isBuildPushAction,
 } from "./docker-rebuild-disk.mjs";
+import { COMPOSE_UP_SCRIPT } from "./ci-compose-up.mjs";
 
 // Base images are named `mirror.gcr.io/library/…` in every Dockerfile, and a
 // registry named that way has no fallback of its own: on 2026-12-01 a single
@@ -103,12 +104,17 @@ const usesAction = (step, action) =>
   typeof step.uses === "string" &&
   step.uses.trim().replace(/^\.\//, "").replace(/\/$/, "") === action;
 
-/** A step that builds an image through the Docker daemon. */
+/**
+ * A step that builds an image through the Docker daemon. The retry script
+ * counts with or without `--build`: its `compose create` builds what is missing.
+ */
 const buildsWithDaemon = (step) =>
   isBuildPushAction(step) ||
   commands(step).some(
     (cmd) =>
-      DOCKER_BUILD.test(cmd) || (COMPOSE.test(cmd) && COMPOSE_BUILD.test(cmd)),
+      DOCKER_BUILD.test(cmd) ||
+      cmd.includes(COMPOSE_UP_SCRIPT) ||
+      (COMPOSE.test(cmd) && COMPOSE_BUILD.test(cmd)),
   );
 
 /**
@@ -169,6 +175,13 @@ test("a job that builds with the daemon is reported unless docker-mirror ran fir
       ),
     }),
     [],
+  );
+  assert.deepEqual(
+    jobsBuildingWithoutPrePull({
+      "a.yml": job({ run: "bash scripts/ci-compose-up.sh -f x.yml" }),
+    }),
+    ["a.yml:build"],
+    "the retry script's `compose create` builds missing images without --build",
   );
   assert.deepEqual(
     jobsBuildingWithoutPrePull({ "a.yml": job({ run: "docker build ." }) }),

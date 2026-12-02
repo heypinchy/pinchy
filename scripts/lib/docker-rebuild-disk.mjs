@@ -19,12 +19,12 @@ import { parse } from "yaml";
 // What counts as a Pinchy build:
 // - `docker build` / `docker buildx build`: every Dockerfile this repo builds
 //   that way is a root Dockerfile, so all of them count.
-// - `docker compose … --build` / `docker compose … build`: only if one of the
-//   `-f` files gives a service a `build:` whose context is the repo root. The
-//   mocks build from their own directories and are a few MB; counting them
-//   would flag screenshots.yml's fake-ollama. A `-f` that is not a literal
-//   path (`$COMPOSE_FILES`) cannot be read, so it counts — unreadable input
-//   fails loud rather than passing.
+// - `docker compose … --build` / `docker compose … build`, or `--build` handed
+//   to ci-compose-up.sh: only if one of the `-f` files gives a service a
+//   `build:` whose context is the repo root. The mocks build from their own
+//   directories and are a few MB; counting them would flag screenshots.yml's
+//   fake-ollama. A `-f` that is not a literal path (`$COMPOSE_FILES`) cannot be
+//   read, so it counts — unreadable input fails loud rather than passing.
 // - `docker/build-push-action`: a build, but it holds an image in the local
 //   store only with `load: true`; a pushed image never lands there.
 //
@@ -75,27 +75,81 @@ export function commands(step) {
 }
 
 export const DOCKER_BUILD = /\bdocker\s+(?:buildx\s+)?build\b/;
-export const COMPOSE = /\bdocker\s+compose\b/;
+export const COMPOSE = /\bdocker\s+compose\b|\bci-compose-up\.sh\b/;
 export const COMPOSE_BUILD = /\s(?:--build|build)(?![\w-])/;
 const PULL = /\bdocker\s+pull\b|\bdocker\s+compose\b.*\spull\b/;
 
-/** The `-f`/`--file` arguments of a compose command, as written. */
-export function composeFiles(command) {
-  const files = [];
-  const re = /(?:^|\s)(?:-f|--file)(?:\s+|=)("[^"]*"|'[^']*'|\S+)/g;
-  for (const m of command.matchAll(re))
-    files.push(m[1].replace(/^["']|["']$/g, ""));
-  if (files.length > 0) return files;
-  // No -f: the default file — unless the files arrive through a variable
-  // (`docker compose $COMPOSE_FILES up`), which cannot be read here.
-  return command.includes("$") ? ["$unresolved"] : ["docker-compose.yml"];
-}
+// Global compose options that take their value as the next word.
+const VALUE_OPTIONS = new Set([
+  "-f",
+  "--file",
+  "-p",
+  "--project-name",
+  "--profile",
+  "--env-file",
+  "--project-directory",
+  "--ansi",
+  "--parallel",
+  "-c",
+  "--context",
+]);
+
+const unquote = (word) => word.replace(/^["']|["']$/g, "");
 
 /**
- * True if any service in the compose files builds from the repo root.
- * `readFile(path)` returns the file's text, or null if it does not exist.
+ * Reads `docker compose <global options> <subcommand> …`: the subcommand is
+ * the first word that is neither a global option nor its value. `files` are
+ * the `-f`/`--file` values among the global options, and `unresolved` is true
+ * when a variable stands among them in place of a file list
+ * (`docker compose $COMPOSE_FILES up`). Words after the subcommand are its
+ * own arguments (`exec pinchy tail -f log`, `up --wait-timeout "$T"`) and say
+ * nothing about the files. Null if the command has no `docker compose`.
  */
-export function composeBuildsRootImage(files, readFile) {
+export function composeSubcommand(command) {
+  const start = command.search(/\bdocker\s+compose\b/);
+  if (start < 0) return null;
+  const words = command
+    .slice(start)
+    .match(/"[^"]*"|'[^']*'|\S+/g)
+    .slice(2);
+  const files = [];
+  let unresolved = false;
+  for (let i = 0; i < words.length; i++) {
+    const word = words[i];
+    if (VALUE_OPTIONS.has(word)) {
+      if (/^(?:-f|--file)$/.test(word) && words[i + 1] !== undefined)
+        files.push(unquote(words[i + 1]));
+      i++;
+    } else if (/^(?:-f|--file)=/.test(word)) {
+      files.push(unquote(word.replace(/^[^=]*=/, "")));
+    } else if (unquote(word).startsWith("$")) {
+      unresolved = true;
+    } else if (!word.startsWith("-")) {
+      return { subcommand: word, files, unresolved };
+    }
+  }
+  return { subcommand: null, files, unresolved };
+}
+
+/** The `-f`/`--file` arguments of a compose command, as written. */
+export function composeFiles(command) {
+  const parsed = composeSubcommand(command);
+  if (parsed === null) {
+    // Not `docker compose` itself (the retry script takes the same -f flags).
+    const files = [];
+    const re = /(?:^|\s)(?:-f|--file)(?:\s+|=)("[^"]*"|'[^']*'|\S+)/g;
+    for (const m of command.matchAll(re)) files.push(unquote(m[1]));
+    if (files.length > 0) return files;
+    return command.includes("$") ? ["$unresolved"] : ["docker-compose.yml"];
+  }
+  // No -f: the default file — unless the files arrive through a variable,
+  // which cannot be read here.
+  if (parsed.files.length > 0) return parsed.files;
+  return parsed.unresolved ? ["$unresolved"] : ["docker-compose.yml"];
+}
+
+/** True if any `build:` context in the compose files satisfies `matches`. */
+function someBuildContext(files, readFile, matches) {
   for (const file of files) {
     if (file.includes("$")) return true; // cannot resolve — count it
     const text = readFile(file);
@@ -108,11 +162,24 @@ export function composeBuildsRootImage(files, readFile) {
       if (build === undefined || build === null) continue;
       const context =
         typeof build === "string" ? build : (build.context ?? ".");
-      if (posix.normalize(String(context)).replace(/\/$/, "") === ".")
+      if (matches(posix.normalize(String(context)).replace(/\/$/, "")))
         return true;
     }
   }
   return false;
+}
+
+/**
+ * True if any service in the compose files builds from the repo root.
+ * `readFile(path)` returns the file's text, or null if it does not exist.
+ */
+export function composeBuildsRootImage(files, readFile) {
+  return someBuildContext(files, readFile, (context) => context === ".");
+}
+
+/** True if any service builds from a directory of its own (the E2E mocks). */
+export function composeBuildsMockImage(files, readFile) {
+  return someBuildContext(files, readFile, (context) => context !== ".");
 }
 
 /** True if the step builds a Pinchy image. */
@@ -211,6 +278,20 @@ export function rebuildDiskProblems(file, text, readFile) {
     });
   }
   return problems;
+}
+
+/** Every shell command of every step, with where it sits. */
+export function workflowCommands(file, text) {
+  return stepsByJob(parseWorkflow(file, text)).flatMap(([job, steps]) =>
+    steps.flatMap((step, index) =>
+      commands(step).map((command) => ({
+        job,
+        index,
+        label: label(step),
+        command,
+      })),
+    ),
+  );
 }
 
 /** Names of the jobs that build a Pinchy image, for the corpus check. */

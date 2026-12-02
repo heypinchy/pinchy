@@ -1825,7 +1825,7 @@ jobs:
 
       - name: Start test stack with mock Odoo (CI — pre-built images)
         if: needs.build-image.result == 'success'
-        run: docker compose -f docker-compose.yml -f docker-compose.e2e.yml -f docker-compose.odoo-test.yml up -d
+        run: bash scripts/ci-compose-up.sh -f docker-compose.yml -f docker-compose.e2e.yml -f docker-compose.odoo-test.yml
         env:
           PINCHY_IMAGE: ${{ needs.build-image.outputs.pinchy-image }}
           OPENCLAW_IMAGE: ${{ needs.build-image.outputs.openclaw-image }}
@@ -1834,7 +1834,7 @@ jobs:
 
       - name: Start test stack with mock Odoo (fork PR fallback — local build)
         if: needs.build-image.result == 'skipped'
-        run: docker compose -f docker-compose.yml -f docker-compose.e2e.yml -f docker-compose.odoo-test.yml up --build -d
+        run: bash scripts/ci-compose-up.sh --build -f docker-compose.yml -f docker-compose.e2e.yml -f docker-compose.odoo-test.yml
         env:
           BETTER_AUTH_SECRET: ci-test-secret-not-for-production
           ENCRYPTION_KEY: 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
@@ -1952,7 +1952,7 @@ jobs:
 
       - name: Start test stack with mock Brave (CI — pre-built images)
         if: needs.build-image.result == 'success'
-        run: docker compose -f docker-compose.yml -f docker-compose.e2e.yml -f docker-compose.web-test.yml up -d
+        run: bash scripts/ci-compose-up.sh -f docker-compose.yml -f docker-compose.e2e.yml -f docker-compose.web-test.yml
         env:
           PINCHY_IMAGE: ${{ needs.build-image.outputs.pinchy-image }}
           OPENCLAW_IMAGE: ${{ needs.build-image.outputs.openclaw-image }}
@@ -1961,7 +1961,7 @@ jobs:
 
       - name: Start test stack with mock Brave (fork PR fallback — local build)
         if: needs.build-image.result == 'skipped'
-        run: docker compose -f docker-compose.yml -f docker-compose.e2e.yml -f docker-compose.web-test.yml up --build -d
+        run: bash scripts/ci-compose-up.sh --build -f docker-compose.yml -f docker-compose.e2e.yml -f docker-compose.web-test.yml
         env:
           BETTER_AUTH_SECRET: ci-test-secret-not-for-production
           ENCRYPTION_KEY: 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
@@ -2081,7 +2081,7 @@ jobs:
 
       - name: Start test stack with mock Gmail (CI — pre-built images)
         if: needs.build-image.result == 'success'
-        run: docker compose -f docker-compose.yml -f docker-compose.e2e.yml -f docker-compose.email-test.yml up -d
+        run: bash scripts/ci-compose-up.sh -f docker-compose.yml -f docker-compose.e2e.yml -f docker-compose.email-test.yml
         env:
           PINCHY_IMAGE: ${{ needs.build-image.outputs.pinchy-image }}
           OPENCLAW_IMAGE: ${{ needs.build-image.outputs.openclaw-image }}
@@ -2090,7 +2090,7 @@ jobs:
 
       - name: Start test stack with mock Gmail (fork PR fallback — local build)
         if: needs.build-image.result == 'skipped'
-        run: docker compose -f docker-compose.yml -f docker-compose.e2e.yml -f docker-compose.email-test.yml up --build -d
+        run: bash scripts/ci-compose-up.sh --build -f docker-compose.yml -f docker-compose.e2e.yml -f docker-compose.email-test.yml
         env:
           BETTER_AUTH_SECRET: ci-test-secret-not-for-production
           ENCRYPTION_KEY: 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
@@ -2215,7 +2215,7 @@ jobs:
 
       - name: Start test stack with GreenMail (CI — pre-built images)
         if: needs.build-image.result == 'success'
-        run: docker compose -f docker-compose.yml -f docker-compose.e2e.yml -f docker-compose.imap-test.yml up -d
+        run: bash scripts/ci-compose-up.sh -f docker-compose.yml -f docker-compose.e2e.yml -f docker-compose.imap-test.yml
         env:
           PINCHY_IMAGE: ${{ needs.build-image.outputs.pinchy-image }}
           OPENCLAW_IMAGE: ${{ needs.build-image.outputs.openclaw-image }}
@@ -2224,7 +2224,7 @@ jobs:
 
       - name: Start test stack with GreenMail (fork PR fallback — local build)
         if: needs.build-image.result == 'skipped'
-        run: docker compose -f docker-compose.yml -f docker-compose.e2e.yml -f docker-compose.imap-test.yml up --build -d
+        run: bash scripts/ci-compose-up.sh --build -f docker-compose.yml -f docker-compose.e2e.yml -f docker-compose.imap-test.yml
         env:
           BETTER_AUTH_SECRET: ci-test-secret-not-for-production
           ENCRYPTION_KEY: 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
@@ -2345,7 +2345,7 @@ jobs:
 
       - name: Start test stack with mock MCP server (CI — pre-built images)
         if: needs.build-image.result == 'success'
-        run: docker compose -f docker-compose.yml -f docker-compose.e2e.yml -f docker-compose.mcp-test.yml up -d
+        run: bash scripts/ci-compose-up.sh -f docker-compose.yml -f docker-compose.e2e.yml -f docker-compose.mcp-test.yml
         env:
           PINCHY_IMAGE: ${{ needs.build-image.outputs.pinchy-image }}
           OPENCLAW_IMAGE: ${{ needs.build-image.outputs.openclaw-image }}
@@ -2354,7 +2354,7 @@ jobs:
 
       - name: Start test stack with mock MCP server (fork PR fallback — local build)
         if: needs.build-image.result == 'skipped'
-        run: docker compose -f docker-compose.yml -f docker-compose.e2e.yml -f docker-compose.mcp-test.yml up --build -d
+        run: bash scripts/ci-compose-up.sh --build -f docker-compose.yml -f docker-compose.e2e.yml -f docker-compose.mcp-test.yml
         env:
           BETTER_AUTH_SECRET: ci-test-secret-not-for-production
           ENCRYPTION_KEY: 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
@@ -2499,7 +2499,7 @@ jobs:
 
       - name: Start test stack with mock LLM providers (CI — pre-built images)
         if: needs.build-image.result == 'success'
-        run: docker compose $COMPOSE_FILES up -d
+        run: bash scripts/ci-compose-up.sh $COMPOSE_FILES
         env:
           PINCHY_IMAGE: ${{ needs.build-image.outputs.pinchy-image }}
           OPENCLAW_IMAGE: ${{ needs.build-image.outputs.openclaw-image }}
@@ -2508,7 +2508,7 @@ jobs:
 
       - name: Start test stack with mock LLM providers (fork PR fallback — local build)
         if: needs.build-image.result == 'skipped'
-        run: docker compose $COMPOSE_FILES up --build -d
+        run: bash scripts/ci-compose-up.sh --build $COMPOSE_FILES
         env:
           BETTER_AUTH_SECRET: ci-test-secret-not-for-production
           ENCRYPTION_KEY: 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
@@ -2648,7 +2648,7 @@ jobs:
 
       - name: Start test stack with mock Telegram (CI — pre-built images)
         if: needs.build-image.result == 'success'
-        run: docker compose -f docker-compose.yml -f docker-compose.e2e.yml -f docker-compose.test.yml up -d
+        run: bash scripts/ci-compose-up.sh -f docker-compose.yml -f docker-compose.e2e.yml -f docker-compose.test.yml
         env:
           PINCHY_IMAGE: ${{ needs.build-image.outputs.pinchy-image }}
           OPENCLAW_IMAGE: ${{ needs.build-image.outputs.openclaw-image }}
@@ -2657,7 +2657,7 @@ jobs:
 
       - name: Start test stack with mock Telegram (fork PR fallback — local build)
         if: needs.build-image.result == 'skipped'
-        run: docker compose -f docker-compose.yml -f docker-compose.e2e.yml -f docker-compose.test.yml up --build -d
+        run: bash scripts/ci-compose-up.sh --build -f docker-compose.yml -f docker-compose.e2e.yml -f docker-compose.test.yml
         env:
           BETTER_AUTH_SECRET: ci-test-secret-not-for-production
           ENCRYPTION_KEY: 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
@@ -3011,14 +3011,14 @@ jobs:
 
       - name: Start eval stack (CI — pre-built images)
         if: needs.build-image.result == 'success'
-        run: docker compose -f docker-compose.yml -f docker-compose.e2e.yml -f docker-compose.eval.yml up -d
+        run: bash scripts/ci-compose-up.sh -f docker-compose.yml -f docker-compose.e2e.yml -f docker-compose.eval.yml
         env:
           PINCHY_IMAGE: ${{ needs.build-image.outputs.pinchy-image }}
           OPENCLAW_IMAGE: ${{ needs.build-image.outputs.openclaw-image }}
 
       - name: Start eval stack (fork PR fallback — local build)
         if: needs.build-image.result == 'skipped'
-        run: docker compose -f docker-compose.yml -f docker-compose.e2e.yml -f docker-compose.eval.yml up --build -d
+        run: bash scripts/ci-compose-up.sh --build -f docker-compose.yml -f docker-compose.e2e.yml -f docker-compose.eval.yml
 
       - name: Wait for services
         run: |
