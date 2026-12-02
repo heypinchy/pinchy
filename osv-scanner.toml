@@ -116,21 +116,111 @@ id = "GHSA-c859-jr93-m5j4"
 ignoreUntil = 2027-01-15
 reason = "minimatch >=7.4.0 <11.0.8 (resolved 10.2.6), defect in minimatch.escape() (medium); fixed only in 11.0.8, outside the exact version openclaw pins. openclaw is the only route: it calls minimatch(), minimatch.match() and new Minimatch(), never escape(), and the copies inlined in its dist/worker/worker.mjs export escape() without a caller."
 
-# tar GHSA-25mm-r35j-6hgm (high, >=7.5.22 <8.0.0). The fix exists only in 8.x,
-# days old on 2026-12-01 and outside what both dependents declare (openclaw pins
-# 7.5.22 exactly, cmake-js ^7). Holding tar at 7.5.21 would silence both scanners
-# without changing the code: its unpacker is the same as 7.5.22's, so do not
-# reach for that.
+# tar, the 2026-12-02 wave plus GHSA-25mm-r35j-6hgm from 2026-12-01: sixteen
+# high and one medium advisory, every one fixed only in tar 8 (8.0.0 to 8.0.5,
+# a week old on 2026-12-02). tar 8 is an API rewrite (promises only, no sync, no
+# streams, renamed hooks), and both dependents declare 7: openclaw pins 7.5.22
+# exactly and calls tar.x as an EventEmitter, cmake-js declares ^7.5.6. An
+# override to 8 would run openclaw against an API it was never built for.
+# openclaw 2026.12.1 drops tar altogether (and fs-safe 0.28 with it), so the
+# OpenClaw bump (update-openclaw) is what retires this block.
 #
-# Reachability: the defect is in the synchronous unpacker fed as a stream, i.e.
-# UnpackSync or tar.x({ sync: true }) without `file`. Every extraction on the two
-# routes is asynchronous. `pnpm audit --audit-level=high --prod` fails on it, so
-# the id is mirrored in `pnpm.auditConfig.ignoreGhsas`; drop both together.
+# The one advisory with a 7.x fix, GHSA-ph3c-p786-j4rp (fixed 7.5.24), is lifted
+# by the root override `tar@>=7.0.0 <7.5.24`, which stays inside the major and
+# so inside openclaw-runtime-closure.test.ts. The copy inlined in openclaw's
+# dist/worker/worker.mjs is out of reach of any override (see the openclaw note
+# at the top); it is re-checked with the bump.
+#
+# Reachability is the criterion. The installed sources were read on 2026-12-02
+# (openclaw@2026.9.2, @openclaw/fs-safe@0.8.1, cmake-js@8.0.0); the routes are in
+# each reason below. `pnpm audit --audit-level=high --prod` fails on the high
+# ones, so each is mirrored in `pnpm.auditConfig.ignoreGhsas`; the medium one is
+# below that threshold and is not. Drop each pair together.
 
 [[IgnoredVulns]]
 id = "GHSA-25mm-r35j-6hgm"
 ignoreUntil = 2027-01-15
-reason = "tar >=7.5.22 <8.0.0 (resolved 7.5.22 and 7.5.23), synchronous stream extraction only (high); fixed only in 8.0.0, outside every dependent's declared range. Routes: openclaw (runtime image; backup, project import, worker-bundle and bootstrap extraction) and its @openclaw/fs-safe archive reader, both with the asynchronous tar.x/tar.extract; node-llama-cpp > cmake-js, whose downloader extracts asynchronously. None uses UnpackSync or sync: true, and no Pinchy source imports tar."
+reason = "tar >=7.5.22 <8.0.0 (resolved 7.5.24), synchronous stream extraction only; no route uses UnpackSync or sync: true; fixed only in tar 8, outside every dependent's declared range. Routes, all checked in the installed source: openclaw's own extractions (CLI backup restore and verify, claws project import, fleet restore, worker-bundle and bootstrap extraction, the last two hash- or integrity-checked against a manifest or the registry); its @openclaw/fs-safe archive reader, which rejects SymbolicLink and Link entries before extraction, serving plugin and skill installs that only an operator starts; dir_fetch (file-transfer plugin, paired nodes only) and the fd/rg download behind the built-in find/grep tools, neither of which Pinchy loads or grants (plugins.allow, tools.allow); and node-llama-cpp > cmake-js, whose downloader runs only for a source build. No route takes an archive from a chat, an upload or any other request, and no Pinchy source imports tar."
+
+[[IgnoredVulns]]
+id = "GHSA-3wwj-8j6r-q339"
+ignoreUntil = 2027-01-15
+reason = "tar >=7.5.5 <8.0.0 (resolved 7.5.24), symlink containment during extraction; fixed only in tar 8, outside every dependent's declared range. Routes, all checked in the installed source: openclaw's own extractions (CLI backup restore and verify, claws project import, fleet restore, worker-bundle and bootstrap extraction, the last two hash- or integrity-checked against a manifest or the registry); its @openclaw/fs-safe archive reader, which rejects SymbolicLink and Link entries before extraction, serving plugin and skill installs that only an operator starts; dir_fetch (file-transfer plugin, paired nodes only) and the fd/rg download behind the built-in find/grep tools, neither of which Pinchy loads or grants (plugins.allow, tools.allow); and node-llama-cpp > cmake-js, whose downloader runs only for a source build. No route takes an archive from a chat, an upload or any other request, and no Pinchy source imports tar."
+
+[[IgnoredVulns]]
+id = "GHSA-4pf9-5fpx-xmr6"
+ignoreUntil = 2027-01-15
+reason = "tar >=7.5.5 <8.0.0 (resolved 7.5.24), symlink containment during extraction; fixed only in tar 8, outside every dependent's declared range. Routes, all checked in the installed source: openclaw's own extractions (CLI backup restore and verify, claws project import, fleet restore, worker-bundle and bootstrap extraction, the last two hash- or integrity-checked against a manifest or the registry); its @openclaw/fs-safe archive reader, which rejects SymbolicLink and Link entries before extraction, serving plugin and skill installs that only an operator starts; dir_fetch (file-transfer plugin, paired nodes only) and the fd/rg download behind the built-in find/grep tools, neither of which Pinchy loads or grants (plugins.allow, tools.allow); and node-llama-cpp > cmake-js, whose downloader runs only for a source build. No route takes an archive from a chat, an upload or any other request, and no Pinchy source imports tar."
+
+[[IgnoredVulns]]
+id = "GHSA-jmj2-9c5q-vw73"
+ignoreUntil = 2027-01-15
+reason = "tar >=7.5.5 <8.0.0 (resolved 7.5.24), symlink containment during extraction; fixed only in tar 8, outside every dependent's declared range. Routes, all checked in the installed source: openclaw's own extractions (CLI backup restore and verify, claws project import, fleet restore, worker-bundle and bootstrap extraction, the last two hash- or integrity-checked against a manifest or the registry); its @openclaw/fs-safe archive reader, which rejects SymbolicLink and Link entries before extraction, serving plugin and skill installs that only an operator starts; dir_fetch (file-transfer plugin, paired nodes only) and the fd/rg download behind the built-in find/grep tools, neither of which Pinchy loads or grants (plugins.allow, tools.allow); and node-llama-cpp > cmake-js, whose downloader runs only for a source build. No route takes an archive from a chat, an upload or any other request, and no Pinchy source imports tar."
+
+[[IgnoredVulns]]
+id = "GHSA-6wwr-g865-f46r"
+ignoreUntil = 2027-01-15
+reason = "tar >=7.5.22 <8.0.0 (resolved 7.5.24), symlink containment during extraction; fixed only in tar 8, outside every dependent's declared range. Routes, all checked in the installed source: openclaw's own extractions (CLI backup restore and verify, claws project import, fleet restore, worker-bundle and bootstrap extraction, the last two hash- or integrity-checked against a manifest or the registry); its @openclaw/fs-safe archive reader, which rejects SymbolicLink and Link entries before extraction, serving plugin and skill installs that only an operator starts; dir_fetch (file-transfer plugin, paired nodes only) and the fd/rg download behind the built-in find/grep tools, neither of which Pinchy loads or grants (plugins.allow, tools.allow); and node-llama-cpp > cmake-js, whose downloader runs only for a source build. No route takes an archive from a chat, an upload or any other request, and no Pinchy source imports tar."
+
+[[IgnoredVulns]]
+id = "GHSA-gvrf-jx37-rjv5"
+ignoreUntil = 2027-01-15
+reason = "tar <8.0.0 (resolved 7.5.24), symlink containment during extraction; fixed only in tar 8, outside every dependent's declared range. Routes, all checked in the installed source: openclaw's own extractions (CLI backup restore and verify, claws project import, fleet restore, worker-bundle and bootstrap extraction, the last two hash- or integrity-checked against a manifest or the registry); its @openclaw/fs-safe archive reader, which rejects SymbolicLink and Link entries before extraction, serving plugin and skill installs that only an operator starts; dir_fetch (file-transfer plugin, paired nodes only) and the fd/rg download behind the built-in find/grep tools, neither of which Pinchy loads or grants (plugins.allow, tools.allow); and node-llama-cpp > cmake-js, whose downloader runs only for a source build. No route takes an archive from a chat, an upload or any other request, and no Pinchy source imports tar."
+
+[[IgnoredVulns]]
+id = "GHSA-hqgx-p3r3-2cfg"
+ignoreUntil = 2027-01-15
+reason = "tar <8.0.0 (resolved 7.5.24), symlink containment during extraction; fixed only in tar 8, outside every dependent's declared range. Routes, all checked in the installed source: openclaw's own extractions (CLI backup restore and verify, claws project import, fleet restore, worker-bundle and bootstrap extraction, the last two hash- or integrity-checked against a manifest or the registry); its @openclaw/fs-safe archive reader, which rejects SymbolicLink and Link entries before extraction, serving plugin and skill installs that only an operator starts; dir_fetch (file-transfer plugin, paired nodes only) and the fd/rg download behind the built-in find/grep tools, neither of which Pinchy loads or grants (plugins.allow, tools.allow); and node-llama-cpp > cmake-js, whose downloader runs only for a source build. No route takes an archive from a chat, an upload or any other request, and no Pinchy source imports tar."
+
+[[IgnoredVulns]]
+id = "GHSA-mhqm-9wj8-w7r4"
+ignoreUntil = 2027-01-15
+reason = "tar <8.0.0 (resolved 7.5.24), symlink containment during extraction; fixed only in tar 8, outside every dependent's declared range. Routes, all checked in the installed source: openclaw's own extractions (CLI backup restore and verify, claws project import, fleet restore, worker-bundle and bootstrap extraction, the last two hash- or integrity-checked against a manifest or the registry); its @openclaw/fs-safe archive reader, which rejects SymbolicLink and Link entries before extraction, serving plugin and skill installs that only an operator starts; dir_fetch (file-transfer plugin, paired nodes only) and the fd/rg download behind the built-in find/grep tools, neither of which Pinchy loads or grants (plugins.allow, tools.allow); and node-llama-cpp > cmake-js, whose downloader runs only for a source build. No route takes an archive from a chat, an upload or any other request, and no Pinchy source imports tar."
+
+[[IgnoredVulns]]
+id = "GHSA-72fp-85cc-g945"
+ignoreUntil = 2027-01-15
+reason = "tar >=7.5.22 <8.0.0 (resolved 7.5.24), process crash on a runtime without native zstd; every image runs Node 24, which has it; fixed only in tar 8, outside every dependent's declared range. Routes, all checked in the installed source: openclaw's own extractions (CLI backup restore and verify, claws project import, fleet restore, worker-bundle and bootstrap extraction, the last two hash- or integrity-checked against a manifest or the registry); its @openclaw/fs-safe archive reader, which rejects SymbolicLink and Link entries before extraction, serving plugin and skill installs that only an operator starts; dir_fetch (file-transfer plugin, paired nodes only) and the fd/rg download behind the built-in find/grep tools, neither of which Pinchy loads or grants (plugins.allow, tools.allow); and node-llama-cpp > cmake-js, whose downloader runs only for a source build. No route takes an archive from a chat, an upload or any other request, and no Pinchy source imports tar."
+
+[[IgnoredVulns]]
+id = "GHSA-98v3-7xjr-fg83"
+ignoreUntil = 2027-01-15
+reason = "tar >=7.5.22 <8.0.0 (resolved 7.5.24), asynchronous extraction can stall on a crafted link entry; fixed only in tar 8, outside every dependent's declared range. Routes, all checked in the installed source: openclaw's own extractions (CLI backup restore and verify, claws project import, fleet restore, worker-bundle and bootstrap extraction, the last two hash- or integrity-checked against a manifest or the registry); its @openclaw/fs-safe archive reader, which rejects SymbolicLink and Link entries before extraction, serving plugin and skill installs that only an operator starts; dir_fetch (file-transfer plugin, paired nodes only) and the fd/rg download behind the built-in find/grep tools, neither of which Pinchy loads or grants (plugins.allow, tools.allow); and node-llama-cpp > cmake-js, whose downloader runs only for a source build. No route takes an archive from a chat, an upload or any other request, and no Pinchy source imports tar."
+
+[[IgnoredVulns]]
+id = "GHSA-7c32-79xj-j3jp"
+ignoreUntil = 2027-01-15
+reason = "tar <8.0.2 (resolved 7.5.24), memory or CPU exhaustion while extracting; fixed only in tar 8, outside every dependent's declared range. Routes, all checked in the installed source: openclaw's own extractions (CLI backup restore and verify, claws project import, fleet restore, worker-bundle and bootstrap extraction, the last two hash- or integrity-checked against a manifest or the registry); its @openclaw/fs-safe archive reader, which rejects SymbolicLink and Link entries before extraction, serving plugin and skill installs that only an operator starts; dir_fetch (file-transfer plugin, paired nodes only) and the fd/rg download behind the built-in find/grep tools, neither of which Pinchy loads or grants (plugins.allow, tools.allow); and node-llama-cpp > cmake-js, whose downloader runs only for a source build. No route takes an archive from a chat, an upload or any other request, and no Pinchy source imports tar."
+
+[[IgnoredVulns]]
+id = "GHSA-wpwg-r92p-fjjh"
+ignoreUntil = 2027-01-15
+reason = "tar <8.0.0 (resolved 7.5.24), header name parsing differential and crash; fixed only in tar 8, outside every dependent's declared range. Routes, all checked in the installed source: openclaw's own extractions (CLI backup restore and verify, claws project import, fleet restore, worker-bundle and bootstrap extraction, the last two hash- or integrity-checked against a manifest or the registry); its @openclaw/fs-safe archive reader, which rejects SymbolicLink and Link entries before extraction, serving plugin and skill installs that only an operator starts; dir_fetch (file-transfer plugin, paired nodes only) and the fd/rg download behind the built-in find/grep tools, neither of which Pinchy loads or grants (plugins.allow, tools.allow); and node-llama-cpp > cmake-js, whose downloader runs only for a source build. No route takes an archive from a chat, an upload or any other request, and no Pinchy source imports tar."
+
+[[IgnoredVulns]]
+id = "GHSA-ffhw-4r4q-5cwv"
+ignoreUntil = 2027-01-15
+reason = "tar <8.0.0 (resolved 7.5.24), PAX header parsing differential; fixed only in tar 8, outside every dependent's declared range. Routes, all checked in the installed source: openclaw's own extractions (CLI backup restore and verify, claws project import, fleet restore, worker-bundle and bootstrap extraction, the last two hash- or integrity-checked against a manifest or the registry); its @openclaw/fs-safe archive reader, which rejects SymbolicLink and Link entries before extraction, serving plugin and skill installs that only an operator starts; dir_fetch (file-transfer plugin, paired nodes only) and the fd/rg download behind the built-in find/grep tools, neither of which Pinchy loads or grants (plugins.allow, tools.allow); and node-llama-cpp > cmake-js, whose downloader runs only for a source build. No route takes an archive from a chat, an upload or any other request, and no Pinchy source imports tar."
+
+[[IgnoredVulns]]
+id = "GHSA-mpg7-vg3p-wc3m"
+ignoreUntil = 2027-01-15
+reason = "tar <8.0.0 (resolved 7.5.24), PAX header parsing differential; fixed only in tar 8, outside every dependent's declared range. Routes, all checked in the installed source: openclaw's own extractions (CLI backup restore and verify, claws project import, fleet restore, worker-bundle and bootstrap extraction, the last two hash- or integrity-checked against a manifest or the registry); its @openclaw/fs-safe archive reader, which rejects SymbolicLink and Link entries before extraction, serving plugin and skill installs that only an operator starts; dir_fetch (file-transfer plugin, paired nodes only) and the fd/rg download behind the built-in find/grep tools, neither of which Pinchy loads or grants (plugins.allow, tools.allow); and node-llama-cpp > cmake-js, whose downloader runs only for a source build. No route takes an archive from a chat, an upload or any other request, and no Pinchy source imports tar."
+
+[[IgnoredVulns]]
+id = "GHSA-qv2w-fc3h-pm27"
+ignoreUntil = 2027-01-15
+reason = "tar <8.0.0 (resolved 7.5.24), PAX/GNU meta-entry framing differential; fixed only in tar 8, outside every dependent's declared range. Routes, all checked in the installed source: openclaw's own extractions (CLI backup restore and verify, claws project import, fleet restore, worker-bundle and bootstrap extraction, the last two hash- or integrity-checked against a manifest or the registry); its @openclaw/fs-safe archive reader, which rejects SymbolicLink and Link entries before extraction, serving plugin and skill installs that only an operator starts; dir_fetch (file-transfer plugin, paired nodes only) and the fd/rg download behind the built-in find/grep tools, neither of which Pinchy loads or grants (plugins.allow, tools.allow); and node-llama-cpp > cmake-js, whose downloader runs only for a source build. No route takes an archive from a chat, an upload or any other request, and no Pinchy source imports tar."
+
+[[IgnoredVulns]]
+id = "GHSA-rgjp-p5j7-w36x"
+ignoreUntil = 2027-01-15
+reason = "tar >=7.5.0 <8.0.0 (resolved 7.5.24), PAX header parsing differential; fixed only in tar 8, outside every dependent's declared range. Routes, all checked in the installed source: openclaw's own extractions (CLI backup restore and verify, claws project import, fleet restore, worker-bundle and bootstrap extraction, the last two hash- or integrity-checked against a manifest or the registry); its @openclaw/fs-safe archive reader, which rejects SymbolicLink and Link entries before extraction, serving plugin and skill installs that only an operator starts; dir_fetch (file-transfer plugin, paired nodes only) and the fd/rg download behind the built-in find/grep tools, neither of which Pinchy loads or grants (plugins.allow, tools.allow); and node-llama-cpp > cmake-js, whose downloader runs only for a source build. No route takes an archive from a chat, an upload or any other request, and no Pinchy source imports tar."
+
+[[IgnoredVulns]]
+id = "GHSA-p96f-8xj2-g85p"
+ignoreUntil = 2027-01-15
+reason = "tar >=7.0.0 <8.0.0 (resolved 7.5.24), PAX size handling differential (medium); fixed only in tar 8, outside every dependent's declared range. Routes, all checked in the installed source: openclaw's own extractions (CLI backup restore and verify, claws project import, fleet restore, worker-bundle and bootstrap extraction, the last two hash- or integrity-checked against a manifest or the registry); its @openclaw/fs-safe archive reader, which rejects SymbolicLink and Link entries before extraction, serving plugin and skill installs that only an operator starts; dir_fetch (file-transfer plugin, paired nodes only) and the fd/rg download behind the built-in find/grep tools, neither of which Pinchy loads or grants (plugins.allow, tools.allow); and node-llama-cpp > cmake-js, whose downloader runs only for a source build. No route takes an archive from a chat, an upload or any other request, and no Pinchy source imports tar."
 
 # A docs-build-only advisory whose fix exists only in a major the consuming
 # package does not declare. Overriding past the declared range was tried (#1222)
