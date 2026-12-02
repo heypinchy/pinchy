@@ -550,3 +550,89 @@ describe("AgentSettingsGeneral", () => {
     });
   });
 });
+
+// The tab stays mounted across a save; the page only hands it the refetched agent.
+describe("AgentSettingsGeneral baseline after a save", () => {
+  const agent = {
+    id: "agent-1",
+    name: "Ada",
+    model: "anthropic/claude-sonnet-4-6",
+    tagline: "",
+    starterPrompts: ["Hello"],
+  };
+  const providers = [
+    {
+      id: "anthropic",
+      name: "Anthropic",
+      models: [{ id: "anthropic/claude-sonnet-4-6", name: "Claude Sonnet 4" }],
+    },
+  ];
+
+  function setup() {
+    const onChange = vi.fn();
+    const view = render(
+      <AgentSettingsGeneral agent={agent} providers={providers} onChange={onChange} />
+    );
+    const saved = (patch: Partial<typeof agent>) =>
+      view.rerender(
+        <AgentSettingsGeneral
+          agent={{ ...agent, ...patch }}
+          providers={providers}
+          onChange={onChange}
+        />
+      );
+    const expectLast = (values: object, isDirty: boolean) =>
+      waitFor(() =>
+        expect(onChange).toHaveBeenLastCalledWith(expect.objectContaining(values), isDirty)
+      );
+    return { saved, expectLast };
+  }
+
+  async function retype(element: HTMLElement, text: string) {
+    await userEvent.clear(element);
+    await userEvent.type(element, text);
+  }
+
+  it("is clean once the saved values are back, and dirty when renaming back", async () => {
+    const { saved, expectLast } = setup();
+    await retype(screen.getByLabelText(/name/i), "Grace");
+
+    saved({ name: "Grace" });
+    await expectLast({ name: "Grace" }, false);
+
+    await retype(screen.getByLabelText(/name/i), "Ada");
+    await expectLast({ name: "Ada" }, true);
+  });
+
+  it("is dirty when a starter prompt goes back to its old text", async () => {
+    const { saved, expectLast } = setup();
+    await retype(screen.getByDisplayValue("Hello"), "Hi");
+
+    saved({ starterPrompts: ["Hi"] });
+    await expectLast({ starterPrompts: ["Hi"] }, false);
+
+    await retype(screen.getByDisplayValue("Hi"), "Hello");
+    await expectLast({ starterPrompts: ["Hello"] }, true);
+  });
+
+  it("drops the blank rows the save did not keep", async () => {
+    const { saved, expectLast } = setup();
+    await retype(screen.getByDisplayValue("Hello"), "Hi ");
+    await userEvent.click(screen.getByRole("button", { name: /add prompt/i }));
+
+    saved({ starterPrompts: ["Hi"] });
+
+    await expectLast({ starterPrompts: ["Hi"] }, false);
+  });
+
+  it("keeps an edit typed after the save was sent", async () => {
+    const { saved, expectLast } = setup();
+    await retype(screen.getByLabelText(/name/i), "Grace");
+    await retype(screen.getByLabelText(/tagline/i), "Typed meanwhile");
+
+    saved({ name: "Grace" });
+
+    await expectLast({ name: "Grace", tagline: "Typed meanwhile" }, true);
+    expect(screen.getByLabelText(/tagline/i)).toHaveValue("Typed meanwhile");
+  });
+});

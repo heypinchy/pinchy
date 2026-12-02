@@ -19,7 +19,11 @@ import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { DeleteAgentDialog } from "@/components/delete-agent-dialog";
 import { ModelPicker } from "@/components/model-picker";
 import { useModelCapabilities } from "@/hooks/use-model-capabilities";
-import { MAX_STARTER_PROMPTS, MAX_STARTER_PROMPT_LENGTH } from "@/lib/schemas/starter-prompts";
+import {
+  MAX_STARTER_PROMPTS,
+  MAX_STARTER_PROMPT_LENGTH,
+  normalizeStarterPrompts,
+} from "@/lib/schemas/starter-prompts";
 import { attachCapabilities } from "@/lib/model-capabilities/attach-capabilities";
 import { getAgentModelBlockReason, markToolBlockedModels } from "@/lib/model-resolver/blocklist";
 
@@ -90,6 +94,29 @@ export function AgentSettingsGeneral({
 
   const values = useWatch({ control: form.control });
 
+  // Saving trims and drops blank rows; show what was actually stored. Adjusted
+  // during render rather than in an effect, like the Access tab does.
+  const savedPromptsJson = JSON.stringify(agent.starterPrompts ?? []);
+  const [seenPromptsJson, setSeenPromptsJson] = useState(savedPromptsJson);
+  if (savedPromptsJson !== seenPromptsJson) {
+    setSeenPromptsJson(savedPromptsJson);
+    if (JSON.stringify(normalizeStarterPrompts(starterPrompts)) === savedPromptsJson) {
+      setStarterPrompts(JSON.parse(savedPromptsJson));
+    }
+  }
+
+  // The tab stays mounted across a save, so the baseline has to follow the
+  // refetched agent. Otherwise going back to an old value reads as clean.
+  // Declared before the onChange effect, which has to see the new baseline.
+  useEffect(() => {
+    // keepDirtyValues: whatever was typed since the save stays in the form.
+    form.reset(
+      { name: agent.name, tagline: agent.tagline || "", model: agent.model },
+      { keepDirtyValues: true }
+    );
+    initialPromptsRef.current = JSON.parse(savedPromptsJson);
+  }, [form, agent.name, agent.tagline, agent.model, savedPromptsJson]);
+
   // Join the configured model list (from /api/providers/models, which carries no
   // capability flags) with the capability map so the picker can render each
   // model's capability icons. Undefined while the map loads → icon-free, no crash.
@@ -123,7 +150,7 @@ export function AgentSettingsGeneral({
     );
     // onChange must be stable (useCallback in parent) to avoid loops
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [values, form.formState.isDirty, starterPrompts]);
+  }, [values, form.formState.isDirty, starterPrompts, savedPromptsJson]);
 
   useEffect(() => {
     if (typeof window !== "undefined" && window.location.hash === "#model") {
