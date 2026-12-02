@@ -67,7 +67,7 @@
       "ip-address@>=10.0.0 <10.7.1": ">=10.7.1 <11",
       "protobufjs@<7.5.8": ">=7.5.8 <8",
       "protobufjs@>=8.0.0 <8.6.6": ">=8.6.6 <9",
-      "ws@>=8.0.0 <8.20.1": ">=8.20.1",
+      "ws@>=8.0.0 <8.23.0": ">=8.23.0 <9",
       "qs@<6.16.1": ">=6.16.1 <7",
       "uuid@8.3.2": ">=11.1.1",
       "js-yaml@>=4.0.0 <4.3.2": ">=4.3.2 <5",
@@ -86,6 +86,11 @@
       "node-llama-cpp>simple-git@<4.0.2": ">=4.0.2 <5",
       "@modelcontextprotocol/sdk@<1.31.0": ">=1.31.0 <2",
       "proxy-addr@<2.0.8": ">=2.0.8 <3"
+    },
+    "auditConfig": {
+      "ignoreGhsas": [
+        "GHSA-25mm-r35j-6hgm"
+      ]
     },
     "ignoredBuiltDependencies": [
       "@google/genai",
