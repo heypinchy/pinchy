@@ -246,9 +246,10 @@ restore_gateway_lock_ownership() {
 # would halve how many fit before watchers stop starting.
 #
 # If inotifywait cannot run at all, each retry still runs a pass, paced by
-# CONFIG_PERMISSIONS_RESPAWN_SECONDS. While it runs, a pass also runs every
-# CONFIG_PERMISSIONS_SAFETY_PASS_SECONDS in case an event was lost (queue
-# overflow). Both env-overridable for the unit test
+# CONFIG_PERMISSIONS_RESPAWN_SECONDS, and its error is logged once. While it
+# runs, a pass also runs at least every CONFIG_PERMISSIONS_SAFETY_PASS_SECONDS
+# in case an event was lost; a queue overflow re-reads the directories at
+# once. Both env-overridable for the unit test
 # (packages/web/src/__tests__/lib/watch-config-permissions.test.ts).
 #
 # Written for bash 3.2 as well (no fractional read timeouts, no {fd}
@@ -279,7 +280,9 @@ _classify_config_event() {
     local state="$OPENCLAW_STATE_DIR"
     local new_dir=0
     case "$events" in
-        *Q_OVERFLOW*) _cfg_fix=1; return 0 ;;
+        # Lost events may include a new directory's or a secrets write: re-read
+        # the directories, which also re-checks secrets.json.
+        *Q_OVERFLOW*) _cfg_fix=1; _cfg_rewatch=1; return 0 ;;
     esac
     case "$events" in
         *ISDIR*) case "$events" in *CREATE*|*MOVED_TO*) new_dir=1 ;; esac ;;
@@ -309,9 +312,7 @@ _classify_config_event() {
                 case "$events" in
                     *CLOSE_WRITE*|*MOVED_TO*)
                         _cfg_secrets_seen=$(_secrets_signature)
-                        if declare -F on_secrets_written >/dev/null; then
-                            on_secrets_written "$SECRETS_FILE"
-                        fi
+                        _call_secrets_hook
                         ;;
                 esac
             fi
@@ -320,79 +321,154 @@ _classify_config_event() {
     return 0
 }
 
-# Identifies one version of the secrets file: Pinchy writes it tmp + rename,
-# so every write brings a new inode. Empty when the file is missing.
+# Identifies one version of the secrets file by its content (checksum and
+# length), read in one go. Not by inode: a filesystem may hand a freed inode
+# to the next file, so two same-size writes in one gap can end where they
+# started. A rewrite with identical content gives nothing to reload. Empty
+# when the file is missing.
 _secrets_signature() {
     [ -f "$SECRETS_FILE" ] || return 0
-    ls -i "$SECRETS_FILE" 2>/dev/null | awk '{print $1}'
-    { wc -c < "$SECRETS_FILE"; } 2>/dev/null | tr -d ' '
+    { cksum < "$SECRETS_FILE"; } 2>/dev/null
+    return 0
+}
+
+_call_secrets_hook() {
+    if declare -F on_secrets_written >/dev/null; then
+        on_secrets_written "$SECRETS_FILE"
+    fi
+    return 0
+}
+
+# Calls the hook for a secrets write no event reported: one made while
+# nothing was watched (a rewatch or a respawn), or lost to a queue overflow.
+_check_secrets_unseen() {
+    local sig
+    sig=$(_secrets_signature)
+    [ "$sig" = "$_cfg_secrets_seen" ] && return 0
+    _cfg_secrets_seen=$sig
+    [ -n "$sig" ] && _call_secrets_hook
+    return 0
+}
+
+# A pass, stamped for the safety-pass clock.
+_config_pass() {
+    fix_config_permissions
+    _cfg_last_pass=$SECONDS
+}
+
+# Whether inotifywait still runs. kill -0 alone also succeeds on a child that
+# has exited but is not reaped yet, whose fifo already reads end-of-file.
+_config_watcher_alive() {
+    kill -0 "$1" 2>/dev/null || return 1
+    case "$(ps -o stat= -p "$1" 2>/dev/null)" in
+        Z*) return 1 ;;
+    esac
+    return 0
+}
+
+_config_watch_cleanup() {
+    [ -n "$_cfg_pid" ] && kill "$_cfg_pid" 2>/dev/null
+    [ -n "$_cfg_fifo_dir" ] && rm -rf "$_cfg_fifo_dir"
     return 0
 }
 
 watch_config_permissions() {
     local safety="$CONFIG_PERMISSIONS_SAFETY_PASS_SECONDS"
     local respawn="$CONFIG_PERMISSIONS_RESPAWN_SECONDS"
-    local fifo_dir fifo pid line events dir name established dirs d sig
-    fifo_dir=$(mktemp -d)
-    fifo="$fifo_dir/events"
-    mkfifo "$fifo"
+    local fifo line events dir name established dirs d watched left error
     local tab
     tab=$(printf '\t')
+    _cfg_pid=""
+    _cfg_fifo_dir=""
+    trap _config_watch_cleanup EXIT
+    trap 'exit 143' TERM INT HUP
+
+    # A full or missing /tmp at boot must not end the watcher for good (set -e
+    # would): keep repairing on the slow clock until the fifo can be made.
+    # The template is explicit because macOS mktemp ignores TMPDIR without one.
+    until _cfg_fifo_dir=$(mktemp -d "${TMPDIR:-/tmp}/config-perms.XXXXXX" 2>/dev/null) \
+        && mkfifo "$_cfg_fifo_dir/events" 2>/dev/null; do
+        [ -n "$_cfg_fifo_dir" ] && rm -rf "$_cfg_fifo_dir"
+        _cfg_fifo_dir=""
+        echo "[config-perms] cannot create the event fifo; retrying in ${respawn}s"
+        _config_pass
+        sleep "$respawn"
+    done
+    fifo="$_cfg_fifo_dir/events"
+
     # The secrets file as the hook last saw it. Between one inotifywait and
     # the next (a rewatch or a respawn) nothing is watched, and events still
     # queued in the fifo are dropped, so a write there has no event. Each new
-    # watch compares against this and calls the hook for a write it missed.
+    # watch, each overflow and each safety pass compares against this.
     _cfg_secrets_seen=$(_secrets_signature)
+    error=""
 
     while true; do
         # Directory names come from agent ids (UUIDs): no newlines, no tabs.
         dirs=()
         while IFS= read -r d; do dirs+=("$d"); done < <(_config_watch_dirs)
+        watched=$(printf '%s\n' "${dirs[@]}")
 
         inotifywait -m -e create,moved_to,close_write,attrib \
             --format "%e${tab}%w${tab}%f" "${dirs[@]}" > "$fifo" 2>&1 &
-        pid=$!
+        _cfg_pid=$!
         exec 3< "$fifo"
 
         # Wait until the watches are up, so the pass below cannot miss a
-        # change made while they were being set up.
+        # change made while they were being set up. Anything else inotifywait
+        # prints here is why it failed; logged once, not on every retry.
         established=0
         while IFS= read -r -t 10 -u 3 line; do
-            if [ "$line" = "Watches established." ]; then established=1; break; fi
+            case "$line" in
+                "Watches established.") established=1; break ;;
+                "Setting up watches."*) ;;
+                *)
+                    if [ "$line" != "$error" ]; then
+                        echo "[config-perms] inotifywait: $line"
+                        error=$line
+                    fi
+                    ;;
+            esac
         done
-
-        sig=$(_secrets_signature)
-        if [ "$established" = 1 ] && [ "$sig" != "$_cfg_secrets_seen" ]; then
-            _cfg_secrets_seen=$sig
-            if [ -n "$_cfg_secrets_seen" ] && declare -F on_secrets_written >/dev/null; then
-                on_secrets_written "$SECRETS_FILE"
-            fi
-        fi
-
-        fix_config_permissions
 
         _cfg_rewatch=0
         if [ "$established" = 1 ]; then
-            while [ "$_cfg_rewatch" = 0 ]; do
-                if IFS="$tab" read -r -t "$safety" -u 3 events dir name; then
-                    _cfg_fix=0
-                    _classify_config_event "$events" "$dir" "$name"
-                    [ "$_cfg_fix" = 1 ] && fix_config_permissions
-                elif kill -0 "$pid" 2>/dev/null; then
-                    # Timed out with inotifywait alive: the safety pass.
-                    fix_config_permissions
-                else
-                    break
-                fi
-            done
+            error=""
+            _check_secrets_unseen
+            # A directory made after the list above was read, before inotify
+            # covered its parent, has no event coming: watch again.
+            if [ "$(_config_watch_dirs)" != "$watched" ]; then _cfg_rewatch=1; fi
         fi
 
-        kill "$pid" 2>/dev/null || true
-        wait "$pid" 2>/dev/null || true
+        _config_pass
+
+        while [ "$established" = 1 ] && [ "$_cfg_rewatch" = 0 ]; do
+            # The safety pass runs on its own clock: events that need no
+            # pass (an agent writing its notes) must not keep pushing it back.
+            left=$((safety - (SECONDS - _cfg_last_pass)))
+            if [ "$left" -lt 1 ]; then
+                _check_secrets_unseen
+                _config_pass
+                continue
+            fi
+            if IFS="$tab" read -r -t "$left" -u 3 events dir name; then
+                _cfg_fix=0
+                _classify_config_event "$events" "$dir" "$name"
+                [ "$_cfg_fix" = 1 ] && _config_pass
+            elif ! _config_watcher_alive "$_cfg_pid"; then
+                # End-of-file: inotifywait died. (A timeout, the other way
+                # read fails, comes back round to the safety pass above.)
+                break
+            fi
+        done
+
+        kill "$_cfg_pid" 2>/dev/null || true
+        wait "$_cfg_pid" 2>/dev/null || true
+        _cfg_pid=""
         exec 3<&-
 
         if [ "$_cfg_rewatch" = 0 ]; then
-            echo "[config-perms] inotifywait not running; retrying in ${respawn}s"
+            [ -n "$error" ] || echo "[config-perms] inotifywait not running; retrying in ${respawn}s"
             sleep "$respawn"
         fi
     done
