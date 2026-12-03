@@ -134,6 +134,30 @@ describe("AgentTelegramSettings", () => {
     });
   });
 
+  // 14px text needs 4.5:1. On white, green-600 is 3.22:1, green-700 4.95:1.
+  it("keeps the 'Connected to' confirmation readable", async () => {
+    global.fetch = vi
+      .fn()
+      .mockImplementation((_url: string, init?: RequestInit) =>
+        Promise.resolve(
+          jsonResponse(
+            init?.method === "POST"
+              ? { botUsername: "acme_bot" }
+              : { configured: false, mainBotConfigured: false }
+          )
+        )
+      );
+
+    render(<AgentTelegramSettings agentId="smithers-1" isSmithers />);
+    await userEvent.type(await screen.findByLabelText(/Bot Token/i), "123:abc");
+    await userEvent.click(screen.getByRole("button", { name: /^Connect$/i }));
+
+    expect(await screen.findByText(/Connected to @acme_bot/)).toHaveClass(
+      "text-green-700",
+      "dark:text-green-600"
+    );
+  });
+
   // #477 layer 2: an account auto-disabled after a sustained getUpdates-409
   // conflict must show a PERSISTENT inline actionable state (not a toast —
   // this is a permanent condition per the project's error/notification
