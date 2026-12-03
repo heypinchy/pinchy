@@ -317,6 +317,20 @@ describe("watch_config_permissions — secrets hook across a rewatch", () => {
     await waitFor(() => lines(hookFile).length === 1);
   });
 
+  it("tells a rewrite of the same size apart by its new inode", async () => {
+    // Rotating a key keeps the file's shape and length; only the tmp + rename
+    // tells the new version from the old.
+    replaceSecrets('{"a":"1"}');
+    startWatcher();
+    await waitForWatch(1);
+
+    replaceSecrets('{"a":"2"}');
+    addAgentDir();
+
+    await waitForWatch(2);
+    await waitFor(() => lines(hookFile).length === 1);
+  });
+
   it("does not call the hook on a rewatch when secrets.json did not change", async () => {
     replaceSecrets("{}");
     startWatcher();

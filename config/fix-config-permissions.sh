@@ -325,14 +325,14 @@ _classify_config_event() {
 _secrets_signature() {
     [ -f "$SECRETS_FILE" ] || return 0
     ls -i "$SECRETS_FILE" 2>/dev/null | awk '{print $1}'
-    wc -c < "$SECRETS_FILE" 2>/dev/null | tr -d ' '
+    { wc -c < "$SECRETS_FILE"; } 2>/dev/null | tr -d ' '
     return 0
 }
 
 watch_config_permissions() {
     local safety="$CONFIG_PERMISSIONS_SAFETY_PASS_SECONDS"
     local respawn="$CONFIG_PERMISSIONS_RESPAWN_SECONDS"
-    local fifo_dir fifo pid line events dir name established dirs d
+    local fifo_dir fifo pid line events dir name established dirs d sig
     fifo_dir=$(mktemp -d)
     fifo="$fifo_dir/events"
     mkfifo "$fifo"
@@ -361,8 +361,9 @@ watch_config_permissions() {
             if [ "$line" = "Watches established." ]; then established=1; break; fi
         done
 
-        if [ "$established" = 1 ] && [ "$(_secrets_signature)" != "$_cfg_secrets_seen" ]; then
-            _cfg_secrets_seen=$(_secrets_signature)
+        sig=$(_secrets_signature)
+        if [ "$established" = 1 ] && [ "$sig" != "$_cfg_secrets_seen" ]; then
+            _cfg_secrets_seen=$sig
             if [ -n "$_cfg_secrets_seen" ] && declare -F on_secrets_written >/dev/null; then
                 on_secrets_written "$SECRETS_FILE"
             fi
