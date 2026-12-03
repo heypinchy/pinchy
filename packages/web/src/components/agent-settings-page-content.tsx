@@ -511,8 +511,6 @@ export function AgentSettingsPageContent({
       const firstFailure = results.find((r) => r.status === "rejected");
       if (firstFailure) {
         toast.error(describeSaveFailure(firstFailure.reason));
-        // What did get stored is the tabs' new baseline.
-        if (results.some((r) => r.status === "fulfilled")) fetchData();
         return;
       }
 

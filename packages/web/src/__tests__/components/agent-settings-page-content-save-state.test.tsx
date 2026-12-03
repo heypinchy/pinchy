@@ -3,6 +3,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import "@testing-library/jest-dom";
 import { render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { toast } from "sonner";
 
 vi.mock("sonner", () => ({ toast: { error: vi.fn(), success: vi.fn() } }));
 vi.mock("@/lib/auth-client", () => ({
@@ -133,7 +134,9 @@ describe("agent settings save state", () => {
     expect(dot(/Instructions/)).toBeInTheDocument();
   });
 
-  it("reloads what was stored when only part of a save failed", async () => {
+  // A reload would let the permission sections replace a grant that failed to
+  // save with the stored one, and the edit would be gone.
+  it("does not reload over the editors when only part of a save failed", async () => {
     mockFetch((path) =>
       Promise.resolve(
         path.endsWith("SOUL.md")
@@ -147,7 +150,8 @@ describe("agent settings save state", () => {
     await user.click(screen.getByText("edit personality"));
     await user.click(screen.getByRole("button", { name: "Save" }));
 
-    await waitFor(() => expect(agentGets).toBe(2));
+    await waitFor(() => expect(toast.error).toHaveBeenCalledWith("nope"));
+    expect(agentGets).toBe(1);
     expect(dot(/Personality/)).toBeInTheDocument();
   });
 });
