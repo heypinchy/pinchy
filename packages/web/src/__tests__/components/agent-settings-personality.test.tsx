@@ -10,12 +10,15 @@ vi.mock("@/components/markdown-editor", () => ({
     value,
     onChange,
     className,
+    placeholder,
   }: {
+    placeholder?: string;
     value: string;
     onChange: (v: string) => void;
     className?: string;
   }) => (
     <textarea
+      placeholder={placeholder}
       className={`font-mono ${className ?? ""}`}
       value={value}
       onChange={(e) => onChange(e.target.value)}
@@ -253,5 +256,43 @@ describe("AgentSettingsPersonality", () => {
         );
       });
     });
+  });
+});
+
+describe("AgentSettingsPersonality example guidance", () => {
+  it("shows the SOUL.md example as a placeholder, not as content", async () => {
+    render(
+      <AgentSettingsPersonality
+        agentId="a"
+        agent={{ avatarSeed: null, name: "Ada", personalityPresetId: null }}
+        soulContent=""
+        onChange={vi.fn()}
+      />
+    );
+
+    await userEvent.click(screen.getByRole("button", { name: /customize/i }));
+
+    const textarea = screen.getByRole("textbox") as HTMLTextAreaElement;
+    expect(textarea.placeholder).toMatch(/project manager/);
+    expect(textarea).toHaveValue("");
+  });
+});
+
+describe("AgentSettingsPersonality baseline after a save", () => {
+  it("reports dirty when the editor is cleared after the saved content has come back", async () => {
+    const onChange = vi.fn();
+    const props = {
+      agentId: "a",
+      agent: { avatarSeed: null, name: "Ada", personalityPresetId: null },
+      onChange,
+    };
+    const { rerender } = render(<AgentSettingsPersonality {...props} soulContent="" />);
+    await userEvent.click(screen.getByRole("button", { name: /customize/i }));
+
+    await userEvent.type(screen.getByRole("textbox"), "Be brief.");
+    rerender(<AgentSettingsPersonality {...props} soulContent="Be brief." />);
+    await userEvent.clear(screen.getByRole("textbox"));
+
+    expect(onChange).toHaveBeenLastCalledWith(expect.objectContaining({ soulContent: "" }), true);
   });
 });

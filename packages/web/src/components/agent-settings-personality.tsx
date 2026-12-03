@@ -3,6 +3,7 @@
 import { useState, useEffect, useRef } from "react";
 import { Button } from "@/components/ui/button";
 import { MarkdownEditor } from "@/components/markdown-editor";
+import { EDITOR_PLACEHOLDER } from "@/lib/workspace-file-guidance";
 import { Badge } from "@/components/ui/badge";
 import {
   AlertDialog,
@@ -52,6 +53,16 @@ export function AgentSettingsPersonality({
     presetId: agent.personalityPresetId,
     soulContent,
   });
+
+  // The tab stays mounted across a save, so the baseline has to follow the
+  // refetched values. Otherwise going back to an old value reads as clean.
+  useEffect(() => {
+    initialValues.current = {
+      avatarSeed: agent.avatarSeed,
+      presetId: agent.personalityPresetId,
+      soulContent,
+    };
+  }, [agent.avatarSeed, agent.personalityPresetId, soulContent]);
 
   const avatarUrl = getAgentAvatarSvg({
     avatarSeed,
@@ -199,6 +210,7 @@ export function AgentSettingsPersonality({
             </p>
             <MarkdownEditor
               label="Personality"
+              placeholder={EDITOR_PLACEHOLDER["SOUL.md"]}
               value={content}
               onChange={handleContentChange}
               className="min-h-[300px]"
