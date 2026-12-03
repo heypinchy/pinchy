@@ -238,4 +238,154 @@ describe("AgentTelegramSettings", () => {
       expect(screen.queryByLabelText(/Bot Token/i)).not.toBeInTheDocument();
     });
   });
+
+  describe("as a personal agent's owner without admin rights (#476 gap 2)", () => {
+    it("offers Disconnect for the connected bot", async () => {
+      global.fetch = mockFetch({
+        configured: true,
+        mainBotConfigured: true,
+        conflictDisabled: false,
+      });
+
+      render(<AgentTelegramSettings agentId="smithers-1" isSmithers isAdmin={false} />);
+
+      expect(await screen.findByRole("button", { name: "Disconnect" })).toBeInTheDocument();
+    });
+
+    it("does not poll the admin-only channel health", async () => {
+      global.fetch = mockFetch({
+        configured: true,
+        mainBotConfigured: true,
+        conflictDisabled: false,
+      });
+
+      render(<AgentTelegramSettings agentId="smithers-1" isSmithers isAdmin={false} />);
+      await screen.findByText("Connected");
+
+      const urls = vi.mocked(global.fetch).mock.calls.map(([url]) => String(url));
+      expect(urls.filter((url) => url.includes("channelHealth"))).toEqual([]);
+    });
+
+    it("offers Disconnect but no Reconnect for an auto-disabled bot", async () => {
+      global.fetch = mockFetch({
+        configured: true,
+        mainBotConfigured: true,
+        conflictDisabled: true,
+      });
+
+      render(<AgentTelegramSettings agentId="smithers-1" isSmithers isAdmin={false} />);
+
+      expect(await screen.findByRole("button", { name: "Disconnect" })).toBeInTheDocument();
+      expect(screen.queryByRole("button", { name: /reconnect/i })).not.toBeInTheDocument();
+      expect(screen.getByText(/need admin rights to reconnect it yourself/i)).toBeInTheDocument();
+    });
+  });
+
+  it("points a non-admin owner without a bot at linking their account", async () => {
+    // No admin can connect a bot to somebody else's personal agent, so "ask an
+    // administrator to set it up" would send the owner down a dead end.
+    global.fetch = mockFetch({ configured: false, mainBotConfigured: true });
+
+    render(<AgentTelegramSettings agentId="smithers-1" isSmithers isAdmin={false} />);
+
+    expect(await screen.findByRole("link", { name: /link your account/i })).toHaveAttribute(
+      "href",
+      "/settings?tab=telegram"
+    );
+  });
+
+  it("says before disconnecting that losing the last bot unlinks everyone", async () => {
+    global.fetch = mockFetch({ configured: true, mainBotConfigured: true });
+
+    render(<AgentTelegramSettings agentId="smithers-1" isSmithers isAdmin={false} />);
+    await userEvent.click(await screen.findByRole("button", { name: "Disconnect" }));
+
+    expect(await screen.findByRole("alertdialog")).toHaveTextContent(
+      /last Telegram bot.*everyone/i
+    );
+  });
+
+  it("says before disconnecting Smithers' bot that everyone's own Smithers goes with it", async () => {
+    // Every linked user reaches their own Smithers through this one bot, so
+    // "this agent" would understate what its owner is about to take away.
+    global.fetch = mockFetch({ configured: true, mainBotConfigured: true });
+
+    render(<AgentTelegramSettings agentId="smithers-1" isSmithers isAdmin={false} />);
+    await userEvent.click(await screen.findByRole("button", { name: "Disconnect" }));
+
+    expect(await screen.findByRole("alertdialog")).toHaveTextContent(
+      /everyone who chats with their own Smithers through it/i
+    );
+  });
+
+  it("speaks only of this agent when a shared agent's bot is disconnected", async () => {
+    global.fetch = mockFetch({ configured: true, mainBotConfigured: true });
+
+    render(<AgentTelegramSettings agentId="agent-1" isAdmin />);
+    await userEvent.click(await screen.findByRole("button", { name: "Disconnect" }));
+
+    const dialog = await screen.findByRole("alertdialog");
+    expect(dialog).toHaveTextContent(/chat with the agent via Telegram/i);
+    expect(dialog).not.toHaveTextContent(/own Smithers/i);
+  });
+
+  it("lets an admin disconnect an auto-disabled bot instead of reconnecting it", async () => {
+    let configured = true;
+    global.fetch = vi.fn().mockImplementation((url: string, init?: RequestInit) => {
+      if (!url.includes("/channels/telegram")) {
+        return Promise.resolve(jsonResponse(undefined, { status: 400 }));
+      }
+      if (init?.method === "DELETE") {
+        configured = false;
+        return Promise.resolve(jsonResponse({ success: true }));
+      }
+      return Promise.resolve(
+        jsonResponse(
+          configured
+            ? { configured: true, hint: "xY9z", mainBotConfigured: true, conflictDisabled: true }
+            : { configured: false, mainBotConfigured: true }
+        )
+      );
+    });
+
+    render(<AgentTelegramSettings agentId="agent-1" isAdmin />);
+
+    await userEvent.click(await screen.findByRole("button", { name: "Disconnect" }));
+    await userEvent.click(await screen.findByRole("button", { name: "Disconnect" }));
+
+    expect(await screen.findByLabelText(/Bot Token/i)).toBeInTheDocument();
+  });
+
+  describe("when the bot's state can't be loaded", () => {
+    it.each([
+      ["an error response", () => Promise.resolve(jsonResponse({}, { status: 500 }))],
+      ["a network failure", () => Promise.reject(new TypeError("Failed to fetch"))],
+    ])("says so after %s instead of claiming no bot is connected", async (_label, respond) => {
+      global.fetch = vi.fn().mockImplementation(respond);
+
+      render(<AgentTelegramSettings agentId="agent-1" isAdmin />);
+
+      expect(await screen.findByRole("alert")).toHaveTextContent(/couldn't load/i);
+      expect(screen.queryByLabelText(/Bot Token/i)).not.toBeInTheDocument();
+      expect(screen.queryByText(/isn't connected/i)).not.toBeInTheDocument();
+    });
+
+    it("recovers with Try again", async () => {
+      let calls = 0;
+      global.fetch = vi.fn().mockImplementation(() => {
+        calls++;
+        return Promise.resolve(
+          calls === 1
+            ? jsonResponse({}, { status: 500 })
+            : jsonResponse({ configured: false, mainBotConfigured: true })
+        );
+      });
+
+      render(<AgentTelegramSettings agentId="agent-1" isAdmin />);
+      await userEvent.click(await screen.findByRole("button", { name: /try again/i }));
+
+      expect(await screen.findByLabelText(/Bot Token/i)).toBeInTheDocument();
+      expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    });
+  });
 });

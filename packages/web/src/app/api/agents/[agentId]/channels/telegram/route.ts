@@ -19,72 +19,91 @@ import { parseRequestBody } from "@/lib/api-validation";
 import { setBotTokenSchema } from "@/lib/schemas/telegram";
 import { getAgentWithAccess } from "@/lib/agent-access";
 
-export async function GET(req: Request, { params }: { params: Promise<{ agentId: string }> }) {
-  const admin = await requireAdmin();
-  if (admin instanceof NextResponse) return admin;
-  const { agentId } = await params;
-
-  // Read gate before anything else, and it must be awaited on its own rather
-  // than folded into the Promise.all below: a refusal has to cost no lookup of
-  // this agent's token. Being an admin is not a visibility rule — see
-  // getAgentWithAccess's docblock. The role check above is not an oracle: it
-  // refuses every id alike.
-  //
-  // The personal agent that matters here is the admin's OWN Smithers, which the
-  // gate lets an owner through; telegram-link-settings.tsx finds it in the
-  // admin's own `/api/agents` list. Only somebody else's is turned away.
-  const agentOrError = await getAgentWithAccess(agentId, admin.user.id, admin.user.role);
-  if (agentOrError instanceof NextResponse) return agentOrError;
-  const agent = agentOrError;
-
-  const [botToken, globalMainBot] = await Promise.all([
-    getSetting(`telegram_bot_token:${agentId}`),
-    hasMainTelegramBot(),
-  ]);
-
-  // Personal agents (Smithers) are themselves the main bot — the prerequisite
-  // is trivially satisfied from their perspective, otherwise first-time setup
-  // would hit an unresolvable chicken-and-egg.
-  const mainBotConfigured = agent.isPersonal ? true : globalMainBot;
-
-  if (!botToken) {
-    return NextResponse.json({ configured: false, mainBotConfigured });
-  }
-
-  const hint = botToken.slice(-4);
-
-  // #477 layer 2: surface the auto-disable state so the UI can show a
-  // persistent, actionable banner instead of silently looking "connected"
-  // while config regeneration is actually skipping this account.
-  const disabledRaw = await getSetting(`telegram_conflict_disabled:${agentId}`);
-  let conflictDisabled = false;
-  let conflictDisabledAt: string | undefined;
-  let lastError: string | undefined;
-  if (disabledRaw) {
-    try {
-      const parsed = JSON.parse(disabledRaw) as {
-        reason?: string;
-        lastError?: string;
-        disabledAt?: string;
-      };
-      conflictDisabled = true;
-      conflictDisabledAt = parsed.disabledAt;
-      lastError = parsed.lastError;
-    } catch {
-      // Malformed marker — treat as disabled (fail safe) without the extra detail.
-      conflictDisabled = true;
-    }
-  }
-
-  return NextResponse.json({
-    configured: true,
-    hint,
-    mainBotConfigured,
-    conflictDisabled,
-    ...(conflictDisabledAt ? { conflictDisabledAt } : {}),
-    ...(lastError ? { lastError } : {}),
-  });
+/**
+ * Who may see whether an agent has a bot, and disconnect it: an admin, or a
+ * personal agent's owner. The org-wide "Remove Telegram for everyone" is too
+ * blunt for a single user's Smithers (#476 gap 2). Connecting stays admin-only.
+ *
+ * Only ever asked AFTER `getAgentWithAccess`, which already answered 404 for
+ * anything the caller cannot see, so a 403 from here discloses nothing.
+ */
+function mayManageBot(
+  agent: { isPersonal: boolean; ownerId: string | null },
+  user: { id?: string; role?: string | null }
+): boolean {
+  return user.role === "admin" || (agent.isPersonal && agent.ownerId === user.id);
 }
+
+export const GET = withAuth<{ params: Promise<{ agentId: string }> }>(
+  async (_req, { params }, session) => {
+    const { agentId } = await params;
+
+    // Both gates before anything else, and the read gate must be awaited on its
+    // own rather than folded into the Promise.all below: a refusal has to cost
+    // no lookup of this agent's token. Being an admin is not a visibility rule —
+    // see getAgentWithAccess's docblock.
+    //
+    // The personal agent that matters here is the caller's OWN Smithers, which
+    // the gate lets an owner through; telegram-link-settings.tsx finds it in the
+    // admin's own `/api/agents` list. Only somebody else's is turned away.
+    const agentOrError = await getAgentWithAccess(agentId, session.user.id!, session.user.role);
+    if (agentOrError instanceof NextResponse) return agentOrError;
+    const agent = agentOrError;
+
+    if (!mayManageBot(agent, session.user)) {
+      return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+    }
+    const isAdmin = session.user.role === "admin";
+
+    const [botToken, globalMainBot] = await Promise.all([
+      getSetting(`telegram_bot_token:${agentId}`),
+      hasMainTelegramBot(),
+    ]);
+
+    // Personal agents (Smithers) are themselves the main bot — the prerequisite
+    // is trivially satisfied from their perspective, otherwise first-time setup
+    // would hit an unresolvable chicken-and-egg.
+    const mainBotConfigured = agent.isPersonal ? true : globalMainBot;
+
+    if (!botToken) {
+      return NextResponse.json({ configured: false, mainBotConfigured });
+    }
+
+    // #477 layer 2: surface the auto-disable state so the UI can show a
+    // persistent, actionable banner instead of silently looking "connected"
+    // while config regeneration is actually skipping this account.
+    const disabledRaw = await getSetting(`telegram_conflict_disabled:${agentId}`);
+    let conflictDisabled = false;
+    let conflictDisabledAt: string | undefined;
+    let lastError: string | undefined;
+    if (disabledRaw) {
+      try {
+        const parsed = JSON.parse(disabledRaw) as {
+          reason?: string;
+          lastError?: string;
+          disabledAt?: string;
+        };
+        conflictDisabled = true;
+        conflictDisabledAt = parsed.disabledAt;
+        lastError = parsed.lastError;
+      } catch {
+        // Malformed marker — treat as disabled (fail safe) without the extra detail.
+        conflictDisabled = true;
+      }
+    }
+
+    return NextResponse.json({
+      configured: true,
+      mainBotConfigured,
+      conflictDisabled,
+      ...(conflictDisabledAt ? { conflictDisabledAt } : {}),
+      // The token's last characters and the poller's raw error text serve the
+      // connect path, which is admin-only.
+      ...(isAdmin ? { hint: botToken.slice(-4) } : {}),
+      ...(isAdmin && lastError ? { lastError } : {}),
+    });
+  }
+);
 
 export async function POST(req: NextRequest, { params }: { params: Promise<{ agentId: string }> }) {
   const admin = await requireAdmin();
@@ -232,15 +251,7 @@ export const DELETE = withAuth<{ params: Promise<{ agentId: string }> }>(
     if (agentOrError instanceof NextResponse) return agentOrError;
     const agent = agentOrError;
 
-    // Gap 2 (#476): a personal agent's owner may disconnect its own bot without
-    // an admin — the org-wide "Remove Telegram for everyone" was the only prior
-    // path and is too blunt for a single user's Smithers. Admins can disconnect
-    // any agent (shared or personal). The connect path stays admin-only.
-    const isOwner = agent.isPersonal && agent.ownerId === session.user.id;
-    if (session.user.role !== "admin" && !isOwner) {
-      // Still 403, and for the reason the helper's docblock gives: the gate above
-      // already answered 404 for anything this caller cannot see, so reaching
-      // here means they can — "not yours to disconnect" reveals nothing further.
+    if (!mayManageBot(agent, session.user)) {
       return NextResponse.json({ error: "Forbidden" }, { status: 403 });
     }
 

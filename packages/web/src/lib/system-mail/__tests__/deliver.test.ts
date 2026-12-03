@@ -197,6 +197,33 @@ describe("classifyMailError", () => {
     );
   });
 
+  it("names the encryption setting when TLS meets a server that doesn't speak it", () => {
+    // What nodemailer reports for implicit TLS against a plaintext or
+    // STARTTLS port: the TLS code moves to originalCode.
+    const err = Object.assign(
+      new Error(
+        "C0A85E6C01000000:error:0A00010B:SSL routines:tls_validate_record_header:wrong version number"
+      ),
+      {
+        code: "ESOCKET",
+        originalCode: "ERR_SSL_WRONG_VERSION_NUMBER",
+      }
+    );
+    expect(classifyMailError(err)).toBe(
+      "Could not establish a secure connection — check the encryption setting"
+    );
+  });
+
+  it("keeps the reason for a refused certificate", () => {
+    const err = Object.assign(new Error("self-signed certificate"), {
+      code: "ESOCKET",
+      originalCode: "DEPTH_ZERO_SELF_SIGNED_CERT",
+    });
+    expect(classifyMailError(err)).toContain(
+      "Pinchy did not accept the server's certificate (DEPTH_ZERO_SELF_SIGNED_CERT)"
+    );
+  });
+
   it("falls back to the shared connection diagnosis", () => {
     expect(classifyMailError(new Error("connect ECONNREFUSED"))).toBe(
       "Connection refused — check the host and port"

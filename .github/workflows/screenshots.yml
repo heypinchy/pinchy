@@ -67,7 +67,7 @@ jobs:
         # the Knowledge Base — this release's headline feature — gets no
         # picture at all: a chat shot with an empty composer says nothing
         # about what the feature does.
-        run: docker compose -f docker-compose.yml -f docker-compose.screenshots.yml up -d --build
+        run: bash scripts/ci-compose-up.sh --build -f docker-compose.yml -f docker-compose.screenshots.yml
         env:
           BETTER_AUTH_SECRET: screenshot-session-secret
           ENCRYPTION_KEY: 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef

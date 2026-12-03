@@ -254,4 +254,26 @@ describe("PATCH /api/users/[userId]", () => {
     expect(regenerateOpenClawConfig).toHaveBeenCalledTimes(1);
     expect(recalculateTelegramAllowStores).toHaveBeenCalledTimes(1);
   });
+
+  it("rewrites the allow stores when the config rebuild fails, so a demoted admin loses access", async () => {
+    vi.mocked(auth.api.getSession).mockResolvedValueOnce({
+      user: { id: "admin-1", role: "admin" },
+      expires: "",
+    } as any);
+    mockSelectWhere
+      .mockResolvedValueOnce([{ id: "user-1", name: "Max", role: "admin" }])
+      .mockResolvedValueOnce([{ count: 2 }]);
+    vi.mocked(regenerateOpenClawConfig).mockRejectedValueOnce(new Error("config disk full"));
+
+    await expect(
+      PATCH(
+        new NextRequest("http://localhost:7777/api/users/user-1", {
+          method: "PATCH",
+          body: JSON.stringify({ role: "member" }),
+        }),
+        { params: Promise.resolve({ userId: "user-1" }) }
+      )
+    ).rejects.toThrow("config disk full");
+    expect(recalculateTelegramAllowStores).toHaveBeenCalledTimes(1);
+  });
 });

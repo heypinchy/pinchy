@@ -1669,15 +1669,15 @@ Save the mailer configuration. Pinchy first connects, negotiates encryption and 
 
 **Request body:**
 
-| Field         | Type   | Required | Description                                                                                                  |
-| ------------- | ------ | -------- | ------------------------------------------------------------------------------------------------------------ |
-| `host`        | string | Yes      | SMTP server host name or IP address                                                                          |
-| `port`        | number | Yes      | Usually `587` (STARTTLS) or `465` (TLS)                                                                      |
-| `security`    | string | Yes      | `starttls`, `tls` or `none`. `starttls` refuses to continue if the server doesn't offer it.                  |
-| `username`    | string | No       | Leave out for a relay that accepts mail without logging in                                                   |
-| `password`    | string | No       | Leave out to keep the stored password. It is not kept when `host` or `port` changes, or `username` is empty. |
-| `fromAddress` | string | Yes      | The sender address                                                                                           |
-| `fromName`    | string | No       | The sender name; defaults to `Pinchy`                                                                        |
+| Field         | Type   | Required | Description                                                                                                                                                                 |
+| ------------- | ------ | -------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `host`        | string | Yes      | SMTP server host name or IP address                                                                                                                                         |
+| `port`        | number | Yes      | Usually `587` (STARTTLS) or `465` (TLS)                                                                                                                                     |
+| `security`    | string | Yes      | `starttls`, `tls` or `none`. `starttls` refuses to continue if the server doesn't offer it. `none` uses STARTTLS, certificate check included, only if the server offers it. |
+| `username`    | string | No       | Leave out for a relay that accepts mail without logging in                                                                                                                  |
+| `password`    | string | No       | Leave out to keep the stored password. It is not kept when `host` or `port` changes, or `username` is empty.                                                                |
+| `fromAddress` | string | Yes      | The sender address                                                                                                                                                          |
+| `fromName`    | string | No       | The sender name; defaults to `Pinchy`                                                                                                                                       |
 
 **Response:** the same shape as `GET`.
 
@@ -2045,7 +2045,7 @@ Connect agents to Telegram bots so users can chat with them from their phone. Se
 
 ### `GET /api/agents/:agentId/channels/telegram`
 
-Get the Telegram bot configuration for an agent. **Admin only.**
+Get the Telegram bot configuration for an agent. Open to admins for any agent they can see, and to a personal agent's owner for their own.
 
 **Response (not configured):**
 
@@ -2056,16 +2056,23 @@ Get the Telegram bot configuration for an agent. **Admin only.**
 **Response (configured):**
 
 ```json
-{ "configured": true, "hint": "8a2f", "mainBotConfigured": true }
+{
+  "configured": true,
+  "mainBotConfigured": true,
+  "conflictDisabled": true,
+  "conflictDisabledAt": "2026-07-08T00:00:00.000Z",
+  "hint": "8a2f",
+  "lastError": "Conflict: terminated by other getUpdates request"
+}
 ```
 
-`hint` is the last 4 characters of the bot token for visual verification. `mainBotConfigured` indicates whether the global Smithers/main bot is set up — a prerequisite before any other agent can connect to Telegram.
+`hint` is the last 4 characters of the bot token for visual verification; only admins get it. `mainBotConfigured` indicates whether the global Smithers/main bot is set up — a prerequisite before any other agent can connect to Telegram — and is always `true` for a personal agent. `conflictDisabled` is `true` when Pinchy disabled the bot because another deployment polls the same token. `conflictDisabledAt` says since when, `lastError` carries the poller's error text (admins only); both are left out when unknown.
 
 **Errors:**
 
 - `401` — not authenticated
-- `403` — not an admin
-- `404` — agent not found, or it is another user's personal agent (admins cannot reach those either)
+- `403` — you can see the agent, but you are neither an admin nor the owner of this personal agent. Also answered, with `code: "personal_agent_disabled"`, to an owner whose personal agent is paused by the member-access settings
+- `404` — agent not found or not visible to you, including another user's personal agent (admins cannot reach those either)
 
 ### `POST /api/agents/:agentId/channels/telegram`
 
@@ -2128,7 +2135,25 @@ Unlink the current user's Telegram account.
 
 ### `GET /api/settings/telegram/bots`
 
-List all Telegram bots connected across agents, with the agent each bot belongs to. **Admin only.**
+List the connected Telegram bots of the agents you can see, with the agent each bot belongs to. Open to any signed-in user. Another user's main bot is listed under an anonymous agent, so you can link your account through it.
+
+**Response:**
+
+```json
+{
+  "bots": [
+    {
+      "agentId": "pinchy-pairing-bot",
+      "agentName": "Smithers",
+      "botUsername": "acme_smithers_bot",
+      "isPersonal": true
+    }
+  ],
+  "mainBotConfigured": true
+}
+```
+
+`mainBotConfigured` is `false` when no personal agent (Smithers) has a bot, even if bots of shared agents are listed. Further agents can't be connected until it is `true`.
 
 ### `DELETE /api/settings/telegram/all`
 
@@ -2308,12 +2333,12 @@ Try the settings without saving them. Both halves are exercised: an IMAP login a
 
 **Request body:**
 
-| Field                  | Type   | Required | Description                                 |
-| ---------------------- | ------ | -------- | ------------------------------------------- |
-| `imapHost`, `imapPort` |        | Yes      | IMAP server (up to 253 characters) and port |
-| `smtpHost`, `smtpPort` |        | Yes      | SMTP server (up to 253 characters) and port |
-| `username`, `password` | string | Yes      | Mailbox credentials                         |
-| `security`             | string | Yes      | `tls`, `starttls`, or `none`                |
+| Field                  | Type   | Required | Description                                                                                                                                                                                                        |
+| ---------------------- | ------ | -------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `imapHost`, `imapPort` |        | Yes      | IMAP server (up to 253 characters) and port                                                                                                                                                                        |
+| `smtpHost`, `smtpPort` |        | Yes      | SMTP server (up to 253 characters) and port                                                                                                                                                                        |
+| `username`, `password` | string | Yes      | Mailbox credentials                                                                                                                                                                                                |
+| `security`             | string | Yes      | `tls`, `starttls`, or `none`. `tls` and `starttls` behave the same: the port picks implicit TLS (993, 465) or STARTTLS (any other). `none` uses STARTTLS, certificate check included, only if the server offers it |
 
 **Response:** `200 OK` whether the probe passed or failed — a rejected login is a result, not a request error. Read `ok`, not the status code.
 
