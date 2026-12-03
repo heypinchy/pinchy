@@ -102,7 +102,8 @@ interface AccessValues {
   groupIds: string[];
 }
 
-type DirtyTabs = Set<"general" | "personality" | "instructions" | "permissions" | "access">;
+type DirtyTab = "general" | "personality" | "instructions" | "permissions" | "access";
+type DirtyTabs = Set<DirtyTab>;
 
 // Single source of truth for which agent-settings tabs require admin (or
 // personal-agent-owner) access. Non-admin visibility is derived from this
@@ -402,6 +403,20 @@ export function AgentSettingsPageContent({
     setSaving(true);
     setShowConfirmDialog(false);
 
+    // What each tab had when its save was sent. Anything edited after that has
+    // not been saved, and has to stay marked.
+    const draftOf = (tab: DirtyTab) =>
+      JSON.stringify(
+        {
+          general: generalDraft,
+          personality: personalityDraft,
+          instructions: instructionsDraft,
+          permissions: permissionsDraft,
+          access: accessDraft,
+        }[tab].current
+      );
+    const sent = new Map([...dirtyTabs].map((tab) => [tab, draftOf(tab)]));
+
     try {
       // Integration saves must complete before the agent PATCH: the PATCH triggers
       // regenerateOpenClawConfig() which reads integration permissions from the DB.
@@ -496,11 +511,18 @@ export function AgentSettingsPageContent({
       const firstFailure = results.find((r) => r.status === "rejected");
       if (firstFailure) {
         toast.error(describeSaveFailure(firstFailure.reason));
+        // What did get stored is the tabs' new baseline.
+        if (results.some((r) => r.status === "fulfilled")) fetchData();
         return;
       }
 
       toast.success("Settings saved");
-      setDirtyTabs(new Set());
+      const unchanged = [...sent].filter(([tab, draft]) => draftOf(tab) === draft);
+      setDirtyTabs((prev) => {
+        const next = new Set(prev);
+        for (const [tab] of unchanged) next.delete(tab);
+        return next;
+      });
 
       if (needsRestart) {
         triggerRestart();
