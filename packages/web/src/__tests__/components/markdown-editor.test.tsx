@@ -36,6 +36,16 @@ describe("MarkdownEditor", () => {
     expect(screen.getByRole("textbox", { name: "Your Context" })).toBeInTheDocument();
   });
 
+  it("shows guidance as a placeholder that is not part of the value", () => {
+    render(
+      <MarkdownEditor label="Notes" value="" placeholder="For example: …" onChange={() => {}} />
+    );
+
+    const textbox = screen.getByRole("textbox");
+    expect(textbox).toHaveAttribute("placeholder", "For example: …");
+    expect(textbox).toHaveValue("");
+  });
+
   it("applies custom className", () => {
     const { container } = render(
       <MarkdownEditor label="Notes" value="" onChange={() => {}} className="min-h-[300px]" />

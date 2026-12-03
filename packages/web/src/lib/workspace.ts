@@ -65,11 +65,6 @@ export function getWorkspaceBasePath(): string {
   return process.env.WORKSPACE_BASE_PATH || DEFAULT_WORKSPACE_BASE_PATH;
 }
 
-const PLACEHOLDER_CONTENT: Record<WorkspaceFile, string> = {
-  "SOUL.md": `<!-- Describe your agent's personality here. For example:\nYou are a helpful project manager. You are structured, concise,\nand always keep track of deadlines and action items. -->`,
-  "AGENTS.md": `<!-- Define your agent's instructions here. For example:\nYou answer questions about our company's HR policies.\nAlways cite the specific document and section number.\nIf unsure, say so rather than guessing. -->`,
-};
-
 function assertAllowedFile(filename: string): asserts filename is WorkspaceFile {
   if (!(ALLOWED_FILES as readonly string[]).includes(filename)) {
     throw new Error(`File not allowed: ${filename}`);
@@ -205,9 +200,13 @@ export function ensureWorkspace(agentId: string): void {
   mkdirSync(join(workspacePath, "memory"), { recursive: true });
 
   for (const file of ALLOWED_FILES) {
-    const filePath = join(workspacePath, file);
-    if (!existsSync(filePath)) {
-      writeFileSync(filePath, PLACEHOLDER_CONTENT[file], "utf-8");
+    // Empty on purpose: anything written here is part of the agent's prompt.
+    // The example lives in the editor (workspace-file-guidance.ts).
+    // "wx" creates only if missing, in one step: no check-then-write race.
+    try {
+      writeFileSync(join(workspacePath, file), "", { encoding: "utf-8", flag: "wx" });
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code !== "EEXIST") throw err;
     }
   }
 }
