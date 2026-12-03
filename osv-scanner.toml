@@ -116,14 +116,16 @@ id = "GHSA-c859-jr93-m5j4"
 ignoreUntil = 2027-01-15
 reason = "minimatch >=7.4.0 <11.0.8 (resolved 10.2.6), defect in minimatch.escape() (medium); fixed only in 11.0.8, outside the exact version openclaw pins. openclaw is the only route: it calls minimatch(), minimatch.match() and new Minimatch(), never escape(), and the copies inlined in its dist/worker/worker.mjs export escape() without a caller."
 
-# tar, the 2026-12-02 wave plus GHSA-25mm-r35j-6hgm from 2026-12-01: sixteen
+# tar, the 2026-12-02 waves plus GHSA-25mm-r35j-6hgm from 2026-12-01: eighteen
 # high and one medium advisory, every one fixed only in tar 8 (8.0.0 to 8.0.5,
 # a week old on 2026-12-02). tar 8 is an API rewrite (promises only, no sync, no
 # streams, renamed hooks), and both dependents declare 7: openclaw pins 7.5.22
 # exactly and calls tar.x as an EventEmitter, cmake-js declares ^7.5.6. An
 # override to 8 would run openclaw against an API it was never built for.
 # openclaw 2026.12.1 drops tar altogether (and fs-safe 0.28 with it), so the
-# OpenClaw bump (update-openclaw) is what retires this block.
+# OpenClaw bump (update-openclaw) removes those two routes. It does not retire
+# this block on its own: packages/web's node-llama-cpp still brings tar in via
+# cmake-js (^7.5.6 as of cmake-js 8.0.0).
 #
 # The one advisory with a 7.x fix, GHSA-ph3c-p786-j4rp (fixed 7.5.24), is lifted
 # by the root override `tar@>=7.0.0 <7.5.24`, which stays inside the major and
@@ -221,6 +223,16 @@ reason = "tar >=7.5.0 <8.0.0 (resolved 7.5.24), PAX header parsing differential;
 id = "GHSA-p96f-8xj2-g85p"
 ignoreUntil = 2027-01-15
 reason = "tar >=7.0.0 <8.0.0 (resolved 7.5.24), PAX size handling differential (medium); fixed only in tar 8, outside every dependent's declared range. Routes, all checked in the installed source: openclaw's own extractions (CLI backup restore and verify, claws project import, fleet restore, worker-bundle and bootstrap extraction, the last two hash- or integrity-checked against a manifest or the registry); its @openclaw/fs-safe archive reader, which rejects SymbolicLink and Link entries before extraction, serving plugin and skill installs that only an operator starts; dir_fetch (file-transfer plugin, paired nodes only) and the fd/rg download behind the built-in find/grep tools, neither of which Pinchy loads or grants (plugins.allow, tools.allow); and node-llama-cpp > cmake-js, whose downloader runs only for a source build. No route takes an archive from a chat, an upload or any other request, and no Pinchy source imports tar."
+
+[[IgnoredVulns]]
+id = "GHSA-9hmx-4f52-v64x"
+ignoreUntil = 2027-01-15
+reason = "tar <8.0.0 (resolved 7.5.24), memory exhaustion while listing or extracting a compressed or many-entry archive from a file (denial of service); fixed only in tar 8, outside every dependent's declared range. Routes, all checked in the installed source: openclaw's own extractions (CLI backup restore and verify, claws project import, fleet restore, worker-bundle and bootstrap extraction, the last two hash- or integrity-checked against a manifest or the registry); its @openclaw/fs-safe archive reader, which rejects SymbolicLink and Link entries before extraction, serving plugin and skill installs that only an operator starts; dir_fetch (file-transfer plugin, paired nodes only) and the fd/rg download behind the built-in find/grep tools, neither of which Pinchy loads or grants (plugins.allow, tools.allow); and node-llama-cpp > cmake-js, whose downloader runs only for a source build. No route takes an archive from a chat, an upload or any other request, and no Pinchy source imports tar."
+
+[[IgnoredVulns]]
+id = "GHSA-xm6h-2993-3ch9"
+ignoreUntil = 2027-01-15
+reason = "tar <8.0.0 (resolved 7.5.24), out-of-memory abort while extracting a link entry with a very deep target (denial of service); fixed only in tar 8, outside every dependent's declared range. The fs-safe reader's filter drops link entries before node-tar reserves their paths. Routes, all checked in the installed source: openclaw's own extractions (CLI backup restore and verify, claws project import, fleet restore, worker-bundle and bootstrap extraction, the last two hash- or integrity-checked against a manifest or the registry); its @openclaw/fs-safe archive reader, which rejects SymbolicLink and Link entries before extraction, serving plugin and skill installs that only an operator starts; dir_fetch (file-transfer plugin, paired nodes only) and the fd/rg download behind the built-in find/grep tools, neither of which Pinchy loads or grants (plugins.allow, tools.allow); and node-llama-cpp > cmake-js, whose downloader runs only for a source build. No route takes an archive from a chat, an upload or any other request, and no Pinchy source imports tar."
 
 # A docs-build-only advisory whose fix exists only in a major the consuming
 # package does not declare. Overriding past the declared range was tried (#1222)
