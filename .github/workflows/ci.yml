@@ -997,7 +997,7 @@ jobs:
 
       - name: Verify the OpenClaw container does not poll while idle
         run: |
-          # The permission repair used to be a 50 ms tick that forked eight
+          # The permission repair used to be a 50 ms tick that forked seven
           # `find`s per pass: ~140 processes a second per container, idle or
           # not. At the TEDAI workshop (~130 instances on one host) that tick
           # alone held the host at a load of 60–88. It is event-driven now
@@ -1008,17 +1008,29 @@ jobs:
           # container's PID namespace, so its growth over a quiet window counts
           # every process (and thread) the container started. Measured on the
           # OpenClaw image with the old tick: ~1,400 in 10 s; with the watcher:
-          # ~15. The ceiling sits well between the two. A gateway restart can
-          # start a burst of processes, so up to three windows are measured and
-          # one quiet window passes: a polling loop is loud in every window.
-          LAST_PID() { docker compose exec -T openclaw awk '{print $5}' /proc/loadavg | tr -d '\r\n'; }
+          # ~60 in CI. The ceiling sits well between the two. A gateway restart
+          # can start a burst of processes, so up to three windows are measured
+          # and one quiet window passes: a polling loop is loud in every window.
+          # A negative count means the PID counter wrapped inside the window,
+          # which says nothing either way, so that window does not pass.
+          LAST_PID() {
+            local pid
+            pid=$(docker compose exec -T openclaw awk '{print $5}' /proc/loadavg | tr -d '\r\n')
+            case "$pid" in
+              ''|*[!0-9]*)
+                echo "::error::could not read the last PID from the OpenClaw container's /proc/loadavg (got: '$pid')" >&2
+                return 1
+                ;;
+            esac
+            echo "$pid"
+          }
           for window in 1 2 3; do
             BEFORE=$(LAST_PID)
             sleep 10
             AFTER=$(LAST_PID)
             STARTED=$((AFTER - BEFORE))
             echo "window $window: processes started in the OpenClaw container in 10 s: $STARTED"
-            if [ "$STARTED" -le 400 ]; then
+            if [ "$STARTED" -ge 0 ] && [ "$STARTED" -le 400 ]; then
               exit 0
             fi
           done
