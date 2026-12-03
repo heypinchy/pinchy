@@ -818,6 +818,9 @@ export type AuditLogEntry =
         // success row), but openclaw.json could not be regenerated, so agents
         // keep the old list until the next regenerate.
         runtimeUpdate?: { applied: false; error: string };
+        // agent.updated, outcome "failure": the change was stored, but a step
+        // after it (identity file, Telegram allow lists) threw.
+        followUp?: { error: string };
         // Present instead of a plaintext `name` when the connection's
         // human-readable name is itself PII (an OAuth mailbox address).
         // See redactEmail(): GDPR Art. 17 forbids writing the raw address

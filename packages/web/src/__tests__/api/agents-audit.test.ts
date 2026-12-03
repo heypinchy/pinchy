@@ -12,7 +12,8 @@ vi.mock("next/headers", () => ({
   headers: vi.fn().mockResolvedValue(new Headers()),
 }));
 
-vi.mock("@/lib/audit", () => ({
+vi.mock("@/lib/audit", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/audit")>()),
   appendAuditLog: vi.fn().mockResolvedValue(undefined),
 }));
 
@@ -566,6 +567,36 @@ describe("PATCH /api/agents/[agentId] audit logging", () => {
     ).rejects.toThrow("insert failed");
 
     expect(committedGroupIds).toEqual(["group-keep"]);
+  });
+
+  it("audits a stored change when a follow-up step throws", async () => {
+    mockAgent({ id: "agent-1", name: "Old Name", isPersonal: false, ownerId: null });
+    vi.mocked(updateAgent).mockResolvedValueOnce({ id: "agent-1", name: "New Name" } as never);
+    vi.mocked(writeIdentityFile).mockImplementationOnce(() => {
+      throw new Error("ENOSPC: no space left on device");
+    });
+
+    const request = new NextRequest("http://localhost:7777/api/agents/agent-1", {
+      method: "PATCH",
+      body: JSON.stringify({ name: "New Name" }),
+      headers: { "Content-Type": "application/json" },
+    });
+
+    await expect(
+      PATCH(request, { params: Promise.resolve({ agentId: "agent-1" }) })
+    ).rejects.toThrow("ENOSPC");
+
+    expect(appendAuditLog).toHaveBeenCalledWith(
+      expect.objectContaining({
+        eventType: "agent.updated",
+        resource: "agent:agent-1",
+        outcome: "failure",
+        detail: {
+          changes: { name: { from: "Old Name", to: "New Name" } },
+          followUp: { error: "ENOSPC: no space left on device" },
+        },
+      })
+    );
   });
 
   it("PATCH with model-only change writes audit entry with before/after snapshot", async () => {

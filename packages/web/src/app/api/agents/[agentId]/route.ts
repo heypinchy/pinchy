@@ -304,7 +304,8 @@ export const PATCH = withAuth<RouteContext>(async (request, { params }, session)
   // Everything from here to the push may throw. With a runtime failure held,
   // a throw must not escape: the caller is owed that answer and its audit row,
   // and an escaping error becomes a blank Next.js 500 for a row that is
-  // already committed. Without one held, the throw escapes as before.
+  // already committed. Without one held, the throw escapes, but what was
+  // already stored is audited first.
   let followUpError: unknown = null;
   try {
     // Capture old group IDs for audit diff (BEFORE delete/insert)
@@ -368,7 +369,22 @@ export const PATCH = withAuth<RouteContext>(async (request, { params }, session)
       });
     }
   } catch (err) {
-    if (!runtimeError) throw err;
+    if (!runtimeError) {
+      if (hasBaseChange || auditDetail.allowedGroups) {
+        const cause = err instanceof Error ? err.message : String(err);
+        deferAuditLog({
+          actorType: "user",
+          actorId: session.user.id!,
+          eventType: "agent.updated",
+          resource: `agent:${agentId}`,
+          // A retry sees no difference to the stored row, so this is the only
+          // chance to record the change.
+          detail: { ...auditDetail, followUp: { error: safeProviderError(cause) } },
+          outcome: "failure",
+        });
+      }
+      throw err;
+    }
     followUpError = err;
   }
 
