@@ -152,7 +152,8 @@ export const PATCH = withAuth<RouteContext>(async (request, { params }, session)
   if (body.allowedTools !== undefined) data.allowedTools = body.allowedTools;
   if (body.pluginConfig !== undefined) data.pluginConfig = body.pluginConfig;
   if (body.greetingMessage !== undefined) data.greetingMessage = body.greetingMessage;
-  if (body.tagline !== undefined) data.tagline = body.tagline;
+  // A blank field is "no tagline", which the column stores as null.
+  if (body.tagline !== undefined) data.tagline = body.tagline || null;
   if (body.starterPrompts !== undefined) data.starterPrompts = body.starterPrompts;
   if (body.avatarSeed !== undefined) data.avatarSeed = body.avatarSeed;
   if (body.personalityPresetId !== undefined) data.personalityPresetId = body.personalityPresetId;

@@ -882,6 +882,30 @@ describe("PATCH /api/agents/[agentId] IDENTITY.md regeneration", () => {
     });
   });
 
+  it("treats a blank tagline on an agent without one as no change", async () => {
+    vi.mocked(auth.api.getSession).mockResolvedValueOnce({
+      user: { id: "user-1", role: "admin" },
+      expires: "",
+    } as any);
+    mockAgent({ id: "agent-1", name: "Agent", tagline: null, isPersonal: false, ownerId: null });
+    vi.mocked(updateAgent).mockResolvedValueOnce({
+      id: "agent-1",
+      name: "Agent",
+      tagline: null,
+    } as never);
+
+    const request = new NextRequest("http://localhost:7777/api/agents/agent-1", {
+      method: "PATCH",
+      body: JSON.stringify({ tagline: "" }),
+      headers: { "Content-Type": "application/json" },
+    });
+    const response = await PATCH(request, { params: Promise.resolve({ agentId: "agent-1" }) });
+
+    expect(response.status).toBe(200);
+    expect(updateAgent).toHaveBeenLastCalledWith("agent-1", { tagline: null });
+    expect(JSON.stringify(vi.mocked(appendAuditLog).mock.calls)).not.toContain('"tagline"');
+  });
+
   it("calls writeIdentityFile when PATCH includes tagline", async () => {
     vi.mocked(auth.api.getSession).mockResolvedValueOnce({
       user: { id: "user-1", role: "admin" },
