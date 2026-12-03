@@ -31,6 +31,15 @@ describe("TelegramLinkSettings", () => {
     vi.clearAllMocks();
   });
 
+  async function renderPairing() {
+    global.fetch = mockFetch({ linked: false }, [
+      { agentId: "a1", agentName: "Smithers", botUsername: "acme_smithers_bot" },
+    ]);
+    const view = render(<TelegramLinkSettings isAdmin={false} />);
+    await screen.findByText(/Scan this code/i);
+    return view;
+  }
+
   it("shows setup button for admin when no bots configured", async () => {
     global.fetch = mockFetch(
       { linked: false },
@@ -56,16 +65,9 @@ describe("TelegramLinkSettings", () => {
   });
 
   it("shows QR code in step 1, pairing input in step 2", async () => {
-    global.fetch = mockFetch({ linked: false }, [
-      { agentId: "a1", agentName: "Smithers", botUsername: "acme_smithers_bot" },
-    ]);
-
-    render(<TelegramLinkSettings isAdmin={false} />);
+    await renderPairing();
 
     // Step 1: QR code
-    await waitFor(() => {
-      expect(screen.getByText(/Scan this code/i)).toBeInTheDocument();
-    });
     const link = screen.getByRole("link", { name: /open in Telegram/i });
     expect(link).toHaveAttribute("href", "https://t.me/acme_smithers_bot");
     expect(screen.queryByPlaceholderText(/ABC123XY/i)).not.toBeInTheDocument();
@@ -89,15 +91,6 @@ describe("TelegramLinkSettings", () => {
     expect(screen.getByRole("button", { name: /Unlink/i })).toBeInTheDocument();
   });
 
-  async function renderPairing() {
-    global.fetch = mockFetch({ linked: false }, [
-      { agentId: "a1", agentName: "Smithers", botUsername: "acme_smithers_bot" },
-    ]);
-    const view = render(<TelegramLinkSettings isAdmin={false} />);
-    await screen.findByText(/Scan this code/i);
-    return view;
-  }
-
   // The example bubble is white in both themes, so its text needs fixed colors:
   // the theme's orange is 1.94:1 on white in dark mode, gray-400 is 2.60:1.
   it("keeps the example bubble readable in both themes", async () => {
@@ -105,7 +98,9 @@ describe("TelegramLinkSettings", () => {
     await userEvent.click(screen.getByRole("button", { name: /I sent a message/i }));
 
     const code = screen.getByText("ABC123XY", { selector: "span" });
-    expect(code).toHaveClass("text-orange-800");
+    expect(code).toHaveClass("text-amber-800");
+    // The "Pairing code:" label takes its color from the surrounding box.
+    expect(code.parentElement).toHaveClass("text-gray-800");
     expect(code).not.toHaveClass("text-primary-accent");
     const bubble = screen.getByText(/access not configured/i).parentElement;
     expect(bubble).toHaveClass("bg-white", "text-gray-500");

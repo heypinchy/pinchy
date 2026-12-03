@@ -349,7 +349,7 @@ export function TelegramLinkSettings({ isAdmin }: TelegramLinkSettingsProps) {
                 <p>OpenClaw: access not configured.</p>
                 <p>Your Telegram user id: 1234567890</p>
                 <div className="rounded-md border-2 border-primary/30 bg-primary/5 px-2.5 py-1.5 text-gray-800">
-                  Pairing code: <span className="font-bold text-orange-800">ABC123XY</span>
+                  Pairing code: <span className="font-bold text-amber-800">ABC123XY</span>
                 </div>
                 <p>
                   Ask the bot owner to approve with:
