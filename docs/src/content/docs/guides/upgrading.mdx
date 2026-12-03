@@ -279,6 +279,10 @@ docker compose restart pinchy && docker compose up -d
 
 If you might roll back, archive the chats and workspaces before upgrading, as [step 1](#standard-upgrade) shows. The previous version can't read the new storage, so after a rollback without that archive, chats from before the upgrade don't show up.
 
+#### The unused instructions example is removed from your agents
+
+New agents used to start with an example in their AGENTS.md, wrapped in an HTML comment. The editor hid it, but the agent read it as part of its instructions. The first start after the upgrade empties every AGENTS.md that still holds exactly that example, and records each one in the audit trail as `agent.updated`. A file you typed anything into stays as it is, including text you typed inside the comment. Nothing to do on upgrade.
+
 #### Files that aren't documents no longer count as "not supported"
 
 The knowledge-base **Index** section used to report every file it couldn't index as "not supported", including drivers, programs, `.json` exports, firmware images and `.tgz` packages. It now counts those as `ignored (not documents)` and reports only documents it can't read yet as not supported — an `.rtf` note, a binary `.xlsb` workbook, a `.jpg` scan. Nothing is hidden: **Download the list** still names both, with a new `status` column (`not supported yet` or `ignored`). Runs from before the upgrade are split the same way when you open them, so you don't need to reindex. If a script reads the CSV by column position, it now gets three columns; the reindex API adds `counts.ignored`, and `counts.unsupported` no longer includes those files. See [Files Pinchy can't read](/guides/create-knowledge-base-agent/#files-pinchy-cant-read).

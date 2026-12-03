@@ -18,6 +18,7 @@ import { checkSecretsVolumeWritable } from "@/lib/openclaw-secrets";
 import { recordConfigRegenSuccess, recordConfigRegenFailure } from "@/lib/openclaw-config-health";
 import { reportUnknownOriginUsers } from "@/lib/user-provenance";
 import { stripUngrantablePaths } from "@/lib/strip-ungrantable-paths";
+import { emptyLegacyInstructions } from "@/lib/empty-legacy-instructions";
 
 /**
  * Runs all one-time boot initializations in the correct order and performs
@@ -200,6 +201,17 @@ export async function bootInits(): Promise<boolean> {
       } catch (err) {
         console.error(
           "[pinchy] Failed to migrate Smithers souls:",
+          err instanceof Error ? err.message : err
+        );
+      }
+
+      // New agents used to start with an example inside an HTML comment, which
+      // the agent read as part of its prompt. Own try/catch, as above.
+      try {
+        await emptyLegacyInstructions();
+      } catch (err) {
+        console.error(
+          "[pinchy] Failed to empty old instruction placeholders:",
           err instanceof Error ? err.message : err
         );
       }
