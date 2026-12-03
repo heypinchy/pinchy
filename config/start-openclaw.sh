@@ -31,8 +31,8 @@ SECRETS_BOOTSTRAP_MARKER="$(dirname "$SECRETS_FILE")/.bootstrap-applied"
 # The directory's mode (0770, owner 999) means Pinchy's atomic temp+rename
 # in writeSecretsFile() still works after we chown the resulting file: rename
 # is a directory-level operation. Pinchy replaces the file → file flips back
-# to 999-owned → mtime watcher detects → this script chowns again before the
-# next gateway boot.
+# to 999-owned → watch_config_permissions sees the rename and chowns it within
+# milliseconds; this function does it once more before each gateway start.
 ensure_secrets_root_owned() {
     if [ ! -f "$SECRETS_FILE" ]; then
         echo "[secrets-fix] $SECRETS_FILE does not exist, skipping"
@@ -231,7 +231,7 @@ stage_llama_cpp_provider
 # (fix(openclaw-config): guard targeted writes against EACCES read).
 #
 # This was a 50 ms polling tick up to v0.10 (3 s before that, then 0.2 s): it
-# forked eight `find`s twenty times a second in every container whether
+# forked seven `find`s twenty times a second in every container whether
 # anything had changed or not, and at the TEDAI workshop (~130 instances on one
 # host) that tick, not user traffic, held the host at a load of 60–88. The
 # watcher keeps a 5 s safety pass and retries inotifywait every second if it

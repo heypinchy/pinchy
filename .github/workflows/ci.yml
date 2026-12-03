@@ -1047,7 +1047,7 @@ jobs:
           # so regenerateOpenClawConfig never pushed openclaw.json and every
           # dispatch died with `Unknown model: …` (setup-wizard E2E, CI run
           # 30554860337). OpenClaw 2026.9 retired that file and Pinchy no longer
-          # writes there; start-openclaw.sh's fix_config_permissions tick keeps
+          # writes there; start-openclaw.sh's config permissions watcher keeps
           # repairing the ownership until that is confirmed on a released install,
           # and this step keeps the repair honest while it exists.
           #

@@ -157,7 +157,7 @@ describe.skipIf(runningAsRoot)(
     it("still throws when the DIRECTORY is the unwritable part", () => {
       // Reclaiming works because the directory is Pinchy's. When it is not,
       // unlink is denied too and there is nothing Pinchy can do without root —
-      // that case belongs to the OpenClaw-side repair tick, and must surface as
+      // that case belongs to the OpenClaw-side permission repair, and must surface as
       // an error rather than be swallowed into a silent no-op.
       const dir = join(TEST_ROOT, AGENT_ID);
       seedUnwritable("AGENTS.md");

@@ -37,20 +37,20 @@ fix_config_permissions() {
         -exec chmod 666 {} \; 2>/dev/null || true
     # Re-take ownership of secrets.json. Pinchy writes it as uid 999 (the
     # pinchy user inside its container); OpenClaw's secret-resolver requires
-    # owner == process uid (root) and refuses to reload otherwise. The 30 s
-    # mtime watch loop in start-openclaw.sh further chowns it after a write,
-    # but the [reload] pipeline triggered by inotify on openclaw.json fires
-    # within ~100 ms of Pinchy's regenerateOpenClawConfig() — long before that
-    # loop wakes up. Without this fast tick, a freshly created agent surfaces
-    # as `unknown agent id` because the reload fails on secrets and the new
-    # agents.list never enters runtime. See issue #200.
+    # owner == process uid (root) and refuses to reload otherwise. The
+    # [reload] pipeline triggered by inotify on openclaw.json fires within
+    # ~100 ms of Pinchy's regenerateOpenClawConfig(), so the chown has to land
+    # within milliseconds of Pinchy renaming the file in: watch_config_permissions
+    # runs this pass on that rename's event. Without it, a freshly created
+    # agent surfaces as `unknown agent id` because the reload fails on secrets
+    # and the new agents.list never enters runtime. See issue #200.
     #
-    # Gated on owner and mode, like every repair on this tick: a chown or chmod
-    # to what a file already has is still an inotify attribute event and a
-    # ctime bump on Linux, and openclaw.json above shows what that does to a
-    # watcher when it fires every 50 ms. Nothing in OpenClaw 2026.9 watches the
-    # secrets file, so this is not a live bug — it keeps the tick from becoming
-    # one when a release starts watching it.
+    # Gated on owner and mode, like every repair here: a chown or chmod to what
+    # a file already has is still an inotify attribute event and a ctime bump
+    # on Linux. Ungated, every pass would raise the event that starts the next
+    # one, and openclaw.json above shows what a stream of attribute events does
+    # to a watcher. Nothing in OpenClaw 2026.9 watches the secrets file; the
+    # watcher here does.
     find "$SECRETS_FILE" -maxdepth 0 -type f ! -uid "$OPENCLAW_UID" \
         -exec chown root:root {} \; 2>/dev/null || true
     find "$SECRETS_FILE" -maxdepth 0 -type f -not -perm 0600 \
@@ -215,7 +215,7 @@ restore_gateway_lock_ownership() {
 #
 # Up to Pinchy v0.10 start-openclaw.sh ran fix_config_permissions every 50 ms.
 # Its repairs are gated, so a pass over a correct volume changes nothing, but
-# the pass itself is eight `find` forks: 160 processes a second per container,
+# the pass itself is seven `find` forks: 140 processes a second per container,
 # forever. At the TEDAI workshop (29 Oct 2026) ~130 awake instances on one
 # CCX63 held the host at a load of 60–88 while users barely typed — that load
 # was this tick, not the agents.

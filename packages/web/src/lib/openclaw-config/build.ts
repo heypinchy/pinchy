@@ -349,12 +349,12 @@ async function regenerateOpenClawConfigOnce(options: RegenerateOptions): Promise
   // `readExistingConfig` distinguishes two recoverable failure modes:
   //   - ENOENT / parse error → returns {} (cold start; we build the first config from scratch).
   //   - Persistent EACCES → throws (file exists but unreadable; race with OC's
-  //     SIGUSR1-driven 0600/0666 chmod loop). We MUST NOT proceed with an
+  //     SIGUSR1-driven 0600 rewrite and the permission watcher's 0666). We MUST NOT proceed with an
   //     empty `existing` in that case: every `...existing.<field>` spread
   //     collapses, OC enrichments (meta, gateway.controlUi.*, non-pinchy
   //     plugins.entries, channels.telegram OC fields) get stripped, and the
   //     resulting thin payload triggers the inotify cascade documented in #314.
-  //   On EACCES, wait one chmod-loop tick and try once more; if still
+  //   On EACCES, give the permission watcher 300 ms and try once more; if still
   //   unreadable, skip the regenerate entirely — the next API-triggered
   //   regenerate (or boot-inits) will heal once 0666 is restored.
   let existing: Record<string, unknown>;
@@ -369,7 +369,7 @@ async function regenerateOpenClawConfigOnce(options: RegenerateOptions): Promise
       if ((err2 as NodeJS.ErrnoException)?.code !== "EACCES") throw err2;
       console.error(
         "[openclaw-config] regenerate skipped: openclaw.json is persistently " +
-          "unreadable (EACCES) after one chmod-loop retry. This is the " +
+          "unreadable (EACCES) after one retry. This is the " +
           "OC-restart race documented in #314 — the next regenerate (or " +
           "boot-inits) will heal once 0666 is restored. No write performed."
       );
@@ -388,7 +388,7 @@ async function regenerateOpenClawConfigOnce(options: RegenerateOptions): Promise
 
   // If readExistingConfig returned empty (ENOENT / parse failure, NOT EACCES —
   // EACCES is handled above) it may be a transient cold-start hit. 300ms
-  // covers one chmod-loop tick worst case for parse-during-write races.
+  // covers a parse-during-write race with room to spare.
   if (Object.keys(existing).length === 0) {
     await new Promise((r) => setTimeout(r, 300));
     try {
@@ -2204,8 +2204,8 @@ async function regenerateOpenClawConfigOnce(options: RegenerateOptions): Promise
   const newContent = JSON.stringify(config, null, 2).trimEnd() + "\n";
   // The file as it is NOW, not as this regenerate read it at the start: a push
   // may have landed in between.
-  // Unreadable (OpenClaw's root:0600 restart write, before the chmod loop
-  // reopens it) is not "missing": the size guard, the key-less bridge and the
+  // Unreadable (OpenClaw's root:0600 restart write, before the permission
+  // watcher reopens it) is not "missing": the size guard, the key-less bridge and the
   // shrink expectation below all judge against this file, and secrets.json
   // must not lose a key a file we could not read may still name. So a
   // persistent EACCES skips the regenerate, writing neither file — like the
