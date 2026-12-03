@@ -27,6 +27,9 @@ type RouteContext = { params: Promise<{ agentId: string }> };
 /** What an `agent.updated` row carries, success or failure. */
 type AgentUpdateDetail = UpdateDetail & {
   folderAccess?: FolderAccessDiff;
+  // The change was stored, but a step after it (identity file, Telegram allow
+  // lists) threw.
+  followUp?: { error: string };
   allowedGroups?: {
     added: { id: string; name: string }[];
     removed: { id: string; name: string }[];

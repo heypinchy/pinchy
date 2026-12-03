@@ -208,7 +208,13 @@ export async function bootInits(): Promise<boolean> {
       // New agents used to start with an example inside an HTML comment, which
       // the agent read as part of its prompt. Own try/catch, as above.
       try {
-        await emptyLegacyInstructions();
+        const emptied = await emptyLegacyInstructions();
+        if (emptied > 0) {
+          console.warn(
+            `[pinchy] Emptied the unused instructions placeholder of ${emptied} agent(s) — ` +
+              "see agent.updated in the audit trail"
+          );
+        }
       } catch (err) {
         console.error(
           "[pinchy] Failed to empty old instruction placeholders:",
