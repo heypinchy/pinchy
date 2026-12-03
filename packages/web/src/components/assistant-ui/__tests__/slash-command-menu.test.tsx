@@ -123,6 +123,13 @@ describe("SlashCommandMenu (#611)", () => {
     expect(fakeRuntime.send).not.toHaveBeenCalled();
   });
 
+  it("does not hijack the keydown that ends a composition (keyCode 229, Safari)", () => {
+    const { getByTestId } = render(<Harness />);
+    type("/");
+    fireEvent.keyDown(getByTestId("input"), { key: "Enter", keyCode: 229 });
+    expect(fakeRuntime.send).not.toHaveBeenCalled();
+  });
+
   it("runs a command on click via mouseDown", () => {
     const { getByRole } = render(<Harness />);
     type("/");

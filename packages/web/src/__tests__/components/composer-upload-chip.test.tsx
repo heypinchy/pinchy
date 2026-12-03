@@ -174,4 +174,30 @@ describe("PendingUploadChips", () => {
     expect(screen.getByRole("progressbar")).toBeInTheDocument();
     expect(screen.getByText("Failed")).toBeInTheDocument();
   });
+
+  // ComposerPrimitive.Root answers a mousedown on anything non-interactive by
+  // preventing it and focusing the textarea, which also blocks text selection.
+  it("keeps a mousedown on the filename or image away from the composer form", () => {
+    const formMouseDown = vi.fn();
+    const upload: PendingUpload = {
+      localId: "abc",
+      file: new File(["data"], "photo.png", { type: "image/png" }),
+      objectUrl: "blob:http://localhost/abc",
+      state: "ready",
+      progress: 100,
+      uploadId: "upload-1",
+    };
+    render(
+      <div onMouseDown={formMouseDown}>
+        <PendingUploadsContext.Provider value={[upload]}>
+          <PendingUploadChips />
+        </PendingUploadsContext.Provider>
+      </div>
+    );
+
+    fireEvent.mouseDown(screen.getByText("photo.png"));
+    fireEvent.mouseDown(screen.getByRole("img"));
+
+    expect(formMouseDown).not.toHaveBeenCalled();
+  });
 });

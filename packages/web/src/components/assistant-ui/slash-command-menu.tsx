@@ -70,7 +70,8 @@ export function useSlashCommandMenu() {
       if (!open) return;
       // Never hijack keys mid-IME-composition (e.g. an Enter that commits a
       // Japanese candidate) — mirrors the composer's own composition guard.
-      if (e.nativeEvent.isComposing) return;
+      // keyCode 229: Safari reports the key that ends a composition after it.
+      if (e.nativeEvent.isComposing || e.nativeEvent.keyCode === 229) return;
 
       switch (e.key) {
         case "ArrowDown":
