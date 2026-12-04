@@ -1,9 +1,8 @@
 // @vitest-environment jsdom
-// Escape has two owners in the composer: the slash menu (dismiss) and
-// assistant-ui's input (cancel the running answer). The input listens on the
-// document in the capture phase, so it runs before the menu's React handler and
-// `stopPropagation` there cannot hold it back. Only a real runtime shows this;
-// slash-command-menu.test.tsx mocks @assistant-ui/react.
+// Escape in the composer belongs to whoever is on top: the slash menu or an
+// open overlay dismisses itself, an IME ends its composition, and only otherwise
+// is the running answer cancelled. Only a real runtime and real Radix layers show
+// this; slash-command-menu.test.tsx mocks @assistant-ui/react.
 
 import { describe, it, expect, vi } from "vitest";
 import { render, screen, fireEvent, act } from "@testing-library/react";
@@ -14,7 +13,7 @@ import {
   type ThreadMessageLike,
 } from "@assistant-ui/react";
 import { Composer } from "@/components/assistant-ui/thread";
-import { TooltipProvider } from "@/components/ui/tooltip";
+import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip";
 
 vi.mock("next/navigation", () => ({
   usePathname: () => "/chat/agent-1",
@@ -24,7 +23,10 @@ vi.mock("next/navigation", () => ({
 
 const NO_MESSAGES: ThreadMessageLike[] = [];
 
-const Harness: FC<{ onCancel: () => Promise<void> }> = ({ onCancel }) => {
+const Harness: FC<{ onCancel: () => Promise<void>; tooltipOpen?: boolean }> = ({
+  onCancel,
+  tooltipOpen,
+}) => {
   const runtime = useExternalStoreRuntime({
     messages: NO_MESSAGES,
     isRunning: true,
@@ -36,14 +38,20 @@ const Harness: FC<{ onCancel: () => Promise<void> }> = ({ onCancel }) => {
     <AssistantRuntimeProvider runtime={runtime}>
       <TooltipProvider>
         <Composer />
+        {tooltipOpen && (
+          <Tooltip defaultOpen>
+            <TooltipTrigger>hovered</TooltipTrigger>
+            <TooltipContent>hint</TooltipContent>
+          </Tooltip>
+        )}
       </TooltipProvider>
     </AssistantRuntimeProvider>
   );
 };
 
-function renderStreaming() {
+function renderStreaming({ tooltipOpen = false } = {}) {
   const onCancel = vi.fn(async () => {});
-  render(<Harness onCancel={onCancel} />);
+  render(<Harness onCancel={onCancel} tooltipOpen={tooltipOpen} />);
   const textarea = screen.getByLabelText<HTMLTextAreaElement>("Message input");
   textarea.focus();
   return { textarea, onCancel };
@@ -90,5 +98,25 @@ describe("Escape in the composer while an answer is streaming", () => {
     await pressEscape(textarea);
 
     expect(onCancel).toHaveBeenCalledTimes(1);
+  });
+
+  it("only dismisses an open tooltip and keeps the answer running", async () => {
+    const { textarea, onCancel } = renderStreaming({ tooltipOpen: true });
+    expect(screen.getByRole("tooltip")).toBeInTheDocument();
+
+    await pressEscape(textarea);
+
+    expect(screen.queryByRole("tooltip")).not.toBeInTheDocument();
+    expect(onCancel).not.toHaveBeenCalled();
+  });
+
+  it("leaves an Escape that belongs to the IME alone", async () => {
+    const { textarea, onCancel } = renderStreaming();
+
+    await act(async () => {
+      fireEvent.keyDown(textarea, { key: "Escape", keyCode: 229 });
+    });
+
+    expect(onCancel).not.toHaveBeenCalled();
   });
 });
