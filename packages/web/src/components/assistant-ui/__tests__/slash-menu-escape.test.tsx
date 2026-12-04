@@ -1,9 +1,8 @@
 // @vitest-environment jsdom
-// Escape has two owners in the composer: the slash menu (dismiss) and
-// assistant-ui's input (cancel the running answer). The input listens on the
-// document in the capture phase, so it runs before the menu's React handler and
-// `stopPropagation` there cannot hold it back. Only a real runtime shows this;
-// slash-command-menu.test.tsx mocks @assistant-ui/react.
+// Escape in the composer belongs to whoever is on top: the slash menu or an
+// open overlay dismisses itself, an IME ends its composition, and only otherwise
+// is the running answer cancelled. Only a real runtime and real Radix layers show
+// this; slash-command-menu.test.tsx mocks @assistant-ui/react.
 
 import { describe, it, expect, vi } from "vitest";
 import { render, screen, fireEvent, act } from "@testing-library/react";

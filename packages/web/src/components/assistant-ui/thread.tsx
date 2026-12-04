@@ -488,6 +488,8 @@ function UploadChip({ upload }: { upload: PendingUpload }) {
           <img
             src={previewSrc}
             alt={upload.file.name}
+            // Dragged onto the chat, it would reach the drop zone.
+            draggable={false}
             className="h-14 w-full rounded object-cover"
           />
         ) : (
