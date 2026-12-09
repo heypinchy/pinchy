@@ -234,6 +234,45 @@ id = "GHSA-xm6h-2993-3ch9"
 ignoreUntil = 2027-01-15
 reason = "tar <8.0.0 (resolved 7.5.24), out-of-memory abort while extracting a link entry with a very deep target (denial of service); fixed only in tar 8, outside every dependent's declared range. The fs-safe reader's filter drops link entries before node-tar reserves their paths. Routes, all checked in the installed source: openclaw's own extractions (CLI backup restore and verify, claws project import, fleet restore, worker-bundle and bootstrap extraction, the last two hash- or integrity-checked against a manifest or the registry); its @openclaw/fs-safe archive reader, which rejects SymbolicLink and Link entries before extraction, serving plugin and skill installs that only an operator starts; dir_fetch (file-transfer plugin, paired nodes only) and the fd/rg download behind the built-in find/grep tools, neither of which Pinchy loads or grants (plugins.allow, tools.allow); and node-llama-cpp > cmake-js, whose downloader runs only for a source build. No route takes an archive from a chat, an upload or any other request, and no Pinchy source imports tar."
 
+[[IgnoredVulns]]
+id = "GHSA-9239-v992-p74f"
+ignoreUntil = 2027-01-15
+reason = "tar <8.0.0 (resolved 7.5.24), memory exhaustion in the archive parser (denial of service); fixed only in tar 8, outside every dependent's declared range. Routes, all checked in the installed source: openclaw's own extractions (CLI backup restore and verify, claws project import, fleet restore, worker-bundle and bootstrap extraction, the last two hash- or integrity-checked against a manifest or the registry); its @openclaw/fs-safe archive reader, which rejects SymbolicLink and Link entries before extraction, serving plugin and skill installs that only an operator starts; dir_fetch (file-transfer plugin, paired nodes only) and the fd/rg download behind the built-in find/grep tools, neither of which Pinchy loads or grants (plugins.allow, tools.allow); and node-llama-cpp > cmake-js, whose downloader runs only for a source build. No route takes an archive from a chat, an upload or any other request, and no Pinchy source imports tar."
+
+[[IgnoredVulns]]
+id = "GHSA-5qxq-cgm8-6j7r"
+ignoreUntil = 2027-01-15
+reason = "tar <8.0.0 (resolved 7.5.24), deep symlink linkpath reaching asynchronous extraction (denial of service); fixed only in tar 8, outside every dependent's declared range. Routes, all checked in the installed source: openclaw's own extractions (CLI backup restore and verify, claws project import, fleet restore, worker-bundle and bootstrap extraction, the last two hash- or integrity-checked against a manifest or the registry); its @openclaw/fs-safe archive reader, which rejects SymbolicLink and Link entries before extraction, serving plugin and skill installs that only an operator starts; dir_fetch (file-transfer plugin, paired nodes only) and the fd/rg download behind the built-in find/grep tools, neither of which Pinchy loads or grants (plugins.allow, tools.allow); and node-llama-cpp > cmake-js, whose downloader runs only for a source build. No route takes an archive from a chat, an upload or any other request, and no Pinchy source imports tar."
+
+[[IgnoredVulns]]
+id = "GHSA-343g-5v7x-x325"
+ignoreUntil = 2027-01-15
+reason = "tar <8.0.0 (resolved 7.5.24), uncapped linkpath driving quadratic directory traversal (denial of service); fixed only in tar 8, outside every dependent's declared range. Routes, all checked in the installed source: openclaw's own extractions (CLI backup restore and verify, claws project import, fleet restore, worker-bundle and bootstrap extraction, the last two hash- or integrity-checked against a manifest or the registry); its @openclaw/fs-safe archive reader, which rejects SymbolicLink and Link entries before extraction, serving plugin and skill installs that only an operator starts; dir_fetch (file-transfer plugin, paired nodes only) and the fd/rg download behind the built-in find/grep tools, neither of which Pinchy loads or grants (plugins.allow, tools.allow); and node-llama-cpp > cmake-js, whose downloader runs only for a source build. No route takes an archive from a chat, an upload or any other request, and no Pinchy source imports tar."
+
+# unzipper GHSA-2756-j7rr-9464 (high, extraction path check is a string prefix;
+# fixed in 0.12.4). exceljs declares ^0.10.11, so 0.12 is outside its range.
+# Reachability: exceljs requires unzipper only in lib/stream/xlsx/workbook-reader.js
+# (the streaming reader, unzipper.Parse). The flaw is in unzipper.Extract and Open.*.extract(), which
+# exceljs never calls, and no Pinchy source uses the streaming reader: both
+# packages that depend on exceljs only write workbooks or read them through
+# JSZip.
+
+[[IgnoredVulns]]
+id = "GHSA-2756-j7rr-9464"
+ignoreUntil = 2027-01-15
+reason = "unzipper <=0.12.3 (resolved 0.10.14), path-prefix check in unzipper.Extract and Open.*.extract() lets an archive entry write into a sibling directory; fixed in 0.12.4, outside the ^0.10.11 that exceljs declares. exceljs is the only route (pinchy-files and web declare it directly) and requires unzipper solely in its streaming WorkbookReader, which uses Parse, never Extract or Open; Pinchy does not use the streaming reader."
+
+# glob GHSA-c6wh-w8c3-cv3g (medium): the `ignore` option is dropped when root/cwd
+# contains braces. Fixed in 14.0.6; the copy in the lockfile is glob@7.2.3, which
+# exceljs reaches through archiver 5 > archiver-utils (declared ^7.1.4) and unzipper > fstream > rimraf 2. Moving
+# to 14 is a rewrite of a callback API that archiver-utils never tested.
+# Below the `pnpm audit --audit-level=high` threshold, so no `ignoreGhsas` mirror.
+
+[[IgnoredVulns]]
+id = "GHSA-c6wh-w8c3-cv3g"
+ignoreUntil = 2027-01-15
+reason = "glob <=14.0.5 (resolved 7.2.3), the ignore option is silently dropped when the root or cwd path contains braces (medium); fixed only in 14.0.6, outside the ^7 that archiver-utils and rimraf declare. Routes, both through exceljs (declared directly by pinchy-files and web): archiver-utils (archiver 5 and zip-stream 4, used by exceljs only to append entries to a workbook archive; its directory and glob helpers are never called) and rimraf 2 (fstream, unzipper 0.10, used only by unzipper.Extract, which exceljs never calls). No glob call with a request-supplied pattern or root exists."
+
 # A docs-build-only advisory whose fix exists only in a major the consuming
 # package does not declare. Overriding past the declared range was tried (#1222)
 # and rejected: it pins versions mermaid / expressive-code never tested. The
