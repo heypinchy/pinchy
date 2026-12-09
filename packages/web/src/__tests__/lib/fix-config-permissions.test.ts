@@ -13,9 +13,10 @@ import {
 import { tmpdir } from "node:os";
 import { join, resolve, delimiter } from "node:path";
 
-// config/fix-config-permissions.sh is start-openclaw.sh's 50 ms permission tick,
+// config/fix-config-permissions.sh is start-openclaw.sh's permission repair (run
+// on every watched change — see watch-config-permissions.test.ts),
 // extracted into a sourceable helper (same pattern as install-plugin-deps.sh and
-// stage-llama-cpp-provider.sh) so its invariants are unit-testable. The tick is
+// stage-llama-cpp-provider.sh) so its invariants are unit-testable. It is
 // the only place in the stack that can repair cross-uid state on the shared
 // `openclaw-config` volume: OpenClaw runs as root, Pinchy as uid 999, and only
 // root can chown.
@@ -71,7 +72,7 @@ function stubChown(): void {
  * Record every `chmod` invocation while still performing it, and return a
  * reader for the recorded argument lines.
  *
- * The 50 ms tick's gates are asserted on the chmod call, not on ctime: Linux
+ * The gates are asserted on the chmod call, not on ctime: Linux
  * rewrites ctime on a chmod to the mode a file already has (and raises an
  * inotify attribute event), macOS does not, so a ctime assertion would pass on
  * a developer's Mac whatever the script did.
@@ -180,8 +181,9 @@ describe("fix_config_permissions — per-agent directory ownership (#934)", () =
   it("skips directories already owned by the pinchy uid", () => {
     // chown rewrites ctime, and start-openclaw.sh's own comments record that
     // OpenClaw's session-takeover detector treats a ctime change as external
-    // modification. At a 50 ms tick an ungated chown is ~20 ctime bumps/second
-    // per agent directory, forever.
+    // modification. And the chown's attribute event starts the watcher's next
+    // pass: ungated, every pass would set off another, per agent directory,
+    // forever (the 50 ms tick this used to run on made it ~20 a second).
     seedAgentDir("agent-a");
 
     execFileSync("bash", ["-c", `source '${SCRIPT}'; fix_config_permissions`], {
@@ -301,8 +303,8 @@ describe("fix_config_permissions — workspace bootstrap file ownership (#1095)"
   });
 
   it("skips workspace files already owned by the pinchy uid", () => {
-    // Same ctime argument as the agents/ gate above: at a 50 ms tick an
-    // ungated chown is ~20 ctime bumps a second, per file, forever.
+    // Same ctime and attribute-event argument as the agents/ gate above, per
+    // file.
     seedWorkspaceFile("agent-a", "TOOLS.md");
 
     execFileSync("bash", ["-c", `source '${SCRIPT}'; fix_config_permissions`], {
@@ -322,10 +324,10 @@ describe("fix_config_permissions — workspace bootstrap file ownership (#1095)"
   });
 
   it("leaves agent-created content below the bootstrap level alone", () => {
-    // The tick runs every 50 ms. Workspaces hold uploads/ and memory/ with
-    // unbounded file counts, so the repair is scoped to the bootstrap files
-    // Pinchy actually writes — a recursive sweep would re-stat the whole
-    // corpus 20 times a second for no benefit.
+    // A pass runs on every watched change. Workspaces hold uploads/ and
+    // memory/ with unbounded file counts, so the repair is scoped to the
+    // bootstrap files Pinchy actually writes — a recursive sweep would re-stat
+    // the whole corpus on each pass for no benefit.
     const dir = join(stateDir, "workspaces", "agent-a", "uploads");
     mkdirSync(dir, { recursive: true });
     const upload = join(dir, "invoice.pdf");
@@ -352,8 +354,8 @@ describe("fix_config_permissions — behaviour carried over from start-openclaw.
 
   it("leaves an openclaw.json that is already 0666 untouched", () => {
     // OpenClaw 2026.9 watches openclaw.json with a 300 ms debounce that every
-    // event restarts — attribute events included. An ungated chmod on the 50 ms
-    // tick fires one every 50 ms, so the debounce never elapses: a config Pinchy
+    // event restarts — attribute events included. An ungated chmod fires one on
+    // every pass (every 50 ms on the old tick), so the debounce never elapses: a config Pinchy
     // writes to the file is never reloaded, and every later config.apply fails
     // "config changed since last load" against the stale snapshot.
     const file = join(stateDir, "openclaw.json");
@@ -451,8 +453,8 @@ describe("fix_config_permissions — behaviour carried over from start-openclaw.
   });
 
   it("leaves a secrets file that is already OpenClaw's and 0600 untouched", () => {
-    // Ungated, the 50 ms tick raised two attribute events on the file every
-    // 50 ms. OPENCLAW_UID stands in for root here: the test process cannot own
+    // Ungated, every pass raises two attribute events on the file, and each
+    // starts the watcher's next pass. OPENCLAW_UID stands in for root here: the test process cannot own
     // a file as root.
     writeFileSync(secretsFile, "{}\n");
     chmodSync(secretsFile, 0o600);
@@ -671,7 +673,7 @@ describe("fix_config_permissions — wiring", () => {
   });
 
   it("removes the retired auth-profiles.json before every gateway start", () => {
-    // Before the start, not on the 50 ms tick: OpenClaw reads the file when the
+    // Before the start, not on every pass: OpenClaw reads the file when the
     // gateway boots, and Pinchy no longer writes one, so once per start covers
     // the upgraded install.
     const startScript = readFileSync(resolve(REPO_ROOT, "config/start-openclaw.sh"), "utf8");

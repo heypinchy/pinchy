@@ -9,7 +9,7 @@ import { readSecretsFile } from "@/lib/openclaw-secrets";
  * next config apply — unless its last read was itself a failed one more
  * than a minute ago; the audit hook's and the credentials fetch's 401 retry
  * cover that case. The real window is the time until start-openclaw.sh's
- * permission loop (50 ms tick) restores read access — far below this.
+ * permission watcher restores read access (milliseconds) — far below this.
  */
 export const LAST_GOOD_TOKEN_MAX_AGE_MS = 60_000;
 
@@ -38,7 +38,7 @@ let failingSince: number | undefined;
  *      not be read or parsed, secrets.json gave no token either, and the
  *      reads have been failing for less than LAST_GOOD_TOKEN_MAX_AGE_MS.
  *      OpenClaw rewrites openclaw.json root-only on every config apply until
- *      start-openclaw.sh's 50 ms permission loop chmods it back, so right
+ *      start-openclaw.sh's permission watcher chmods it back, so right
  *      after an agent is created or changed the read can fail. Without this,
  *      every plugin call to an internal route in that window is answered
  *      401: the audit hook fails and blocks the tool call, a context save is
