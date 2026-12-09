@@ -248,8 +248,8 @@ restore_gateway_lock_ownership() {
 # If inotifywait cannot run at all, each retry still runs a pass, paced by
 # CONFIG_PERMISSIONS_RESPAWN_SECONDS, and its error is logged once. While it
 # runs, a pass also runs at least every CONFIG_PERMISSIONS_SAFETY_PASS_SECONDS
-# in case an event was lost; a queue overflow re-reads the directories at
-# once. Both env-overridable for the unit test
+# in case an event was lost, and re-reads the directories to watch; a queue
+# overflow does that at once. Both env-overridable for the unit test
 # (packages/web/src/__tests__/lib/watch-config-permissions.test.ts).
 #
 # Written for bash 3.2 as well (no fractional read timeouts, no {fd}
@@ -383,6 +383,9 @@ watch_config_permissions() {
     trap _config_watch_cleanup EXIT
     trap 'exit 143' TERM INT HUP
 
+    # Under a second the safety pass would be the 50 ms tick again, or worse.
+    [ "$safety" -ge 1 ] 2>/dev/null || safety=1
+
     # A full or missing /tmp at boot must not end the watcher for good (set -e
     # would): keep repairing on the slow clock until the fifo can be made.
     # The template is explicit because macOS mktemp ignores TMPDIR without one.
@@ -449,6 +452,9 @@ watch_config_permissions() {
             if [ "$left" -lt 1 ]; then
                 _check_secrets_unseen
                 _config_pass
+                # A directory whose event was lost would otherwise stay
+                # unwatched until some later one makes the watcher re-watch.
+                if [ "$(_config_watch_dirs)" != "$watched" ]; then _cfg_rewatch=1; fi
                 continue
             fi
             if IFS="$tab" read -r -t "$left" -u 3 events dir name; then
