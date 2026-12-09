@@ -209,7 +209,7 @@ async function drain(): Promise<void> {
 let pendingApplies: { payload: string; resolve: () => void }[];
 let reloadOutcomes: { unresolved: string[] }[];
 /** openclaw.json after every write of either file, with what it named that did not resolve. */
-let writes: { path: string; config: string; dangling: string[] }[];
+let writes: { path: string; config: string; dangling: string[]; stack: string }[];
 
 function connectGateway() {
   mockGetClient.mockReturnValue({
@@ -260,7 +260,14 @@ describe("a superseded key slot outlives the config apply that moves OpenClaw of
     writes = [];
     afterWrite.check = (path) => {
       if (path !== CONFIG_PATH && path !== SECRETS_PATH) return;
-      writes.push({ path, config: files.get(CONFIG_PATH) ?? "", dangling: danglingOnDisk() });
+      writes.push({
+        path,
+        config: files.get(CONFIG_PATH) ?? "",
+        dangling: danglingOnDisk(),
+        // Names the writer when a write turns up that the test did not start
+        // (CI run 47087537343 saw five extra ones in the "no bridge" check).
+        stack: new Error().stack ?? "",
+      });
     };
     vi.spyOn(console, "warn").mockImplementation(() => {});
     vi.spyOn(console, "log").mockImplementation(() => {});
@@ -283,11 +290,17 @@ describe("a superseded key slot outlives the config apply that moves OpenClaw of
   afterEach(async () => {
     for (const p of pendingApplies) p.resolve();
     // The suite-wide reset (test-setup.ts) swaps the regenerate queue for a
-    // fresh one, which cuts a run still settling loose: it keeps writing files
-    // while the next test counts its own writes. Wait for it first. Bounded,
-    // because a test that fails mid-run may leave one that never settles.
+    // fresh one, so a run still settling here would no longer be serialized
+    // with the next test's. Wait for it first; a run that never settles fails
+    // the test that left it instead of the next one.
     for (let i = 0; i < 100 && globalThis.__pinchyRegenerateQueue?.running; i++) {
       await new Promise((r) => setTimeout(r, 10));
+    }
+    const unsettled = globalThis.__pinchyRegenerateQueue?.running;
+    if (unsettled) {
+      afterWrite.check = () => {};
+      _resetConfigPushState();
+      throw new Error("a regenerate from this test never settled");
     }
     afterWrite.check = () => {};
     _resetConfigPushState();
@@ -762,7 +775,7 @@ describe("a superseded key slot outlives the config apply that moves OpenClaw of
       );
       expect(
         writes.map((w) => w.path),
-        "precondition: no bridge"
+        `precondition: no bridge\n${writes.map((w) => `${w.path}\n${w.stack}`).join("\n")}`
       ).toEqual([SECRETS_PATH]);
 
       first!.reject(new Error("config changed since last load; re-run config.get and retry"));
