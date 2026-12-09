@@ -280,8 +280,15 @@ describe("a superseded key slot outlives the config apply that moves OpenClaw of
     });
   });
 
-  afterEach(() => {
+  afterEach(async () => {
     for (const p of pendingApplies) p.resolve();
+    // The suite-wide reset (test-setup.ts) swaps the regenerate queue for a
+    // fresh one, which cuts a run still settling loose: it keeps writing files
+    // while the next test counts its own writes. Wait for it first. Bounded,
+    // because a test that fails mid-run may leave one that never settles.
+    for (let i = 0; i < 100 && globalThis.__pinchyRegenerateQueue?.running; i++) {
+      await new Promise((r) => setTimeout(r, 10));
+    }
     afterWrite.check = () => {};
     _resetConfigPushState();
   });
