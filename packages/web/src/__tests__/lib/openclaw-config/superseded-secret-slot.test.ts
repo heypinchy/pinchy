@@ -12,7 +12,7 @@
 //
 // An earlier fix kept the old slot in secrets.json for that window, reading
 // the old value back from the file. In production Pinchy cannot read
-// secrets.json (fix-config-permissions.sh: root:root 0600 every 50 ms), so it
+// secrets.json (fix-config-permissions.sh: root:root 0600 after every write), so it
 // kept nothing. Here, as in production, Pinchy cannot read it: openclaw.json is
 // rewritten instead, so that after every write of either file each SecretRef
 // in it resolves (keyless-bridge.ts).

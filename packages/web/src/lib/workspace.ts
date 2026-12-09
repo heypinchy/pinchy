@@ -115,7 +115,7 @@ export function getWorkspacePath(agentId: string): string {
  *     overwrite: DENIED (EACCES)   unlink: OK   rename over it: OK (owner 999)
  *
  * So Pinchy repairs this itself, at the moment of the write — no root, and no
- * dependency on the OpenClaw-side repair tick, which only reaches an instance
+ * dependency on the OpenClaw-side permission repair, which only reaches an instance
  * when its OpenClaw image is upgraded. The replacement is created by Pinchy, so
  * the reclaim happens once rather than on every save.
  *

@@ -78,8 +78,8 @@ vi.mock("@/server/openclaw-client", () => ({
   getOpenClawClient: () => mockGetClient(),
 }));
 
-// In production Pinchy cannot read secrets.json: start-openclaw.sh's 50 ms
-// fix-config-permissions tick chowns it to root:root 0600, and Pinchy runs as
+// In production Pinchy cannot read secrets.json: start-openclaw.sh's
+// fix-config-permissions watcher chowns it to root:root 0600, and Pinchy runs as
 // uid 999. Nothing here may depend on reading it, so here Pinchy cannot read
 // it either: `fs.readFileSync` of the current test's secrets.json throws
 // EACCES. That is the one call every Pinchy read of the file goes through —
