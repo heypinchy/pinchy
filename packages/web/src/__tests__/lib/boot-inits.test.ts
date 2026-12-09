@@ -16,6 +16,7 @@ const mocks = vi.hoisted(() => ({
   recordConfigRegenFailure: vi.fn(),
   reportUnknownOriginUsers: vi.fn().mockResolvedValue(0),
   stripUngrantablePaths: vi.fn().mockResolvedValue(0),
+  emptyLegacyInstructions: vi.fn().mockResolvedValue(0),
 }));
 
 vi.mock("@/lib/session-migration", () => ({ migrateSessionKeys: mocks.migrateSessionKeys }));
@@ -50,6 +51,10 @@ vi.mock("@/lib/user-provenance", () => ({
   reportUnknownOriginUsers: mocks.reportUnknownOriginUsers,
 }));
 
+vi.mock("@/lib/empty-legacy-instructions", () => ({
+  emptyLegacyInstructions: mocks.emptyLegacyInstructions,
+}));
+
 vi.mock("@/lib/strip-ungrantable-paths", () => ({
   stripUngrantablePaths: mocks.stripUngrantablePaths,
 }));
@@ -67,6 +72,7 @@ describe("bootInits", () => {
     mocks.checkSecretsVolumeWritable.mockReturnValue({ ok: true });
     mocks.reportUnknownOriginUsers.mockResolvedValue(0);
     mocks.stripUngrantablePaths.mockResolvedValue(0);
+    mocks.emptyLegacyInstructions.mockResolvedValue(0);
   });
 
   // #1272: rows written before the v0.9.0 lockdown can grant folders outside
@@ -232,6 +238,17 @@ describe("bootInits", () => {
     expect(result).toBe(true);
     expect(mocks.regenerateOpenClawConfig).toHaveBeenCalledOnce();
     expect(mocks.markOpenClawConfigReady).toHaveBeenCalledOnce();
+  });
+
+  it("empties old instruction placeholders, and a failure there still regenerates", async () => {
+    mocks.emptyLegacyInstructions.mockRejectedValue(new Error("workspace volume gone"));
+
+    const { bootInits } = await import("@/lib/boot-inits");
+    const result = await bootInits();
+
+    expect(mocks.emptyLegacyInstructions).toHaveBeenCalledOnce();
+    expect(result).toBe(true);
+    expect(mocks.regenerateOpenClawConfig).toHaveBeenCalledOnce();
   });
 
   it("calls regenerateOpenClawConfig exactly once", async () => {
