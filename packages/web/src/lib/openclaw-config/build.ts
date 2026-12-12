@@ -662,10 +662,6 @@ async function regenerateOpenClawConfigOnce(options: RegenerateOptions): Promise
       name: agent.name,
       model: fallbacks.length > 0 ? { primary: agent.model, fallbacks } : agent.model,
       workspace: getOpenClawWorkspacePath(agent.id),
-      // Disable heartbeat by default: it fires LLM calls in the background
-      // and racks up tokens even for idle agents. Set per-agent (NOT in
-      // agents.defaults) to avoid hot-reload races with Telegram (openclaw#47458).
-      heartbeat: { every: "0m" },
     };
 
     // Issue #373: size the per-agent bootstrap caps to the agent's on-disk
@@ -1018,6 +1014,10 @@ async function regenerateOpenClawConfigOnce(options: RegenerateOptions): Promise
     session: {
       ...existingSessionPurged,
       reset: { mode: "idle" as const, idleMinutes: 525600 },
+      // OpenClaw 2026.9 posts a notice with title and creator into the agent's
+      // Home session whenever a session is created. On a shared agent that is
+      // one user's conversation title in a session that is not theirs.
+      notifyOnCreate: false,
     },
     // OpenClaw's internal hooks stay on: every install a Pinchy ≤ v0.10 wrote
     // has run the bundled ones (session-memory, boot-md, command-logger, …)
@@ -1036,19 +1036,15 @@ async function regenerateOpenClawConfigOnce(options: RegenerateOptions): Promise
         ...(Object.keys(hooksInternalLoad).length > 0 ? { load: hooksInternalLoad } : {}),
       },
     },
-    // OpenClaw 2026.8.1 made Skill Workshop's autonomous self-learning `auto`
-    // by default: after a substantial turn a background model run drafts a
-    // skill and applies it without approval. Pinchy agents run an explicit,
-    // admin-chosen skill list, and a skill the runtime writes for itself is a
-    // change no admin approved and the audit trail never sees. Forced off on
-    // every regenerate, like `hooks.internal.enabled` above.
-    skills: { workshop: { autonomous: { mode: "off" as const } } },
     // Every Pinchy agent holds `session_status`, and OpenClaw lets session
     // tools reach any session on the Gateway by default ("all", with
     // cross-agent access on). That would let an agent read another agent's
     // sessions, or another user's session of the same shared agent. "self"
     // keeps each session to itself.
-    tools: { sessions: { visibility: "self" as const } },
+    // Tool Search and Code Mode are on by default since OpenClaw 2026.9. Both
+    // change what the model is handed in place of the per-agent allowlist;
+    // turning either on is its own decision, not a side effect of an upgrade.
+    tools: { sessions: { visibility: "self" as const }, toolSearch: false, codeMode: false },
   };
 
   // Preserve OpenClaw-enriched top-level fields that Pinchy doesn't manage
@@ -1057,6 +1053,17 @@ async function regenerateOpenClawConfigOnce(options: RegenerateOptions): Promise
       config[key] = existing[key];
     }
   }
+  // OpenClaw 2026.11.10+ reads a `skill-workshop` entry only on a file that says
+  // its Workshop policy is migrated. Without the marker it ignores the entry
+  // Pinchy writes below and refuses the next write that touches `plugins`.
+  const meta = (existing.meta as Record<string, unknown> | undefined) ?? {};
+  config.meta = {
+    ...meta,
+    migrations: {
+      ...(meta.migrations as Record<string, unknown> | undefined),
+      skillWorkshopPlugin: true,
+    },
+  };
   // `talk` is OpenClaw's too, but it can name an agent — see preserveTalkBlock.
   const talk = preserveTalkBlock(existing.talk, new Set(Object.keys(agentEntries)));
   if (talk) config.talk = talk;
@@ -1629,9 +1636,19 @@ async function regenerateOpenClawConfigOnce(options: RegenerateOptions): Promise
   //     the key-less, offline GGUF backend we pin in memory.search above. Installed + bundled in Dockerfile.openclaw; without it in
   //     plugins.allow the `local` provider never loads and memory_search resolves
   //     to nothing (the same silent-recall failure, one layer down).
+  //   - memory-core: owner of the memory slot, so the gateway loads it anyway,
+  //     but OpenClaw 2026.12 refuses its `openclaw memory` CLI without this.
+  //     An upgraded install gets it here, from the regenerate Pinchy runs at
+  //     boot before OpenClaw starts.
   // (REQUIRED_BUNDLED_PLUGINS lives in paths.ts: the boot seed writes it too.)
 
-  const DISABLED_OPENCLAW_PLUGINS = new Set(["acpx", "bonjour", "device-pair", "phone-control"]);
+  const DISABLED_OPENCLAW_PLUGINS = new Set([
+    "acpx",
+    "bonjour",
+    "device-pair",
+    "phone-control",
+    "skill-workshop",
+  ]);
   const isWanted = (p: string) =>
     !DISABLED_OPENCLAW_PLUGINS.has(p) && (!isPinchyPlugin(p) || ourPlugins.has(p));
   // Keep existing entries (in their current positions) that we still want.
@@ -1693,6 +1710,26 @@ async function regenerateOpenClawConfigOnce(options: RegenerateOptions): Promise
       dreaming: {
         ...((memoryCoreConfig.dreaming as Record<string, unknown> | undefined) ?? {}),
         enabled: false,
+      },
+    },
+  };
+
+  // Skill Workshop's autonomous self-learning is `auto` by default: after a
+  // substantial turn a background model run drafts a skill and applies it
+  // without approval. Pinchy agents run an explicit, admin-chosen skill list,
+  // and a skill the runtime writes for itself is a change no admin approved and
+  // the audit trail never sees. OpenClaw 2026.11.10 made the Workshop a bundled
+  // plugin: it is kept off the allow-list, and its mode is forced off as well so
+  // that enabling the plugin elsewhere does not start the learning.
+  const workshopEntry = (entries["skill-workshop"] as Record<string, unknown> | undefined) ?? {};
+  const workshopConfig = (workshopEntry.config as Record<string, unknown> | undefined) ?? {};
+  entries["skill-workshop"] = {
+    ...workshopEntry,
+    config: {
+      ...workshopConfig,
+      autonomous: {
+        ...((workshopConfig.autonomous as Record<string, unknown> | undefined) ?? {}),
+        mode: "off",
       },
     },
   };

@@ -100,6 +100,8 @@ fi
 # it reads $SECRETS_FILE from above.
 # shellcheck source=fix-config-permissions.sh
 source /fix-config-permissions.sh
+# shellcheck source=gateway-shutdown.sh
+source /gateway-shutdown.sh
 fix_config_permissions
 
 # One-time import of pre-2026.9 OpenClaw state (session stores, workspace setup
@@ -296,10 +298,12 @@ done) &
 # OpenClaw 2026.4.26 keeps `openclaw gateway` in the foreground (it does NOT
 # daemonize), so without `&` the script would block here and the loop below
 # would never run — a crashed gateway would never get restarted.
+forward_shutdown_to_gateway
 ensure_secrets_root_owned
 remove_retired_auth_profiles
 restore_gateway_lock_ownership
 restore_credentials_privacy
+restore_openclaw_ownership
 migrate_legacy_openclaw_state
 heal_memory_indexes
 # Start auto-approver in background — stops when Pinchy signals connection
@@ -325,11 +329,11 @@ mark_bootstrap_when_ready
 # side by calling the `secrets.reload` RPC whenever the bundle changes (see
 # packages/web/src/lib/openclaw-config/secrets-reload.ts).
 while true; do
-    sleep 30
+    interruptible_sleep 30
 
     if ! (echo > /dev/tcp/127.0.0.1/18789) 2>/dev/null; then
         # Port is down — wait 10s and check again (internal restart takes ~5s)
-        sleep 10
+        interruptible_sleep 10
         if ! (echo > /dev/tcp/127.0.0.1/18789) 2>/dev/null; then
             echo "OpenClaw Gateway stopped (port 18789 not responding after 10s), restarting..."
             fix_config_permissions
@@ -339,6 +343,7 @@ while true; do
             remove_retired_auth_profiles
             restore_gateway_lock_ownership
             restore_credentials_privacy
+            restore_openclaw_ownership
             migrate_legacy_openclaw_state
             openclaw gateway --port 18789 &
             mark_bootstrap_when_ready

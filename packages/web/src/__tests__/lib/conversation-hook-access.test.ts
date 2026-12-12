@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 
 import { CONVERSATION_HOOK_PLUGINS } from "@/lib/openclaw-config/build";
-import { loadOpenClawDistExport } from "../helpers/openclaw-dist";
+import { loadOpenClawDistValue } from "../helpers/openclaw-dist";
 
 /**
  * A Pinchy plugin that registers a conversation hook (before_prompt_build,
@@ -50,10 +50,13 @@ function registeredHooks(): Map<string, Set<string>> {
 
 describe("conversation hook access", () => {
   it("grants it to exactly the plugins that register a conversation hook", async () => {
-    const isConversationHookName = (await loadOpenClawDistExport(
-      /^hook-runner-global-/,
-      "isConversationHookName"
-    )) as (name: string) => boolean;
+    // The table OpenClaw's own hook registration reads before it admits a hook.
+    const hookMetadata = (await loadOpenClawDistValue(
+      /^hook-types-.*\.mjs$/,
+      "PLUGIN_HOOK_METADATA"
+    )) as Record<string, { conversationAccess?: boolean }>;
+    const isConversationHookName = (name: string) =>
+      hookMetadata[name]?.conversationAccess === true;
 
     const hooks = registeredHooks();
     // Every assertion below compares against this scan; an empty one would

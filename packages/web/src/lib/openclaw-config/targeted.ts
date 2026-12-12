@@ -377,6 +377,7 @@ export function seedRestartClassOverridesIfMissing(): boolean {
   const gateway = (existing.gateway as Record<string, unknown>) || {};
   const controlUi = (gateway.controlUi as Record<string, unknown>) || {};
   const terminal = (gateway.terminal as Record<string, unknown>) || {};
+  const cliAgents = (gateway.cliAgents as Record<string, unknown>) || {};
   const discovery = (existing.discovery as Record<string, unknown>) || {};
   const mdns = (discovery.mdns as Record<string, unknown>) || {};
   const update = (existing.update as Record<string, unknown>) || {};
@@ -385,6 +386,11 @@ export function seedRestartClassOverridesIfMissing(): boolean {
   const canvas = (pluginEntries.canvas as Record<string, unknown>) || {};
   const canvasConfig = (canvas.config as Record<string, unknown>) || {};
   const canvasHost = (canvasConfig.host as Record<string, unknown>) || {};
+  const workshop = (pluginEntries["skill-workshop"] as Record<string, unknown>) || {};
+  const workshopConfig = (workshop.config as Record<string, unknown>) || {};
+  const autonomous = (workshopConfig.autonomous as Record<string, unknown>) || {};
+  const meta = (existing.meta as Record<string, unknown>) || {};
+  const migrations = (meta.migrations as Record<string, unknown>) || {};
   const attachments = (existing.attachments as Record<string, unknown>) || {};
   const memory = (existing.memory as Record<string, unknown>) || {};
   const memorySearch = (memory.search as Record<string, unknown>) || {};
@@ -409,9 +415,15 @@ export function seedRestartClassOverridesIfMissing(): boolean {
   // the restart-class `gateway` path → SIGUSR1 restart cascade. Pin it off up
   // front (also the explicit governance posture — see gateway.ts).
   const needsTerminalOff = terminal.enabled !== false;
+  // OpenClaw's default is on; the regenerate writing it off would be one more
+  // restart-class `gateway` diff.
+  const needsCliAgentsOff = cliAgents.enabled !== false;
   const needsMdnsOff = mdns.mode !== "off";
   const needsUpdateCheck = update.checkOnStart !== false;
   const needsCanvasHostOff = canvasHost.enabled !== false;
+  // Skill Workshop's self-learning is on by default, and OpenClaw reads the entry
+  // that switches it off only on a file marked as migrated (2026.11.10+).
+  const needsWorkshopOff = autonomous.mode !== "off" || migrations.skillWorkshopPlugin !== true;
   // OpenClaw has no reload rule for `attachments` (root `media` until 2026.7),
   // so it falls back to a gateway restart — and the in-process restart aborts
   // any run in flight ("Agent run belongs to a stale gateway lifecycle").
@@ -440,9 +452,11 @@ export function seedRestartClassOverridesIfMissing(): boolean {
     !needsControlUi &&
     !needsAllowedOrigins &&
     !needsTerminalOff &&
+    !needsCliAgentsOff &&
     !needsMdnsOff &&
     !needsUpdateCheck &&
     !needsCanvasHostOff &&
+    !needsWorkshopOff &&
     !needsAttachmentsTtl &&
     !needsLocalMemorySearch &&
     !needsPluginsAllow
@@ -452,6 +466,7 @@ export function seedRestartClassOverridesIfMissing(): boolean {
 
   const updated: Record<string, unknown> = {
     ...existing,
+    meta: { ...meta, migrations: { ...migrations, skillWorkshopPlugin: true } },
     gateway: {
       ...gateway,
       mode: OPENCLAW_GATEWAY_MODE,
@@ -464,6 +479,7 @@ export function seedRestartClassOverridesIfMissing(): boolean {
           : OPENCLAW_CONTROL_UI_ALLOWED_ORIGINS,
       },
       terminal: { ...terminal, enabled: false },
+      cliAgents: { ...cliAgents, enabled: false },
     },
     discovery: { ...discovery, mdns: { ...mdns, mode: "off" } },
     update: { ...update, checkOnStart: false },
@@ -473,6 +489,10 @@ export function seedRestartClassOverridesIfMissing(): boolean {
       entries: {
         ...pluginEntries,
         canvas: { ...canvas, config: { ...canvasConfig, host: { ...canvasHost, enabled: false } } },
+        "skill-workshop": {
+          ...workshop,
+          config: { ...workshopConfig, autonomous: { ...autonomous, mode: "off" } },
+        },
       },
     },
     attachments: { ...attachments, ttlHours: OPENCLAW_MEDIA_TTL_HOURS },

@@ -661,6 +661,65 @@ describe("restore_credentials_privacy", () => {
   });
 });
 
+describe("restore_openclaw_ownership", () => {
+  function runRestore(extraEnv: Record<string, string> = {}): void {
+    execFileSync("bash", ["-c", `source '${SCRIPT}'; restore_openclaw_ownership`], {
+      env: {
+        ...process.env,
+        PATH: `${binDir}${delimiter}${process.env.PATH ?? ""}`,
+        OPENCLAW_STATE_DIR: stateDir,
+        ...extraEnv,
+      },
+      stdio: ["ignore", "pipe", "pipe"],
+      encoding: "utf8",
+    });
+  }
+
+  function seed(...parts: string[]): string {
+    const path = join(stateDir, ...parts);
+    mkdirSync(join(path, ".."), { recursive: true });
+    writeFileSync(path, "");
+    return path;
+  }
+
+  it("hands OpenClaw's own state back to root", () => {
+    const theirs = [
+      seed("client", "credentials.sqlite"),
+      seed("state", "openclaw.sqlite"),
+      seed("identity", "device.json"),
+      seed("config-journal-fingerprint.key"),
+    ];
+
+    runRestore();
+
+    // The test process is not root, so every fixture counts as foreign-owned.
+    expect(chownedPaths()).toEqual(expect.arrayContaining(theirs));
+    expect(readFileSync(chownLog, "utf8")).toContain("root:root");
+  });
+
+  it("leaves what Pinchy writes with Pinchy", () => {
+    seed("agents", "a1", "agent", "models.json");
+    seed("workspaces", "a1", "AGENTS.md");
+    seed("extensions", "pinchy-audit", "index.js");
+    seed("openclaw.json");
+    seed("openclaw.json.bak");
+    seed("pinchy-last-good-bound.json");
+    seed(".secret-ref-migrated-v1");
+
+    runRestore();
+
+    expect(chownedPaths()).toEqual([]);
+  });
+
+  it("leaves a tree that is already OpenClaw's untouched", () => {
+    seed("state", "openclaw.sqlite");
+
+    runRestore({ OPENCLAW_UID: String(process.getuid!()) });
+
+    expect(chownedPaths()).toEqual([]);
+  });
+});
+
 describe("fix_config_permissions — wiring", () => {
   // An extracted script that never reaches the container repairs nothing, and
   // the tests above would stay green the whole time.
@@ -707,6 +766,17 @@ describe("fix_config_permissions — wiring", () => {
     for (const start of starts) {
       const before = lines.slice(Math.max(0, start - 15), start).join("\n");
       expect(before).toContain("restore_credentials_privacy");
+    }
+  });
+
+  it("hands OpenClaw's state back before every gateway start", () => {
+    const startScript = readFileSync(resolve(REPO_ROOT, "config/start-openclaw.sh"), "utf8");
+    const lines = startScript.split("\n");
+    const starts = lines.flatMap((line, i) => (/^\s*openclaw gateway\b/.test(line) ? [i] : []));
+    expect(starts.length).toBeGreaterThan(0);
+    for (const start of starts) {
+      const before = lines.slice(Math.max(0, start - 15), start).join("\n");
+      expect(before).toContain("restore_openclaw_ownership");
     }
   });
 

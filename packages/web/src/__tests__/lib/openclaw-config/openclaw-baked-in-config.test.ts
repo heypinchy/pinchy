@@ -29,7 +29,11 @@
 import { describe, it, expect, beforeAll } from "vitest";
 import { readFileSync } from "fs";
 import { resolve } from "path";
-import { MEMORY_EMBEDDING_MODEL_PATH, OPENCLAW_MEDIA_TTL_HOURS } from "@/lib/openclaw-config/paths";
+import {
+  MEMORY_EMBEDDING_MODEL_PATH,
+  OPENCLAW_MEDIA_TTL_HOURS,
+  REQUIRED_BUNDLED_PLUGINS,
+} from "@/lib/openclaw-config/paths";
 
 describe("config/openclaw.json (baked-in config)", () => {
   let config: Record<string, unknown>;
@@ -86,6 +90,16 @@ describe("config/openclaw.json (baked-in config)", () => {
     expect(canvas?.config?.host?.enabled).toBe(false);
   });
 
+  it("allows memory-core — without it OpenClaw 2026.12 refuses `openclaw memory`", () => {
+    // The gateway still loads the memory slot's owner, so chat looks fine. The
+    // CLI does not: heal-memory-indexes.sh and every operator running
+    // `openclaw memory status` are told to add "memory-core" to `plugins.allow`.
+    // Both writers of the list are covered: this file and the regenerate.
+    expect(REQUIRED_BUNDLED_PLUGINS).toContain("memory-core");
+    const plugins = config.plugins as { allow?: unknown };
+    expect(plugins.allow).toEqual([...REQUIRED_BUNDLED_PLUGINS]);
+  });
+
   it("has memory-core's dreaming off — no dreaming cron before the first regenerate, no restart-triggering diff", () => {
     // OpenClaw 2026.8.1 turned grounded dreaming on by default, and memory-core
     // creates its nightly cron job at gateway start. Pinchy forces it off on
@@ -99,8 +113,15 @@ describe("config/openclaw.json (baked-in config)", () => {
   });
 
   it("has Skill Workshop's autonomous mode off — no self-applied skills before the first regenerate", () => {
-    const skills = config.skills as { workshop?: { autonomous?: { mode?: unknown } } } | undefined;
-    expect(skills?.workshop?.autonomous?.mode).toBe("off");
+    const plugins = config.plugins as {
+      entries?: Record<string, { config?: { autonomous?: { mode?: unknown } } }>;
+    };
+    expect(plugins.entries?.["skill-workshop"]?.config?.autonomous?.mode).toBe("off");
+  });
+
+  it("marks the Skill Workshop policy as migrated — OpenClaw ignores it otherwise", () => {
+    const meta = config.meta as { migrations?: { skillWorkshopPlugin?: unknown } } | undefined;
+    expect(meta?.migrations?.skillWorkshopPlugin).toBe(true);
   });
 
   it("limits session tools to the current session — no cross-session reach before the first regenerate", () => {

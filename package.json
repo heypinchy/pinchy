@@ -104,10 +104,13 @@
         "GHSA-ffhw-4r4q-5cwv",
         "GHSA-mpg7-vg3p-wc3m",
         "GHSA-qv2w-fc3h-pm27",
-        "GHSA-rgjp-p5j7-w36x"
+        "GHSA-rgjp-p5j7-w36x",
+        "GHSA-9hmx-4f52-v64x",
+        "GHSA-xm6h-2993-3ch9"
       ]
     },
     "ignoredBuiltDependencies": [
+      "esbuild",
       "@google/genai",
       "koffi",
       "openclaw",
@@ -115,8 +118,7 @@
       "tree-sitter-bash"
     ],
     "patchedDependencies": {
-      "@assistant-ui/react@0.15.38": "patches/@assistant-ui__react@0.15.38.patch",
-      "openclaw-node@0.14.0": "patches/openclaw-node@0.14.0.patch"
+      "@assistant-ui/react@0.15.38": "patches/@assistant-ui__react@0.15.38.patch"
     }
   },
   "lint-staged": {

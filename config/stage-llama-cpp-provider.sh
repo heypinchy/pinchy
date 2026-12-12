@@ -100,7 +100,12 @@ stage_llama_cpp_provider() {
     # here means the provider never loads and recall regresses to 0 chunks — so
     # warn loudly instead of swallowing it, but stay non-fatal (boot continues;
     # the file-read fallback in memory-prompt.ts still works).
-    if ! openclaw plugins registry --refresh >/dev/null 2>&1; then
+    # Since 2026.12 the refresh refuses a freshly staged provider ("could not
+    # verify the persisted replacement") although OpenClaw discovers and loads
+    # it, and the gateway indexes it on start. So a failed refresh only matters
+    # when the provider is not enabled either.
+    if ! openclaw plugins registry --refresh >/dev/null 2>&1 &&
+        ! openclaw plugins inspect llama-cpp 2>/dev/null | grep '^Status: enabled' >/dev/null; then
         echo "[llama-cpp] WARNING: 'openclaw plugins registry --refresh' failed; embedding provider may not load — memory_search could return 0 chunks"
     fi
 }

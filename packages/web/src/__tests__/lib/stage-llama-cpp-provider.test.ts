@@ -225,6 +225,22 @@ describe("stage_llama_cpp_provider", () => {
     expect(existsSync(join(npmRoot, "projects", "openclaw-llama-cpp-provider-abc123"))).toBe(true);
   });
 
+  // Since 2026.12 the refresh refuses a freshly staged provider ("could not
+  // verify the persisted replacement") although OpenClaw discovers and loads it.
+  // Warning then would cry wolf on every first boot.
+  it("stays quiet when the refresh fails but OpenClaw has the provider enabled", () => {
+    mkdirSync(join(depsRoot, "npm", "projects", "openclaw-llama-cpp-provider-abc123"), {
+      recursive: true,
+    });
+    writeFileSync(
+      join(binDir, "openclaw"),
+      `#!/bin/bash\n[ "$2" = inspect ] && { echo "llama.cpp Provider"; echo "Status: enabled"; exit 0; }\nexit 1\n`
+    );
+    chmodSync(join(binDir, "openclaw"), 0o755);
+
+    expect(runStage()).not.toMatch(/WARNING: .*registry --refresh/);
+  });
+
   // OpenClaw refuses to load a plugin whose files are not root-owned
   // ("blocked plugin candidate: suspicious ownership … uid=999, expected uid=0").
   // The openclaw-config volume is uid 999 nearly throughout — Pinchy shares it —

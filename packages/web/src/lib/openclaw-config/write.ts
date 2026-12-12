@@ -9,7 +9,12 @@ import {
   configsAreEquivalentUpToOpenClawMetadata,
 } from "./normalize";
 import { CONFIG_PATH } from "./paths";
-import { parseSizeDropRejection, planShrinkPush, utf8Bytes } from "./size-drop";
+import {
+  inferSizeDropRejection,
+  planShrinkPush,
+  SIZE_DROP_MARGIN_BYTES,
+  utf8Bytes,
+} from "./size-drop";
 import { unresolvedSecretRefs } from "./keyless-bridge";
 import { liveAgentIds } from "./live-agents";
 import {
@@ -357,7 +362,8 @@ const UNANSWERED_APPLY_ERROR_FRAGMENTS = [
 // regenerate would only be refused again.
 //
 // Halving per step, 8 steps cover a 256x shrink; 3 refusals bound a
-// calibration that keeps missing (it should never need a second). The step
+// calibration that keeps missing (OpenClaw reports no byte counts, so the
+// offset is an estimate and each further refusal adds headroom). The step
 // budget is checked before a step is applied, never after.
 const MAX_SHRINK_STEPS = 8;
 
@@ -525,6 +531,7 @@ export interface PushConfigOptions {
 const CONFIG_REFUSED_ERROR_FRAGMENTS = [
   "invalid config",
   "Config write rejected",
+  "OpenClaw blocked this config update",
   "is not valid as real data",
   "Config write would drop agent roster entries",
 ];
@@ -1307,7 +1314,7 @@ export function pushConfigInBackground(newContent: string, options: PushConfigOp
         // file. Never retried as-is and never forced in through the file (see
         // MAX_SHRINK_STEPS): calibrate, then deliver in steps on the next pass
         // — or drop the push if no step can explain the shrink.
-        const sizeDrop = parseSizeDropRejection(message);
+        const sizeDrop = inferSizeDropRejection(message, readCurrentContent(), lastSent);
         if (sizeDrop) {
           sizeDropRefusals++;
           lastSizeDrop = `size-drop:${String(sizeDrop.fromBytes)}->${String(sizeDrop.toBytes)}`;
@@ -1321,9 +1328,14 @@ export function pushConfigInBackground(newContent: string, options: PushConfigOp
             });
             return;
           }
+          // OpenClaw reports no byte count of its own, so the offset is Pinchy's
+          // estimate, and every further refusal buys more headroom.
           shrink = {
             ocBaselineBytes: sizeDrop.fromBytes,
-            offset: sizeDrop.toBytes - utf8Bytes(lastSent),
+            offset:
+              sizeDrop.toBytes -
+              utf8Bytes(lastSent) -
+              (sizeDropRefusals - 1) * SIZE_DROP_MARGIN_BYTES,
           };
           console.warn(
             `[openclaw-config] push gen=${String(generation)}: config.apply refused a size drop (${String(sizeDrop.fromBytes)}->${String(sizeDrop.toBytes)} bytes); delivering the shrink in steps where a provider deletion explains it`

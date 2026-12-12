@@ -12,13 +12,23 @@ import { vi } from "vitest";
  * `fs` for the config write.
  */
 export async function loadOpenClawDistExport(chunkPattern: RegExp, name: string): Promise<unknown> {
+  const value = await loadOpenClawDistValue(chunkPattern, name);
+  if (typeof value !== "function") {
+    throw new Error(`The openclaw dist exports ${name} as a non-function.`);
+  }
+  return value;
+}
+
+/** The same lookup for an export that is data, like a metadata table. */
+export async function loadOpenClawDistValue(chunkPattern: RegExp, name: string): Promise<unknown> {
   const { createRequire } = await import("module");
   const { pathToFileURL } = await import("url");
   const pathMod = await import("path");
   const fsActual = await vi.importActual<typeof import("fs")>("fs");
   const require = createRequire(import.meta.url);
   const dist = pathMod.dirname(require.resolve("openclaw"));
-  const exportPattern = new RegExp(`^export \\{[^}]*\\b${name} as (\\w+)`, "m");
+  // The dist is minified: the export statement ends a long line.
+  const exportPattern = new RegExp(`\\bexport ?\\{[^}]*\\b${name} as ([\\w$]+)`);
   const matches = fsActual
     .readdirSync(dist)
     .filter((n) => chunkPattern.test(n))
@@ -33,9 +43,5 @@ export async function loadOpenClawDistExport(chunkPattern: RegExp, name: string)
     );
   }
   const mod = (await import(pathToFileURL(matches[0].file).href)) as Record<string, unknown>;
-  const fn = mod[matches[0].local];
-  if (typeof fn !== "function") {
-    throw new Error(`${matches[0].file} exports ${name} as a non-function.`);
-  }
-  return fn;
+  return mod[matches[0].local];
 }

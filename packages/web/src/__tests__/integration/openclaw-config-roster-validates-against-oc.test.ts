@@ -22,6 +22,7 @@ import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "fs";
 import { tmpdir } from "os";
 import { join } from "path";
+import { importDefined } from "@/test-helpers/openclaw-gateway-handlers";
 
 const { rowsByTable } = vi.hoisted(() => ({ rowsByTable: new Map<unknown, unknown[]>() }));
 
@@ -88,13 +89,12 @@ type Json = Record<string, unknown>;
  * test's file.
  */
 async function freshOpenClawLoader(): Promise<() => unknown> {
-  const runtime = (await import("openclaw/plugin-sdk/config-runtime")) as unknown as {
-    loadConfig: () => unknown;
-    clearRuntimeConfigSnapshot: () => void;
-  };
+  const loadConfig = await importDefined<() => unknown>("loadConfig");
+  const { clearRuntimeConfigSnapshot } =
+    await import("openclaw/plugin-sdk/runtime-config-snapshot");
   return () => {
-    runtime.clearRuntimeConfigSnapshot();
-    return runtime.loadConfig();
+    clearRuntimeConfigSnapshot();
+    return loadConfig();
   };
 }
 
@@ -278,9 +278,10 @@ describe("openclaw.json for a multi-agent fleet validates under OpenClaw's own l
     };
     writeFileSync(process.env.OPENCLAW_CONFIG_PATH!, JSON.stringify(previous, null, 2));
 
-    // The scenario has to be real: OpenClaw refuses this file as it is.
+    // The scenario has to be real: OpenClaw refuses this file as it is. Its
+    // loader names one retired key at a time; 2026.12 names the roster first.
     const loadConfig = await freshOpenClawLoader();
-    expect(loadConfig).toThrow(/canvasHost/);
+    expect(loadConfig).toThrow(/agents\.list/);
 
     const { seedRestartClassOverridesIfMissing } = await import("@/lib/openclaw-config");
     expect(seedRestartClassOverridesIfMissing()).toBe(true);

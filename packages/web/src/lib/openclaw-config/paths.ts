@@ -121,4 +121,10 @@ export const LLAMA_SERVER_ARGS: readonly string[] = [
  * OpenClaw 2026.9 from enabling the globally installed pinchy-* plugins before
  * Pinchy has written their config.
  */
-export const REQUIRED_BUNDLED_PLUGINS = ["document-extract", LLAMA_CPP_PROVIDER_ID] as const;
+export const REQUIRED_BUNDLED_PLUGINS = [
+  "document-extract",
+  LLAMA_CPP_PROVIDER_ID,
+  // The memory slot's owner loads without it, but OpenClaw 2026.12 refuses its
+  // `openclaw memory` CLI (heal-memory-indexes.sh, operators).
+  "memory-core",
+] as const;

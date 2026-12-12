@@ -27,6 +27,7 @@ import {
   importDefined,
   loadGatewayHandlers,
   releaseGatewayWrites,
+  importWriteConfigFile,
 } from "@/test-helpers/openclaw-gateway-handlers";
 import { parseRosterDropRejection } from "@/lib/openclaw-config/roster-removal";
 
@@ -124,7 +125,7 @@ describe("a roster change against OpenClaw's real config.apply and agents.delete
 
   /** openclaw.json as OpenClaw itself writes it — its own onboarding drops the implicit main. */
   async function ocWrites(config: Json) {
-    const { writeConfigFile } = await import("openclaw/plugin-sdk/config-runtime");
+    const writeConfigFile = await importWriteConfigFile();
     process.env.OPENCLAW_CONFIG_PATH = ocConfigPath;
     await writeConfigFile(config as Parameters<typeof writeConfigFile>[0], {
       allowedAgentRosterRemovals: ["main"],
