@@ -259,6 +259,10 @@ docker compose pull && docker compose up -d && docker image prune -f
 
 If you keep local changes in a `docker-compose.override.yml`, they carry over as usual.
 
+#### The OpenClaw container now defaults to 3 GB of memory
+
+The OpenClaw runtime in this release needs about 1.8 GB for itself. At the old `2g` default it ran in constant memory pressure: agent changes and the first message after one took tens of seconds, and a busy gateway could time out. The new `docker-compose.yml` defaults `OPENCLAW_MEM_LIMIT` to `3g`, so the defaults add up to about 6 GB. If your `.env` sets `OPENCLAW_MEM_LIMIT` lower than `2.25g`, raise it. [Sizing your host](/guides/customizing-deployment/#sizing-your-host) has a layout for smaller servers.
+
 #### The first start moves chat history into OpenClaw's new storage
 
 This release updates OpenClaw, the runtime your agents run on, to 2026.12.1. Since 2026.9 it keeps chat histories and each agent's workspace state in a database instead of loose files, and it won't start until the old files are moved over. The `openclaw` container does that once, on its first start after the upgrade, before the agents come up. Every chat comes along, including the chats of agents you deleted earlier. The old files aren't deleted: they stay on the volume as archived copies (`agents/<agent-id>/session-sqlite-import-archive/` and `openclaw-workspace-state.json.migrated.*`). Pinchy's `openclaw.json` isn't touched.
