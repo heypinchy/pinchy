@@ -1,5 +1,6 @@
 import { describe, it, expect, beforeEach, afterEach } from "vitest";
-import { spawn } from "node:child_process";
+import { spawn, type ChildProcess } from "node:child_process";
+import { createServer, type Server } from "node:net";
 import { mkdtempSync, readFileSync, existsSync, rmSync, writeFileSync, chmodSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -60,6 +61,127 @@ describe("gateway-shutdown.sh", () => {
   }, 15_000);
 });
 
+// The watchdog loop used to look at the port every 30 s and then wait another
+// 10 s, so a gateway that was gone (the first-time secrets.json restart kills it
+// on purpose) stayed down for up to 40 s before the next one even started. On
+// OpenClaw 2026.12 the whole restart cycle then no longer fit the setup-wizard
+// E2E's 60 s settle budget.
+describe("gateway-shutdown.sh — wait_until_gateway_needs_restart", () => {
+  const children: ChildProcess[] = [];
+  const servers: Server[] = [];
+
+  afterEach(async () => {
+    for (const child of children.splice(0)) child.kill("SIGKILL");
+    await Promise.all(
+      servers.splice(0).map((server) => new Promise<void>((done) => server.close(() => done())))
+    );
+  });
+
+  const startFakeGateway = async (): Promise<{ gateway: string; process: ChildProcess }> => {
+    const gateway = join(root, "fake-gateway");
+    const ready = join(root, "gateway-ready");
+    writeFileSync(gateway, `#!/bin/bash\ntouch '${ready}'\nwhile true; do sleep 0.1; done\n`);
+    chmodSync(gateway, 0o755);
+    const process = spawn(gateway, [], { stdio: "ignore" });
+    children.push(process);
+    await expect.poll(() => existsSync(ready), { timeout: 5000 }).toBe(true);
+    return { gateway, process };
+  };
+
+  // The watchdog only connects to see that something answers; closing at once
+  // keeps `server.close()` in the cleanup from waiting on an unread socket.
+  const answeringServer = (): Server => {
+    const server = createServer((socket) => socket.destroy());
+    servers.push(server);
+    return server;
+  };
+
+  // A port that answers, or one that does not (bound once, then released).
+  const listeningPort = async (): Promise<number> => {
+    const server = answeringServer();
+    await new Promise<void>((done) => server.listen(0, "127.0.0.1", done));
+    return (server.address() as { port: number }).port;
+  };
+  const closedPort = async (): Promise<number> => {
+    const server = createServer();
+    await new Promise<void>((done) => server.listen(0, "127.0.0.1", done));
+    const { port } = server.address() as { port: number };
+    await new Promise<void>((done) => server.close(() => done()));
+    return port;
+  };
+
+  const runWatchdog = (gateway: string, env: Record<string, string>) => {
+    const returned = join(root, "watchdog-returned");
+    const watchdog = spawn(
+      "bash",
+      ["-c", `source '${SCRIPT}'; wait_until_gateway_needs_restart; touch '${returned}'`],
+      { env: { ...process.env, GATEWAY_PROCESS_PATTERN: gateway, ...env }, stdio: "ignore" }
+    );
+    children.push(watchdog);
+    return { returned: () => existsSync(returned) };
+  };
+
+  it("returns within a few seconds of the gateway process ending, with the shipped defaults", async () => {
+    const { gateway, process: fake } = await startFakeGateway();
+    const watchdog = runWatchdog(gateway, {});
+
+    await new Promise((done) => setTimeout(done, 1500));
+    expect(watchdog.returned()).toBe(false);
+
+    fake.kill("SIGKILL");
+    await expect.poll(watchdog.returned, { timeout: 5000, interval: 100 }).toBe(true);
+  }, 15_000);
+
+  it("keeps waiting while the gateway runs and its port answers", async () => {
+    const { gateway, process: fake } = await startFakeGateway();
+    const port = await listeningPort();
+    const watchdog = runWatchdog(gateway, {
+      GATEWAY_PORT: String(port),
+      GATEWAY_WATCH_TICK: "0.1",
+      GATEWAY_PORT_CHECK_EVERY: "3",
+      GATEWAY_PORT_RECHECK_DELAY: "0.3",
+    });
+
+    await new Promise((done) => setTimeout(done, 2500));
+    expect(watchdog.returned()).toBe(false);
+
+    fake.kill("SIGKILL");
+    await expect.poll(watchdog.returned, { timeout: 5000, interval: 100 }).toBe(true);
+  }, 15_000);
+
+  it("returns when the process lives but its port stays closed", async () => {
+    await startFakeGateway().then(async ({ gateway }) => {
+      const watchdog = runWatchdog(gateway, {
+        GATEWAY_PORT: String(await closedPort()),
+        GATEWAY_WATCH_TICK: "0.1",
+        GATEWAY_PORT_CHECK_EVERY: "3",
+        GATEWAY_PORT_RECHECK_DELAY: "0.3",
+      });
+      await expect.poll(watchdog.returned, { timeout: 5000, interval: 100 }).toBe(true);
+    });
+  }, 15_000);
+
+  // The reason the recheck exists: OpenClaw's own in-process restart closes the
+  // port for a few seconds while the process stays up.
+  it("does not return when the port is back by the recheck", async () => {
+    const { gateway } = await startFakeGateway();
+    const free = await closedPort();
+    const watchdog = runWatchdog(gateway, {
+      GATEWAY_PORT: String(free),
+      GATEWAY_WATCH_TICK: "0.1",
+      GATEWAY_PORT_CHECK_EVERY: "5",
+      GATEWAY_PORT_RECHECK_DELAY: "1.5",
+    });
+    // First port check at ~0.5 s finds the port closed; it comes back at ~1 s.
+    await new Promise((done) => setTimeout(done, 1000));
+    const server = answeringServer();
+    await new Promise<void>((done) => server.listen(free, "127.0.0.1", done));
+
+    await new Promise((done) => setTimeout(done, 2500));
+    expect(watchdog.returned()).toBe(false);
+  }, 15_000);
+});
+
 describe("gateway-shutdown.sh — wiring", () => {
   const startScript = readFileSync(resolve(REPO_ROOT, "config/start-openclaw.sh"), "utf8");
 
@@ -71,11 +193,16 @@ describe("gateway-shutdown.sh — wiring", () => {
   });
 
   // bash runs a trap only after the foreground command returns, so a plain
-  // `sleep 30` in the watchdog loop would outlast Docker's 10 s stop timeout.
+  // `sleep` anywhere in the watchdog would outlast Docker's 10 s stop timeout.
   it("keeps the watchdog loop interruptible", () => {
     const loop = startScript.slice(startScript.lastIndexOf("while true; do"));
-    expect(loop).toContain("interruptible_sleep 30");
+    expect(loop).toContain("wait_until_gateway_needs_restart");
     expect(loop).not.toMatch(/^\s*sleep\b/m);
+
+    const helpers = readFileSync(SCRIPT, "utf8");
+    const watchdog = helpers.slice(helpers.indexOf("wait_until_gateway_needs_restart()"));
+    expect(watchdog).toContain("interruptible_sleep");
+    expect(watchdog).not.toMatch(/^\s*sleep\b/m);
   });
 
   it("is copied into the OpenClaw image", () => {

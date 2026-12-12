@@ -312,24 +312,17 @@ mark_bootstrap_when_ready
 # side by calling the `secrets.reload` RPC whenever the bundle changes (see
 # packages/web/src/lib/openclaw-config/secrets-reload.ts).
 while true; do
-    interruptible_sleep 30
-
-    if ! (echo > /dev/tcp/127.0.0.1/18789) 2>/dev/null; then
-        # Port is down — wait 10s and check again (internal restart takes ~5s)
-        interruptible_sleep 10
-        if ! (echo > /dev/tcp/127.0.0.1/18789) 2>/dev/null; then
-            echo "OpenClaw Gateway stopped (port 18789 not responding after 10s), restarting..."
-            fix_config_permissions
-            install_plugin_deps
-            stage_llama_cpp_provider
-            ensure_secrets_root_owned
-            remove_retired_auth_profiles
-            restore_gateway_lock_ownership
-            restore_credentials_privacy
-            restore_openclaw_ownership
-            migrate_legacy_openclaw_state
-            openclaw gateway --port 18789 &
-            mark_bootstrap_when_ready
-        fi
-    fi
+    wait_until_gateway_needs_restart
+    echo "OpenClaw Gateway stopped (process gone, or port ${GATEWAY_PORT} not responding), restarting..."
+    fix_config_permissions
+    install_plugin_deps
+    stage_llama_cpp_provider
+    ensure_secrets_root_owned
+    remove_retired_auth_profiles
+    restore_gateway_lock_ownership
+    restore_credentials_privacy
+    restore_openclaw_ownership
+    migrate_legacy_openclaw_state
+    openclaw gateway --port 18789 &
+    mark_bootstrap_when_ready
 done
