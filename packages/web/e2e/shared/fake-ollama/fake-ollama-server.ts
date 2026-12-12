@@ -112,8 +112,28 @@ function getUsageTokens(_userMessageCount = 1): {
   return { promptTokens: basePrompt, completionTokens: baseCompletion };
 }
 
+// OpenClaw 2026.12 sends the turn's runtime context as a user message of its
+// own, after the prompt the person typed ("OpenClaw runtime context:\n…");
+// releases before folded it into the prompt. It is not something the person
+// said, so every "latest user message" lookup here skips it.
+function isRuntimeContextMessage(message: unknown): boolean {
+  if ((message as { role?: unknown })?.role !== "user") return false;
+  return messageContent(message).startsWith("OpenClaw runtime context:");
+}
+
+function isPromptMessage(message: unknown): boolean {
+  return (message as { role?: unknown })?.role === "user" && !isRuntimeContextMessage(message);
+}
+
+function lastPromptIndex(messages: unknown[]): number {
+  for (let i = messages.length - 1; i >= 0; i--) {
+    if (isPromptMessage(messages[i])) return i;
+  }
+  return -1;
+}
+
 function countUserMessages(messages: unknown[]): number {
-  return messages.filter((m) => (m as { role?: unknown })?.role === "user").length;
+  return messages.filter(isPromptMessage).length;
 }
 const DOMAIN_LOCK_TOOL_TRIGGER = "E2E_DOMAIN_LOCK_DOCS_TOOL";
 const DOMAIN_LOCK_TOOL_RESPONSE = "Domain lock docs tool call completed.";
@@ -1206,13 +1226,7 @@ function hasToolRole(message: unknown): boolean {
 // odoo dispatch-probe E2E block, from a previous test sharing the same session
 // key). Callers that must ignore that stale tail scope through this helper.
 function lastRoundMessages(messages: unknown[]): unknown[] {
-  let lastUserIndex = -1;
-  for (let i = messages.length - 1; i >= 0; i--) {
-    if ((messages[i] as { role?: unknown })?.role === "user") {
-      lastUserIndex = i;
-      break;
-    }
-  }
+  const lastUserIndex = lastPromptIndex(messages);
   return lastUserIndex === -1 ? messages : messages.slice(lastUserIndex + 1);
 }
 
@@ -1886,9 +1900,7 @@ export async function handleRequest(req: http.IncomingMessage, res: http.ServerR
     const payload = await readJsonBody(req);
     recordAdvertisedTools(payload);
     const messages = Array.isArray(payload.messages) ? payload.messages : [];
-    const lastUserMessage = [...messages]
-      .reverse()
-      .find((message) => (message as { role?: unknown })?.role === "user");
+    const lastUserMessage = messages[lastPromptIndex(messages)];
     const hasToolResult = lastRoundHasToolResult(messages);
 
     const lastContent = messageContent(lastUserMessage);
@@ -2129,9 +2141,7 @@ export async function handleRequest(req: http.IncomingMessage, res: http.ServerR
     const payload = await readJsonBody(req);
     recordAdvertisedTools(payload);
     const messages = Array.isArray(payload.messages) ? payload.messages : [];
-    const lastUserMessage = [...messages]
-      .reverse()
-      .find((message) => (message as { role?: unknown })?.role === "user");
+    const lastUserMessage = messages[lastPromptIndex(messages)];
     const hasToolResult = lastRoundHasToolResult(messages);
     const lastContent = messageContent(lastUserMessage);
     recordRequestText(messages);
