@@ -422,7 +422,7 @@ export function AgentTelegramSettings({
           </div>
 
           {connectedUsername && (
-            <div className="flex items-center gap-2 text-sm text-green-600">
+            <div className="flex items-center gap-2 text-sm text-green-700 dark:text-green-600">
               <CircleCheck className="size-4" />
               Connected to @{connectedUsername}
             </div>

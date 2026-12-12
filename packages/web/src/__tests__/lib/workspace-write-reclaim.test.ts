@@ -5,7 +5,7 @@ import { join } from "node:path";
 
 // #1095, the half that does not need root.
 //
-// The OpenClaw container repairs ownership on a 50 ms tick, but only root can
+// The OpenClaw container repairs ownership within milliseconds, but only root can
 // chown — so that repair reaches a customer's instance only when they upgrade
 // the OpenClaw image, and never through Pinchy alone. Pinchy can do better on
 // its own, because of a POSIX detail we measured in the production container:
@@ -157,7 +157,7 @@ describe.skipIf(runningAsRoot)(
     it("still throws when the DIRECTORY is the unwritable part", () => {
       // Reclaiming works because the directory is Pinchy's. When it is not,
       // unlink is denied too and there is nothing Pinchy can do without root —
-      // that case belongs to the OpenClaw-side repair tick, and must surface as
+      // that case belongs to the OpenClaw-side permission repair, and must surface as
       // an error rather than be swallowed into a silent no-op.
       const dir = join(TEST_ROOT, AGENT_ID);
       seedUnwritable("AGENTS.md");

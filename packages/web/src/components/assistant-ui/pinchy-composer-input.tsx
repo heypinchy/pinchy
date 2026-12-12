@@ -1,7 +1,7 @@
 "use client";
 
 import { type ComponentProps, type FC, useContext } from "react";
-import { ComposerPrimitive } from "@assistant-ui/react";
+import { ComposerPrimitive, useAui } from "@assistant-ui/react";
 import { AddPendingUploadContext } from "@/components/chat";
 
 // `ComposerPrimitive.Input`'s props are a discriminated union (`submitMode`
@@ -24,16 +24,34 @@ type DistributiveOmit<T, K extends PropertyKey> = T extends unknown ? Omit<T, K>
  * per path. It is `Omit`ted from the props rather than merely overridden, so
  * re-enabling the broken built-in is a compile error instead of a prop this
  * component silently ignores.
+ *
+ * Escape is handled here rather than by `cancelOnEscape`: the built-in listens
+ * on the document in the capture phase, ahead of every overlay, so dismissing a
+ * tooltip also cancelled the running answer. By the time `onKeyDown` runs, an
+ * overlay that consumed the key has marked it `defaultPrevented`.
  */
 export const PinchyComposerInput: FC<
-  DistributiveOmit<ComponentProps<typeof ComposerPrimitive.Input>, "addAttachmentOnPaste">
-> = ({ onPaste, ...props }) => {
+  DistributiveOmit<
+    ComponentProps<typeof ComposerPrimitive.Input>,
+    "addAttachmentOnPaste" | "cancelOnEscape"
+  >
+> = ({ onPaste, onKeyDown, ...props }) => {
+  const aui = useAui();
   const addPendingUpload = useContext(AddPendingUploadContext);
 
   return (
     <ComposerPrimitive.Input
       {...props}
       addAttachmentOnPaste={false}
+      cancelOnEscape={false}
+      onKeyDown={(e) => {
+        onKeyDown?.(e);
+        if (e.key !== "Escape" || e.defaultPrevented) return;
+        if (e.nativeEvent.isComposing || e.nativeEvent.keyCode === 229) return;
+        if (!aui.composer.getState().canCancel) return;
+        e.preventDefault();
+        aui.composer.cancel();
+      }}
       onPaste={(e) => {
         onPaste?.(e);
         if (e.defaultPrevented) return;

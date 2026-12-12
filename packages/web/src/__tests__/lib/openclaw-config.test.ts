@@ -533,11 +533,11 @@ describe("regenerateOpenClawConfig", () => {
     // OpenClaw (root) need to read AND write openclaw.json on the shared
     // /openclaw-config volume. With 0o644, every Pinchy write set the file
     // back to mode 644, then OpenClaw's next internal SIGUSR1 restart wrote
-    // it as root:0600, then start-openclaw.sh's chmod-loop ran 0o666 →
+    // it as root:0600, then start-openclaw.sh's permission repair ran 0o666 →
     // 200 ms race window where Pinchy could read 600 in the Docker smoke
     // test's `Verify OpenClaw config writable by Pinchy` check. Writing
     // 0o666 directly closes Pinchy's contribution to that race. (OpenClaw's
-    // 600 writes still need the chmod-loop, which now ticks at 50 ms.)
+    // 600 writes still need start-openclaw.sh's permission watcher.)
     await regenerateOpenClawConfig();
 
     expect(mockedWriteFileSync).toHaveBeenCalledWith(expect.any(String), expect.any(String), {
@@ -4375,13 +4375,13 @@ describe("regenerateOpenClawConfig", () => {
 
   it("retries readExistingConfig after 300 ms when it returns empty (EACCES/transient race)", async () => {
     // Scenario: OpenClaw's in-process SIGUSR1 restart rewrites openclaw.json
-    // as root:0600 before start-openclaw.sh's chmod loop restores 0666.
+    // as root:0600 before start-openclaw.sh's permission watcher restores 0666.
     // Under CI load the chmod may not run within readExistingConfig()'s
     // 5×100ms budget → returns {} → meta absent → config.apply sends
     // meta-less payload → OpenClaw 4.27 "missing-meta-before-write" anomaly
     // → sentinel restoration broken → spurious full gateway restart (#193).
     // The fix is a single 300ms async retry: if the first read returns empty,
-    // wait one chmod-loop tick and try again.
+    // give the permission watcher its moment and try again.
     vi.useFakeTimers();
     try {
       let configReadCount = 0;
@@ -4438,7 +4438,7 @@ describe("regenerateOpenClawConfig", () => {
     // The contract: when the existing file is provably unreadable (EACCES,
     // not ENOENT), regenerate must NOT write a thin payload. Skip the write
     // and rely on the next regenerate (or boot-inits) to heal once the
-    // chmod loop restores 0666.
+    // permission watcher restores 0666.
     //
     // We do NOT use fake timers here — `readExistingConfig`'s synchronous
     // busy-wait uses real Date.now() and would hang under fake clocks.
@@ -7004,8 +7004,8 @@ describe("seedGatewayTokenIfMissing", () => {
 
   it("refuses to write when readExistingConfig throws EACCES (avoids clobbering enriched OC state during chmod race, #314)", async () => {
     // OC's SIGUSR1 restart pipeline rewrites openclaw.json as root 0600;
-    // start-openclaw.sh's tight chmod loop reopens it to 0666 within
-    // ~50 ms, but Pinchy (uid 999) can hit a window where read fails with
+    // start-openclaw.sh's permission watcher reopens it to 0666 within
+    // milliseconds, but Pinchy (uid 999) can hit a window where read fails with
     // EACCES even though the file holds a fully-populated post-wizard
     // config. Catching that and seeding `{gateway: {auth: {token}}}` over
     // an empty `existing` would erase every OC-enriched block on disk —
@@ -10632,7 +10632,7 @@ describe("regenerateOpenClawConfig size-drop guard vs deliberate provider remova
 
   /**
    * secrets.json as production has it: Pinchy (uid 999) cannot read it —
-   * fix-config-permissions.sh chowns it to root:root 0600 every 50 ms. Here
+   * fix-config-permissions.sh chowns it to root:root 0600 on every write. Here
    * the mocked `fs.readFileSync` throws EACCES for its path, and that is the
    * one call both of Pinchy's reads of it go through: `readSecretsFile`, and
    * `writeSecretsFile`'s read of the previous file (for its reload flag and
@@ -10964,7 +10964,7 @@ describe("regenerateOpenClawConfig size-drop guard vs deliberate provider remova
   });
 
   // OpenClaw rewrites openclaw.json as root 0600 on every internal restart, and
-  // fix-config-permissions.sh reopens it on its next tick. If the read just
+  // fix-config-permissions.sh reopens it on the write's event. If the read just
   // before the write lands in that window, the file is unreadable — not
   // missing. Taken for missing, the guard, the key-less bridge and the shrink
   // expectation all saw nothing, and secrets.json was written without a

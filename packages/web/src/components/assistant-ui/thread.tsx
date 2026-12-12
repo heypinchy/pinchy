@@ -456,7 +456,12 @@ function UploadChip({ upload }: { upload: PendingUpload }) {
   const previewSrc = upload.objectUrl;
 
   return (
-    <div className="relative flex items-start gap-1.5 rounded-lg border bg-muted/40 p-1.5 text-xs w-28 shrink-0">
+    // The composer form turns a mousedown on plain content into focusing the
+    // textarea, which would block selecting the filename.
+    <div
+      onMouseDown={(e) => e.stopPropagation()}
+      className="relative flex items-start gap-1.5 rounded-lg border bg-muted/40 p-1.5 text-xs w-28 shrink-0"
+    >
       <div className="flex flex-col gap-1 w-full min-w-0">
         <div className="flex items-center justify-between gap-1">
           <div className="flex items-center gap-1 min-w-0">
@@ -483,6 +488,8 @@ function UploadChip({ upload }: { upload: PendingUpload }) {
           <img
             src={previewSrc}
             alt={upload.file.name}
+            // Dragged onto the chat, it would reach the drop zone.
+            draggable={false}
             className="h-14 w-full rounded object-cover"
           />
         ) : (
@@ -588,9 +595,6 @@ export const Composer: FC = () => {
           rows={1}
           autoFocus={autoFocus}
           aria-label="Message input"
-          // The input hears Escape on the document before the menu's handler
-          // does, and would cancel a running answer along with the menu.
-          cancelOnEscape={!slashMenu.open}
           {...slashMenu.inputAriaProps}
         />
         <ComposerAction />

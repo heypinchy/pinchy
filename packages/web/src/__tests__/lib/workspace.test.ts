@@ -150,6 +150,7 @@ describe("getOpenClawWorkspacePath", () => {
 describe("ensureWorkspace", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    mockedWriteFileSync.mockReset();
     mockedExistsSync.mockReturnValue(false);
   });
 
@@ -161,7 +162,7 @@ describe("ensureWorkspace", () => {
     });
   });
 
-  it("should create SOUL.md with placeholder content when missing", () => {
+  it("should create an empty SOUL.md when missing, so no example reaches the prompt", () => {
     ensureWorkspace("agent-123");
 
     const soulCall = mockedWriteFileSync.mock.calls.find(
@@ -169,7 +170,7 @@ describe("ensureWorkspace", () => {
     );
     expect(soulCall).toBeDefined();
     expect(soulCall![0]).toBe("/openclaw-config/workspaces/agent-123/SOUL.md");
-    expect(soulCall![1]).toContain("Describe your agent's personality here");
+    expect(soulCall![1]).toBe("");
   });
 
   it("should not create USER.md placeholder", () => {
@@ -182,19 +183,24 @@ describe("ensureWorkspace", () => {
   });
 
   it("should not overwrite existing SOUL.md", () => {
-    mockedExistsSync.mockImplementation((p) => {
-      return typeof p === "string" && p.endsWith("SOUL.md");
+    // Exclusive create, not check-then-write: OpenClaw shares this volume and
+    // can create the file in between.
+    mockedWriteFileSync.mockImplementation((p) => {
+      if (String(p).endsWith("SOUL.md")) {
+        throw Object.assign(new Error("EEXIST"), { code: "EEXIST" });
+      }
     });
 
-    ensureWorkspace("agent-123");
+    expect(() => ensureWorkspace("agent-123")).not.toThrow();
 
-    const soulCall = mockedWriteFileSync.mock.calls.find(
-      (call) => typeof call[0] === "string" && call[0].endsWith("SOUL.md")
+    expect(mockedWriteFileSync).toHaveBeenCalledWith(
+      "/openclaw-config/workspaces/agent-123/SOUL.md",
+      "",
+      { encoding: "utf-8", flag: "wx" }
     );
-    expect(soulCall).toBeUndefined();
   });
 
-  it("should create AGENTS.md with placeholder content when missing", () => {
+  it("should create an empty AGENTS.md when missing, so no example reaches the prompt", () => {
     ensureWorkspace("agent-123");
 
     const agentsCall = mockedWriteFileSync.mock.calls.find(
@@ -202,20 +208,33 @@ describe("ensureWorkspace", () => {
     );
     expect(agentsCall).toBeDefined();
     expect(agentsCall![0]).toBe("/openclaw-config/workspaces/agent-123/AGENTS.md");
-    expect(agentsCall![1]).toContain("Define your agent's instructions here");
+    expect(agentsCall![1]).toBe("");
   });
 
   it("should not overwrite existing AGENTS.md", () => {
-    mockedExistsSync.mockImplementation((p) => {
-      return typeof p === "string" && p.endsWith("AGENTS.md");
+    // Exclusive create, not check-then-write: OpenClaw shares this volume and
+    // can create the file in between.
+    mockedWriteFileSync.mockImplementation((p) => {
+      if (String(p).endsWith("AGENTS.md")) {
+        throw Object.assign(new Error("EEXIST"), { code: "EEXIST" });
+      }
     });
 
-    ensureWorkspace("agent-123");
+    expect(() => ensureWorkspace("agent-123")).not.toThrow();
 
-    const agentsCall = mockedWriteFileSync.mock.calls.find(
-      (call) => typeof call[0] === "string" && call[0].endsWith("AGENTS.md")
+    expect(mockedWriteFileSync).toHaveBeenCalledWith(
+      "/openclaw-config/workspaces/agent-123/AGENTS.md",
+      "",
+      { encoding: "utf-8", flag: "wx" }
     );
-    expect(agentsCall).toBeUndefined();
+  });
+
+  it("propagates a write failure other than an existing file", () => {
+    mockedWriteFileSync.mockImplementation(() => {
+      throw Object.assign(new Error("EACCES"), { code: "EACCES" });
+    });
+
+    expect(() => ensureWorkspace("agent-123")).toThrow("EACCES");
   });
 
   it("creates an uploads/ subdir alongside the workspace root", () => {

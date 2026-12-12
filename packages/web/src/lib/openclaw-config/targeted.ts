@@ -257,7 +257,7 @@ export async function seedGatewayTokenIfMissing(): Promise<boolean> {
     existing = readExistingConfig();
   } catch (err) {
     // EACCES means the file exists but is unreadable right now (race with
-    // OC's 0600 → 0666 chmod loop). Refuse to seed in that case — writing
+    // OC's 0600 rewrite and the permission watcher's 0666). Refuse to seed in that case — writing
     // `{gateway: {auth: {...}}}` on top of an empty `existing` would clobber
     // every OC-enriched field the file currently carries (agents, plugins,
     // models, secrets blocks) and undo the post-setup-wizard regenerate.

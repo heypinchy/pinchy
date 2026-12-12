@@ -318,8 +318,8 @@ function hasNewOrRotatedValue(before: Map<string, string>, next: SecretsBundle):
  *
  * The previous file is read only to decide the return value and to skip an
  * identical write, never for what is written. In production it is unreadable
- * to Pinchy (fix-config-permissions.sh chowns it to root:root 0600 every
- * 50 ms). What this process wrote there itself it knows without reading
+ * to Pinchy (fix-config-permissions.sh chowns it to root:root 0600 right
+ * after every write). What this process wrote there itself it knows without reading
  * (SecretsWriteRecord); a file it did not write, or one replaced since, counts
  * as empty, so every unversioned value counts as new and a reload is
  * requested — the safe side: an unnecessary reload costs a round trip, a missed
