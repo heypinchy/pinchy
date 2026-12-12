@@ -10,11 +10,10 @@
 # `openclaw-config` volume, which shadows the image-baked copy on upgrades — so
 # the built provider is kept in /opt/llama-cpp-deps (non-volume) and copied into
 # ~/.openclaw/npm here if absent or if the volume holds a different provider
-# release, then the persisted plugin registry is refreshed so OpenClaw
-# rediscovers it. (Since OpenClaw 2026.9 the provider embeds through a
-# llama-server child process; that binary is baked separately at
-# /opt/llama-server by Dockerfile.openclaw, off the volume, and needs no
-# staging.) This
+# release, and the gateway indexes it on its own start. (Since OpenClaw 2026.9
+# the provider embeds through a llama-server child process; that binary is baked
+# separately at /opt/llama-server by Dockerfile.openclaw, off the volume, and
+# needs no staging.) This
 # is what gives memory-core its key-less, OFFLINE `local` embedding provider — the
 # backend Pinchy pins in memory.search (see MEMORY_EMBEDDING_MODEL_PATH
 # in openclaw-config/build.ts). Without it, memory_search returns 0 chunks and
@@ -87,25 +86,19 @@ stage_llama_cpp_provider() {
     # carried the entrypoint bug would stay blocked forever. That is the state
     # #1196 was found in.
     #
-    # Warn rather than swallow, same contract as the registry refresh below: a
-    # silent failure here means recall regresses to 0 chunks with nothing said.
+    # Warn rather than swallow: a silent failure here means recall regresses to
+    # 0 chunks with nothing said.
     # And quote what the kernel said — "could not chown" alone leaves an operator
     # to reproduce the call by hand to learn whether it was EPERM, a read-only
     # mount, or a missing path, which are three different answers.
     if ! chown_err="$(chown -R root:root "$OPENCLAW_NPM_ROOT" 2>&1 >/dev/null)"; then
         echo "[llama-cpp] WARNING: could not chown ${OPENCLAW_NPM_ROOT} to root (${chown_err%%$'\n'*}) — OpenClaw will block the embedding provider as 'suspicious ownership' and memory_search will return 0 chunks"
     fi
-    # Idempotent, offline: rescans on-disk source roots (incl. the staged
-    # provider) to rebuild the persisted registry so it loads. A silent failure
-    # here means the provider never loads and recall regresses to 0 chunks — so
-    # warn loudly instead of swallowing it, but stay non-fatal (boot continues;
-    # the file-read fallback in memory-prompt.ts still works).
+    # No `openclaw plugins registry --refresh` here, and no check of its outcome.
     # Since 2026.12 the refresh refuses a freshly staged provider ("could not
     # verify the persisted replacement") although OpenClaw discovers and loads
-    # it, and the gateway indexes it on start. So a failed refresh only matters
-    # when the provider is not enabled either.
-    if ! openclaw plugins registry --refresh >/dev/null 2>&1 &&
-        ! openclaw plugins inspect llama-cpp 2>/dev/null | grep '^Status: enabled' >/dev/null; then
-        echo "[llama-cpp] WARNING: 'openclaw plugins registry --refresh' failed; embedding provider may not load — memory_search could return 0 chunks"
-    fi
+    # it: the gateway indexes the staged tree on its own start. Each CLI start
+    # costs 5-8 s of container start, and the setup-wizard E2E gives OpenClaw
+    # 60 s to come back. A provider that does not load is caught where it
+    # matters, by config/verify-memory-search.sh in the docker-smoke job.
 }
