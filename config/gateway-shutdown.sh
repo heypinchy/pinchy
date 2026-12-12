@@ -13,12 +13,19 @@
 # for the test.
 GATEWAY_PROCESS_PATTERN="${GATEWAY_PROCESS_PATTERN:-openclaw gateway}"
 
+# Whether any process other than this shell matches the pattern: -f matches the
+# full command line, and a shell started as `bash -c '... <pattern> ...'` carries
+# the pattern itself, so counting it would make the wait below never end.
+gateway_running() {
+    pgrep -f "$GATEWAY_PROCESS_PATTERN" 2>/dev/null | grep -vqx "$$"
+}
+
 stop_gateway_and_exit() {
     trap '' TERM INT
     echo "Stopping OpenClaw Gateway..."
     pkill -TERM -f "$GATEWAY_PROCESS_PATTERN" 2>/dev/null || true
     # Docker's stop timeout bounds this wait.
-    while pgrep -f "$GATEWAY_PROCESS_PATTERN" >/dev/null 2>&1; do
+    while gateway_running; do
         sleep 0.2
     done
     exit 0

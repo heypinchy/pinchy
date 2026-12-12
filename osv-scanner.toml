@@ -196,16 +196,6 @@ ignoreUntil = 2027-01-15
 reason = "tar >=7.5.0 <8.0.0 (resolved 7.5.24), PAX header parsing differential; fixed only in tar 8, outside every dependent's declared range. One route in the lockfile, checked in the installed source: node-llama-cpp > cmake-js, whose downloader unpacks a build archive only for a source build. No route takes an archive from a chat, an upload or any other request, and no Pinchy source imports tar."
 
 [[IgnoredVulns]]
-id = "GHSA-9hmx-4f52-v64x"
-ignoreUntil = 2027-01-15
-reason = "tar <8.0.0 (resolved 7.5.24), decompressed data buffered without backpressure and unbounded zero-size entries; fixed only in tar 8, outside every dependent's declared range. One route in the lockfile, checked in the installed source: node-llama-cpp > cmake-js, whose downloader unpacks a build archive only for a source build. No route takes an archive from a chat, an upload or any other request, and no Pinchy source imports tar."
-
-[[IgnoredVulns]]
-id = "GHSA-xm6h-2993-3ch9"
-ignoreUntil = 2027-01-15
-reason = "tar <8.0.0 (resolved 7.5.24), quadratic memory growth in PathReservations from deep symlink linkpaths; fixed only in tar 8, outside every dependent's declared range. One route in the lockfile, checked in the installed source: node-llama-cpp > cmake-js, whose downloader unpacks a build archive only for a source build. No route takes an archive from a chat, an upload or any other request, and no Pinchy source imports tar."
-
-[[IgnoredVulns]]
 id = "GHSA-p96f-8xj2-g85p"
 ignoreUntil = 2027-01-15
 reason = "tar >=7.0.0 <8.0.0 (resolved 7.5.24), PAX size handling differential (medium); fixed only in tar 8, outside every dependent's declared range. One route in the lockfile, checked in the installed source: node-llama-cpp > cmake-js, whose downloader unpacks a build archive only for a source build. No route takes an archive from a chat, an upload or any other request, and no Pinchy source imports tar."
@@ -276,6 +266,21 @@ reason = "glob <=14.0.5 (resolved 7.2.3), the ignore option is silently dropped 
 # handling; max-stale still serves a zeroed shared Set-Cookie response. If the
 # advisory is widened to cover 4.3.0, accept it on the same grounds: astro uses
 # it for its build-time remote-image cache, a private cache with no user cookies.
+
+[[IgnoredVulns]]
+id = "GHSA-2xp8-p559-r942"
+ignoreUntil = 2027-01-15
+reason = "css-what >=2.0.0 <8.1.0 (resolved 7.0.0), deeply nested selectors overflow the parser call stack (medium); docs/pnpm-lock.yaml only, via astro > svgo > css-select@6 (declares ^7.0.0). It parses selectors from the documentation site's own SVG and CSS assets at docs build time; no untrusted selector reaches it and nothing ships it to a user. The fix exists only in 8.1.0, outside css-select's declared range."
+
+[[IgnoredVulns]]
+id = "GHSA-4x64-245j-54h4"
+ignoreUntil = 2027-01-15
+reason = "css-what >=3.0.0 <8.1.0 (resolved 7.0.0), raw CSS structural delimiters re-emitted in selectors (medium); docs/pnpm-lock.yaml only, via astro > svgo > css-select@6 (declares ^7.0.0). It parses selectors from the documentation site's own SVG and CSS assets at docs build time; no untrusted selector reaches it and nothing ships it to a user. The fix exists only in 8.1.0, outside css-select's declared range."
+
+[[IgnoredVulns]]
+id = "GHSA-9j36-46c5-8qff"
+ignoreUntil = 2027-01-15
+reason = "css-what >=3.0.0 <8.1.0 (resolved 7.0.0), serializing deeply nested selector ASTs exhausts the call stack (medium); docs/pnpm-lock.yaml only, via astro > svgo > css-select@6 (declares ^7.0.0). It parses selectors from the documentation site's own SVG and CSS assets at docs build time; no untrusted selector reaches it and nothing ships it to a user. The fix exists only in 8.1.0, outside css-select's declared range."
 
 [[IgnoredVulns]]
 id = "GHSA-rj75-hqrm-r3gf"
