@@ -10,10 +10,10 @@ import { startFakeGateway, type FakeGateway } from "@/test-helpers/fake-openclaw
  * What the real openclaw-node client does when its connection ends, on the
  * Node that runs this. Node's WebSocket reports a connection that fails or is
  * cut as `error` and then `close` (undici 7, Node 24); undici 6 (Node 22) sent
- * only one of the two for those. openclaw-node 0.14.0 reconnects on each, so a gateway
+ * only one of the two for those. openclaw-node up to 0.14.0 reconnected on each, so a gateway
  * that died left two connections behind, the next one four, and every event
- * was handled once per connection. `patches/openclaw-node@0.14.0.patch` ends a
- * connection once.
+ * was handled once per connection. From 0.15.0 the client ends a connection
+ * once.
  */
 describe("openclaw-node when the gateway connection ends", () => {
   let gateway: FakeGateway;

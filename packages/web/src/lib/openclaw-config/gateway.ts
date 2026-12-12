@@ -31,6 +31,10 @@ import {
  * re-introduced as an RBAC-scoped, audited feature. Enriched sibling fields on
  * the `terminal` block survive; only `enabled` is Pinchy-managed.
  *
+ * External CLI agents (OpenClaw 2026.9.3+, `gateway.cliAgents.enabled`) are on
+ * by default and start third-party coding engines as sessions of this gateway,
+ * outside Pinchy's agents, permissions and audit trail. Off for the same reason.
+ *
  * Pure given its inputs — `existingGateway` is spread through so any
  * OpenClaw-enriched sibling fields survive the regenerate untouched.
  */
@@ -40,6 +44,7 @@ export function buildGatewayBlock(
 ): Record<string, unknown> {
   const existingControlUi = (existingGateway.controlUi as Record<string, unknown>) || {};
   const existingTerminal = (existingGateway.terminal as Record<string, unknown>) || {};
+  const existingCliAgents = (existingGateway.cliAgents as Record<string, unknown>) || {};
   return {
     ...existingGateway,
     mode: OPENCLAW_GATEWAY_MODE,
@@ -57,6 +62,10 @@ export function buildGatewayBlock(
     },
     terminal: {
       ...existingTerminal,
+      enabled: false,
+    },
+    cliAgents: {
+      ...existingCliAgents,
       enabled: false,
     },
   };

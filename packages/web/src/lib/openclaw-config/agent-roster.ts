@@ -17,18 +17,18 @@ const isRecord = (value: unknown): value is Json =>
  *     (effective-context.ts).
  *   - `memorySearch`: moved to root `memory.search` (build.ts).
  */
-const RETIRED_AGENT_DEFAULTS = ["contextTokens", "memorySearch"] as const;
+const RETIRED_AGENT_DEFAULTS = ["contextTokens", "memorySearch", "heartbeat"] as const;
 
 /**
  * `agents.defaults.<key>.agentId` references OpenClaw 2026.9 writes itself:
  * when a roster first grows past one agent, it hands the roles the sole agent
- * held implicitly (heartbeat, system agent, credential inheritance, session
+ * held implicitly (system agent, credential inheritance, session
  * store) to that agent by name (`materializeLegacyDefaultAgentRoles`). Pinchy
  * keeps them — they preserve what the single-agent install did — but one that
  * names an agent Pinchy has since deleted makes the next write invalid
  * ("Unknown agent id"), so it goes with the agent.
  */
-const ROSTER_STAMPED_DEFAULTS = ["heartbeat", "systemAgent", "authInheritance", "sessionStore"];
+const ROSTER_STAMPED_DEFAULTS = ["systemAgent", "authInheritance", "sessionStore"];
 
 function withoutStaleAgentId(value: unknown, agentIds: Set<string>): unknown {
   if (!isRecord(value)) return value;

@@ -71,6 +71,15 @@ wait_for() {
 # Not `grep -q`: it exits on the first match, docker logs gets SIGPIPE, and
 # pipefail turns a hit into a failure.
 logs_have() { docker logs "$1" 2>&1 | grep "$2" >/dev/null; }
+# OpenClaw 2026.12 does not always log `[gateway] ready` on state a previous
+# release wrote: the line is only printed when readiness is already true at the
+# end of the sidecar start, and on migrated agents it turns true a moment later
+# (agent database inspection) with nothing re-announcing it. /readyz is the
+# gateway's own answer, so it is the oracle; the log line stays for old images.
+gateway_ready() {
+    logs_have "$1" '\[gateway\] ready' && return 0
+    docker exec "$1" node -e 'fetch("http://127.0.0.1:18789/readyz").then(r=>r.json()).then(j=>process.exit(j.ready===true?0:1),()=>process.exit(1))' >/dev/null 2>&1
+}
 count_in_logs() { docker logs "$1" 2>&1 | grep -c "$2" || true; }
 
 history_of() {
@@ -199,7 +208,7 @@ CONFIG_SHA="$(docker run --rm "$PLATFORM" -v "$CFG:/c:ro" --entrypoint sha256sum
 
 docker run -d --name "$P-new" "$PLATFORM" --network "$NET" -e OPENCLAW_GATEWAY_TOKEN="$TOKEN" \
     -v "$CFG:/root/.openclaw" -v "$WS:/root/.openclaw/workspaces" "$NEW_IMAGE" >/dev/null
-wait_for 600 logs_have "$P-new" '\[gateway\] ready' \
+wait_for 600 gateway_ready "$P-new" \
     || fail "$NEW_VERSION gateway never became ready on state written by $OLD_VERSION"
 
 for agent in keeper deleted; do

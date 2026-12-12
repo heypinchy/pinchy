@@ -261,7 +261,7 @@ If you keep local changes in a `docker-compose.override.yml`, they carry over as
 
 #### The first start moves chat history into OpenClaw's new storage
 
-This release updates OpenClaw, the runtime your agents run on, to 2026.9. It keeps chat histories and each agent's workspace state in a database instead of loose files, and it won't start until the old files are moved over. The `openclaw` container does that once, on its first start after the upgrade, before the agents come up. Every chat comes along, including the chats of agents you deleted earlier. The old files aren't deleted: they stay on the volume as archived copies (`agents/<agent-id>/session-sqlite-import-archive/` and `openclaw-workspace-state.json.migrated.*`). Pinchy's `openclaw.json` isn't touched.
+This release updates OpenClaw, the runtime your agents run on, to 2026.12.1. Since 2026.9 it keeps chat histories and each agent's workspace state in a database instead of loose files, and it won't start until the old files are moved over. The `openclaw` container does that once, on its first start after the upgrade, before the agents come up. Every chat comes along, including the chats of agents you deleted earlier. The old files aren't deleted: they stay on the volume as archived copies (`agents/<agent-id>/session-sqlite-import-archive/` and `openclaw-workspace-state.json.migrated.*`). Pinchy's `openclaw.json` isn't touched.
 
 With a handful of agents this takes seconds. With long histories it can take a few minutes, and agents don't answer until it's done. To follow along:
 
@@ -407,13 +407,13 @@ We convert every Word document to PDF and count its words a second time. A PDF t
 
 Nothing to do on upgrade. Every `.docx` the knowledge base had stopped trying to convert is read once more on the next index run, the nightly one or **Reindex now**: at most one conversion each. The index doesn't record why a file was refused, so a `.docx` refused for another reason — one LibreOffice can't open, say — is read again too, and refused again. Legacy `.doc` and `.ppt` files have no such fallback: the reader that counts their words misses some of them and garbles accented letters. They stay listed as before.
 
-#### The agent runtime is OpenClaw 2026.9.2
+#### The agent runtime is OpenClaw 2026.12.1
 
-This release moves the OpenClaw runtime from 2026.7.1 to 2026.9.2, which fixes every published OpenClaw security advisory that affected the version we shipped before. OpenClaw 2026.9 renamed or retired a few settings in `openclaw.json`; Pinchy moves them on its first start, before OpenClaw boots, so there is nothing to edit by hand.
+This release moves the OpenClaw runtime from 2026.7.1 to 2026.12.1, which fixes every published OpenClaw security advisory that affected the version we shipped before. OpenClaw 2026.9 renamed or retired a few settings in `openclaw.json`; Pinchy moves them on its first start, before OpenClaw boots, so there is nothing to edit by hand.
 
 Two things newer OpenClaw versions switch on by default stay off: **dreaming**, a nightly job that rewrites an agent's memory from its conversations, and **skill self-learning**, where an agent writes and installs its own skills. See [Background memory rewriting and skill self-learning](/guides/hardening/#background-memory-rewriting-and-skill-self-learning-disabled).
 
-The tools OpenClaw 2026.9 adds to every agent by default — ask-the-user questions, a shared secrets store, the skill workshop — stay out of reach of Pinchy agents, and an agent's session status now covers only its own session. See [Agent Permissions](/concepts/agent-permissions/#how-permissions-reach-openclaw).
+The tools OpenClaw 2026.9 adds to every agent by default — ask-the-user questions, a shared secrets store, the skill workshop — stay out of reach of Pinchy agents, and an agent's session status now covers only its own session. We also switch off tool search, code mode, external command-line agents and notifications for newly created sessions, so the update doesn't change what your agents may do. See [Agent Permissions](/concepts/agent-permissions/#how-permissions-reach-openclaw).
 
 #### Memory search runs in a local llama.cpp server
 

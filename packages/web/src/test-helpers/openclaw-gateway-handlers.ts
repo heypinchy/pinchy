@@ -19,18 +19,18 @@ type Respond = (ok: boolean, payload?: unknown, error?: { message?: string }) =>
 /** A gateway handler with the gateway's context already bound (`loadGatewayHandlers`). */
 export type GatewayHandler = (opts: { params: Json; respond: Respond; client: null }) => unknown;
 
-/** The pinned package's dist/ (`openclaw/plugin-sdk/config-runtime` is public and lives in dist/plugin-sdk/). */
+/** The pinned package's dist/ (the package's main entry sits directly in it). */
 export function openClawDist(): string {
   const require = createRequire(import.meta.url);
-  return dirname(dirname(require.resolve("openclaw/plugin-sdk/config-runtime")));
+  return dirname(require.resolve("openclaw"));
 }
 
 /** The one dist/ chunk that exports `name` under that name. */
 export async function importChunkExporting<T>(name: string): Promise<T> {
   const dist = openClawDist();
-  const exports = new RegExp(`export \\{[^}]*\\b${name}\\b[^}]*\\}`);
+  const exports = new RegExp(`export ?\\{[^}]*\\b${name}\\b[^}]*\\}`);
   const exporting = readdirSync(dist).filter(
-    (f) => f.endsWith(".js") && exports.test(readFileSync(join(dist, f), "utf-8"))
+    (f) => f.endsWith(".mjs") && exports.test(readFileSync(join(dist, f), "utf-8"))
   );
   expect(exporting, `exactly one chunk in ${dist} must export ${name}`).toHaveLength(1);
   return (await import(pathToFileURL(join(dist, exporting[0])).href)) as T;
@@ -45,19 +45,30 @@ export async function importChunkExporting<T>(name: string): Promise<T> {
  */
 export async function importDefined<T>(name: string): Promise<T> {
   const dist = openClawDist();
-  const defines = new RegExp(`^(?:(?:async )?function ${name}\\(|const ${name} = )`, "m");
+  // The dist is minified, so a definition is not at the start of a line.
+  const defines = new RegExp(`\\b(?:function ${name}\\(|const ${name} ?=)`);
   const defining = readdirSync(dist).filter(
-    (f) => f.endsWith(".js") && defines.test(readFileSync(join(dist, f), "utf-8"))
+    (f) => f.endsWith(".mjs") && defines.test(readFileSync(join(dist, f), "utf-8"))
   );
   expect(defining, `exactly one chunk in ${dist} must define ${name}`).toHaveLength(1);
   const source = readFileSync(join(dist, defining[0]), "utf-8");
-  const exported = [...source.matchAll(/export \{([^}]*)\}/g)]
+  const exported = [...source.matchAll(/export ?\{([^}]*)\}/g)]
     .flatMap((m) => m[1].split(","))
     .map((spec) => spec.trim().split(/\s+as\s+/))
     .find(([local]) => local === name);
   expect(exported, `${defining[0]} must export ${name}`).toBeDefined();
   const mod = (await import(pathToFileURL(join(dist, defining[0])).href)) as Record<string, T>;
   return mod[exported![1] ?? name];
+}
+
+/**
+ * OpenClaw's own config writer. It left the plugin SDK in 2026.11, so it is
+ * taken from the dist chunk that defines it.
+ */
+export function importWriteConfigFile(): Promise<
+  (config: Json, options?: Json) => Promise<unknown>
+> {
+  return importDefined("writeConfigFile");
 }
 
 let releaseWrites: () => void = () => {};
@@ -104,6 +115,13 @@ export async function loadGatewayHandlers(): Promise<Record<string, GatewayHandl
     registerConfigWriteListener: (listener: (event: unknown) => void) => () => void;
     loadConfig: (options: Json) => Json;
   };
+  // A running gateway has loaded its config before it serves a request; since
+  // 2026.10 the handlers read that snapshot rather than preparing one.
+  const captureReader = await importDefined<() => () => Promise<unknown>>(
+    "captureRuntimeConfigAsyncReader"
+  );
+  await captureReader()();
+
   releaseGatewayWrites();
   releaseWrites = registerConfigWriteListener((event) =>
     writeApplication(event)?.claim()?.settle("applied")
@@ -111,7 +129,7 @@ export async function loadGatewayHandlers(): Promise<Record<string, GatewayHandl
 
   const silent = { info: () => {}, warn: () => {}, error: () => {}, debug: () => {} };
   const context = {
-    configRevisionProjector: loadProjector({ env: process.env }),
+    configRevisionProjector: await loadProjector({ env: process.env }),
     getConfigReloaderHotReloadStatus: () => undefined,
     getRuntimeConfig: () => loadConfig({ pin: false }),
     logGateway: silent,

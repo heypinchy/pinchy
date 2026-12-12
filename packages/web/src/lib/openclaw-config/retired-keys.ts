@@ -25,6 +25,9 @@ const isRecord = (value: unknown): value is Json =>
  *   - `agents.defaults.contextTokens` → dropped; the per-model budget Pinchy
  *     emits is the only one left (effective-context.ts)
  *   - binding `match.peer.kind: "dm"` → `"direct"`
+ *   - `heartbeat`, on the defaults and on each agent → dropped (2026.11.5)
+ *   - `skills.workshop` → dropped (2026.11.10); the seed and every regenerate
+ *     write the Workshop's mode where it lives now
  *
  * Returns the input unchanged (same reference) when there is nothing to move,
  * so the caller can tell a migration from a no-op.
@@ -78,7 +81,9 @@ export function migrateRetiredOpenClawKeys(config: Json): Json {
     agents &&
     (Array.isArray(agents.list) ||
       defaults?.contextTokens !== undefined ||
-      defaults?.memorySearch !== undefined)
+      defaults?.memorySearch !== undefined ||
+      defaults?.heartbeat !== undefined ||
+      hasEntryHeartbeat(agents))
   ) {
     const draft = edit();
     if (isRecord(defaults?.memorySearch)) {
@@ -87,6 +92,11 @@ export function migrateRetiredOpenClawKeys(config: Json): Json {
       draft.memory = { ...memory, search: { ...defaults.memorySearch, ...search } };
     }
     draft.agents = buildAgentsBlock(agents, {}, rosterOf(agents));
+  }
+
+  if (isRecord(config.skills) && "workshop" in config.skills) {
+    const { workshop: _retired, ...skills } = config.skills;
+    edit().skills = skills;
   }
 
   if (Array.isArray(config.bindings) && config.bindings.some(hasDmPeer)) {
@@ -101,16 +111,32 @@ export function migrateRetiredOpenClawKeys(config: Json): Json {
 }
 
 function rosterOf(agents: Json): Record<string, Json> {
-  if (!Array.isArray(agents.list))
-    return isRecord(agents.entries) ? (agents.entries as Record<string, Json>) : {};
+  if (!Array.isArray(agents.list)) {
+    const keyed = isRecord(agents.entries) ? (agents.entries as Record<string, Json>) : {};
+    return Object.fromEntries(
+      Object.entries(keyed).map(([id, entry]) => [id, withoutHeartbeat(entry)])
+    );
+  }
   const entries: Record<string, Json> = {};
   for (const agent of agents.list) {
     if (!isRecord(agent) || typeof agent.id !== "string") continue;
     // eslint-disable-next-line @typescript-eslint/no-unused-vars
     const { id, contextTokens: _retired, ...entry } = agent;
-    entries[id] = entry;
+    entries[id] = withoutHeartbeat(entry);
   }
   return entries;
+}
+
+function hasEntryHeartbeat(agents: Json): boolean {
+  const roster = Array.isArray(agents.list) ? agents.list : agents.entries;
+  return Object.values(isRecord(roster) || Array.isArray(roster) ? roster : {}).some(
+    (entry) => isRecord(entry) && "heartbeat" in entry
+  );
+}
+
+function withoutHeartbeat(entry: Json): Json {
+  const { heartbeat: _retired, ...rest } = entry;
+  return rest;
 }
 
 function hasDmPeer(binding: unknown): binding is Json {

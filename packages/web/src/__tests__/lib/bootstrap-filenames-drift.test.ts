@@ -24,18 +24,20 @@ const OPENCLAW_DIST = join(process.cwd(), "node_modules/openclaw/dist");
 
 // The chunk is named after its source module (`src/agents/workspace.ts`), so the
 // prefix is stable across versions while the content hash is not.
-const BUNDLE_PATTERN = /^workspace.*\.js$/;
+const BUNDLE_PATTERN = /^workspace-bootstrap-policy-.*\.mjs$/;
 
+const LIST_ANCHOR = "const WORKSPACE_BOOTSTRAP_FILENAMES=[";
 const FN_ANCHOR = "async function loadWorkspaceBootstrapFiles";
+const LOADER_PATTERN = /^workspace-.*\.mjs$/;
 
 function readDist(name: string): string {
   return readFileSync(join(OPENCLAW_DIST, name), "utf-8");
 }
 
-function findBundleContainingLoader(): string {
+function findBundle(pattern: RegExp, anchor: string): string {
   let candidates: string[];
   try {
-    candidates = readdirSync(OPENCLAW_DIST).filter((name) => BUNDLE_PATTERN.test(name));
+    candidates = readdirSync(OPENCLAW_DIST).filter((name) => pattern.test(name));
   } catch (err) {
     throw new Error(
       `cannot read the OpenClaw dist at ${OPENCLAW_DIST} (${String(err)}). ` +
@@ -44,20 +46,20 @@ function findBundleContainingLoader(): string {
   }
 
   for (const name of candidates) {
-    if (readDist(name).includes(FN_ANCHOR)) return name;
+    if (readDist(name).includes(anchor)) return name;
   }
 
   throw new Error(
-    `no bundle matching ${BUNDLE_PATTERN} in ${OPENCLAW_DIST} contains "${FN_ANCHOR}" ` +
-      `(searched ${candidates.length} file(s)). OpenClaw moved or renamed the loader — ` +
-      "re-locate it and update BUNDLE_PATTERN/FN_ANCHOR before trusting this guard."
+    `no bundle matching ${pattern} in ${OPENCLAW_DIST} contains "${anchor}" ` +
+      `(searched ${candidates.length} file(s)). OpenClaw moved or renamed it — ` +
+      "re-locate it before trusting this guard."
   );
 }
 
 const IDENT = "[A-Za-z_$][\\w$]*";
 const IDENT_ONLY = /^[A-Za-z_$][\w$]*$/;
 // Chunk filenames are `<module>-<hash>.js`, always flat inside dist/.
-const CHUNK_NAME_ONLY = /^[\w.-]+\.js$/;
+const CHUNK_NAME_ONLY = /^[\w.-]+\.mjs$/;
 
 /**
  * Every value read out of the bundle is validated before it is spliced into a
@@ -98,7 +100,7 @@ function resolveStringConstant(source: string, identifier: string, depth = 3): s
   }
 
   const declaration = new RegExp(
-    `\\bconst ${escapeIdent(identifier)}\\s*=\\s*(?:"([^"]+)"|(${IDENT}))`
+    `\\bconst ${escapeIdent(identifier)}\\s*=\\s*(?:["\\x60]([^"\\x60]+)["\\x60]|(${IDENT}))`
   ).exec(source);
   if (declaration) {
     if (declaration[1] !== undefined) return declaration[1];
@@ -137,30 +139,26 @@ function resolveImportedBinding(
 }
 
 /**
- * Reads the filenames `loadWorkspaceBootstrapFiles` builds its entry list from.
- * The bundle is not minified, so the entries appear as `name: DEFAULT_X_FILENAME`.
+ * Reads the filenames `loadWorkspaceBootstrapFiles` builds its entry list from:
+ * since OpenClaw 2026.12 a constant the loader filters. Both halves are checked,
+ * so a loader that stops reading the constant turns this red too.
  */
 function extractOpenClawBootstrapFilenames(): string[] {
-  const source = readDist(findBundleContainingLoader());
-  const start = source.indexOf(FN_ANCHOR);
-  const listEnd = source.indexOf("const result = [];", start);
-  if (listEnd === -1) {
+  const loader = readDist(findBundle(LOADER_PATTERN, FN_ANCHOR));
+  const body = loader.slice(loader.indexOf(FN_ANCHOR), loader.indexOf(FN_ANCHOR) + 400);
+  if (!body.includes("=WORKSPACE_BOOTSTRAP_FILENAMES.filter(")) {
     throw new Error(
-      `could not find the end of the entry list after "${FN_ANCHOR}" — the loader's ` +
-        "shape changed; re-read it before trusting this guard."
+      `"${FN_ANCHOR}" no longer builds its entries from WORKSPACE_BOOTSTRAP_FILENAMES — ` +
+        "re-read the loader before trusting this guard."
     );
   }
 
-  const body = source.slice(start, listEnd);
-  const identifiers = [...body.matchAll(new RegExp(`\\bname:\\s*(${IDENT})`, "g"))].map(
-    (m) => m[1]
-  );
-  if (identifiers.length === 0) {
-    throw new Error(
-      `parsed 0 bootstrap entries out of "${FN_ANCHOR}" — the loader stopped spelling its ` +
-        "entries as `name: <CONST>`; re-read it before trusting this guard."
-    );
-  }
+  const source = readDist(findBundle(BUNDLE_PATTERN, LIST_ANCHOR));
+  const start = source.indexOf(LIST_ANCHOR) + LIST_ANCHOR.length;
+  const identifiers = source
+    .slice(start, source.indexOf("]", start))
+    .split(",")
+    .map((identifier) => identifier.trim());
 
   return identifiers.map((identifier) => resolveStringConstant(source, identifier));
 }
