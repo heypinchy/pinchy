@@ -277,9 +277,11 @@ It ends with `Migration complete in …s`. If it ends with `[state-migration] FA
 
 ```bash
 docker compose stop openclaw
-docker compose run --rm --no-deps --entrypoint openclaw openclaw doctor --fix --non-interactive
+docker compose run --rm --no-deps --entrypoint bash openclaw -c 'source /migrate-openclaw-state.sh && migrate_legacy_openclaw_state'
 docker compose restart pinchy && docker compose up -d
 ```
+
+Use these commands rather than `openclaw doctor --fix` on its own, which would switch on a background check for your agents that calls the model every 30 minutes.
 
 If you might roll back, archive the chats and workspaces before upgrading, as [step 1](#standard-upgrade) shows. The previous version can't read the new storage, so after a rollback without that archive, chats from before the upgrade don't show up.
 

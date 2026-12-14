@@ -1788,8 +1788,11 @@ jobs:
       # start on state written by OpenClaw 2026.7 until `doctor --fix` ran.
       # This step writes real state with the previous release's OpenClaw image
       # (two agents, one chat each), boots this build's image on it, and checks
-      # the gateway starts, both chats read back (one agent deleted from the
-      # config in between) and openclaw.json is untouched.
+      # the gateway starts, the chats read back, openclaw.json is untouched and
+      # no background job that calls the model is switched on. One agent is
+      # deleted from the config in between: its chat is checked after it is
+      # configured again, because OpenClaw serves no sessions of an agent it
+      # has no config for.
       - name: OpenClaw state from the previous release starts and stays readable
         if: steps.prev.outputs.skip == 'false' && steps.pull-prev.outputs.skip == 'false'
         env:
