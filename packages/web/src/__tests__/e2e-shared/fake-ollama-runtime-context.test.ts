@@ -103,6 +103,57 @@ describe("fake-ollama with OpenClaw's separate runtime-context user message", ()
     expect(text).not.toContain("tool_calls");
   });
 
+  // OpenClaw 2026.12 also appends its own "System prompt update." as a user
+  // message once a session's prompt sections change (the first turn after an
+  // agent's identity or permissions were edited). It trails the runtime
+  // context, and it is not something the person typed either.
+  const SYSTEM_PROMPT_UPDATE = {
+    role: "user",
+    content:
+      "System prompt update. The sections below replace their earlier versions; everything else in the system prompt is unchanged.\n\n## Current user\nName: Integration Admin\n",
+  };
+
+  it("answers a slow-stream prompt that is followed by a system prompt update", async () => {
+    const text = await replyText([
+      { role: "system", content: "You are an assistant." },
+      { role: "user", content: `${FAKE_OLLAMA_SLOW_STREAM_TRIGGER}: list one..ten` },
+      RUNTIME_CONTEXT,
+      SYSTEM_PROMPT_UPDATE,
+    ]);
+    expect(text).toBe(FAKE_OLLAMA_SLOW_STREAM_RESPONSE);
+  });
+
+  it("answers a repeated prompt whose history holds a system prompt update", async () => {
+    const text = await replyText([
+      { role: "user", content: `${FAKE_OLLAMA_SLOW_STREAM_TRIGGER}: list one..ten` },
+      RUNTIME_CONTEXT,
+      { role: "assistant", content: "one two three four five six seven eight nine ten" },
+      { role: "user", content: `${FAKE_OLLAMA_SLOW_STREAM_TRIGGER}: list one..ten` },
+      RUNTIME_CONTEXT,
+      SYSTEM_PROMPT_UPDATE,
+    ]);
+    expect(text).toBe(FAKE_OLLAMA_SLOW_STREAM_RESPONSE);
+  });
+
+  // When a model call fails after part of a reply has arrived, OpenClaw 2026.12
+  // asks the model to carry on in a new, time-stamped user message. That is
+  // still the same turn: a provider scripted to fail must not recover just
+  // because the request now ends in OpenClaw's words.
+  it("keeps to the prompt's script when OpenClaw asks to continue the task", async () => {
+    const text = await replyText([
+      { role: "user", content: `${FAKE_OLLAMA_SLOW_STREAM_TRIGGER}: list one..ten` },
+      RUNTIME_CONTEXT,
+      { role: "assistant", content: "one two" },
+      {
+        role: "user",
+        content:
+          "[Mon 2026-12-14 07:46 UTC] Continue the current task from the existing transcript, preserving completed work. Check recorded tool results to determine what completed.",
+      },
+      RUNTIME_CONTEXT,
+    ]);
+    expect(text).toBe(FAKE_OLLAMA_SLOW_STREAM_RESPONSE);
+  });
+
   it("still answers a plain prompt with the default reply", async () => {
     expect(await replyText([{ role: "user", content: "hello" }, RUNTIME_CONTEXT])).toBe(
       FAKE_OLLAMA_RESPONSE

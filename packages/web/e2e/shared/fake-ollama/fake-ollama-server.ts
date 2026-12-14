@@ -112,17 +112,30 @@ function getUsageTokens(_userMessageCount = 1): {
   return { promptTokens: basePrompt, completionTokens: baseCompletion };
 }
 
-// OpenClaw 2026.12 sends the turn's runtime context as a user message of its
-// own, after the prompt the person typed ("OpenClaw runtime context:\n…");
-// releases before folded it into the prompt. It is not something the person
-// said, so every "latest user message" lookup here skips it.
-function isRuntimeContextMessage(message: unknown): boolean {
+// OpenClaw 2026.12 sends the turn's runtime context ("OpenClaw runtime
+// context:\n…") and, once a session's prompt sections changed, a "System prompt
+// update." as user messages of their own, after the prompt the person typed;
+// releases before folded the context into the prompt. Neither is something the
+// person said, so every "latest user message" lookup here skips them.
+const OPENCLAW_CARRIER_PREFIXES = ["OpenClaw runtime context:", "System prompt update."];
+
+// After a model call that failed part-way through a reply, 2026.12 also asks
+// the model to carry on, in a time-stamped user message. The turn is still the
+// person's prompt, so a provider scripted to fail keeps failing.
+const OPENCLAW_CONTINUATION =
+  /^(\[[^\]]*\] )?Continue the current task from the existing transcript/;
+
+function isOpenClawMessage(message: unknown): boolean {
   if ((message as { role?: unknown })?.role !== "user") return false;
-  return messageContent(message).startsWith("OpenClaw runtime context:");
+  const content = messageContent(message);
+  return (
+    OPENCLAW_CARRIER_PREFIXES.some((prefix) => content.startsWith(prefix)) ||
+    OPENCLAW_CONTINUATION.test(content)
+  );
 }
 
 function isPromptMessage(message: unknown): boolean {
-  return (message as { role?: unknown })?.role === "user" && !isRuntimeContextMessage(message);
+  return (message as { role?: unknown })?.role === "user" && !isOpenClawMessage(message);
 }
 
 function lastPromptIndex(messages: unknown[]): number {
