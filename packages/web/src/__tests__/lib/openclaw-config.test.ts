@@ -178,6 +178,15 @@ vi.mock("dns/promises", () => {
   return { default: { lookup }, lookup };
 });
 
+const { mockWriteAgentSettings } = vi.hoisted(() => ({
+  mockWriteAgentSettings:
+    vi.fn<typeof import("@/lib/openclaw-config/agent-settings").writeAgentSettings>(),
+}));
+
+vi.mock("@/lib/openclaw-config/agent-settings", () => ({
+  writeAgentSettings: mockWriteAgentSettings,
+}));
+
 const { mockValidateBuiltConfig } = vi.hoisted(() => ({
   mockValidateBuiltConfig: vi.fn<
     typeof import("@/lib/openclaw-config/validate-built-config").validateBuiltConfig
@@ -586,6 +595,25 @@ describe("regenerateOpenClawConfig", () => {
     // Uploads stay at their default: Pinchy sends chat attachments through the
     // gateway, and `false` would reject them.
     expect(config.gateway).not.toHaveProperty("uploads");
+  });
+
+  it("writes each live agent's own settings, and none for a deleted one", async () => {
+    mockedDb.select.mockReturnValue({
+      from: mockFrom([
+        { id: "a1", name: "Smithers", model: "anthropic/claude-opus-4-7", createdAt: new Date() },
+        {
+          id: "gone",
+          name: "Gone",
+          model: "anthropic/claude-opus-4-7",
+          createdAt: new Date(),
+          deletedAt: new Date(),
+        },
+      ]),
+    } as never);
+
+    await regenerateOpenClawConfig();
+
+    expect(mockWriteAgentSettings.mock.calls).toEqual([["a1"]]);
   });
 
   it("reads the config by path, not by call order, when workspace writes precede it", async () => {

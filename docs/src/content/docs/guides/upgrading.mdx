@@ -419,6 +419,10 @@ Two things newer OpenClaw versions switch on by default stay off: **dreaming**, 
 
 The tools OpenClaw 2026.9 adds to every agent by default — ask-the-user questions, a shared secrets store, the skill workshop — stay out of reach of Pinchy agents, and an agent's session status now covers only its own session. We also switch off tool search, code mode, external command-line agents and notifications for newly created sessions, so the update doesn't change what your agents may do. See [Agent Permissions](/concepts/agent-permissions/#how-permissions-reach-openclaw).
 
+#### A rate-limited model is reported after three retries
+
+OpenClaw 2026.12 retries a model call that the provider turned down up to 15 times, with pauses of up to a minute in between. In a chat that looks like about nine minutes of an agent that doesn't answer. Pinchy sets the number to three for every agent, so the chat says what happened within seconds, and a configured fallback model takes over that much sooner. The setting lives in `agents/<agent-id>/agent/settings.json` on the OpenClaw volume, and Pinchy writes it again whenever it regenerates the configuration.
+
 #### Memory search runs in a local llama.cpp server
 
 OpenClaw 2026.9 no longer computes memory embeddings inside its own process. The `openclaw` image now ships a llama.cpp server for that: OpenClaw starts it on the first memory search and stops it after ten minutes without one. It still runs offline, with the same bundled model and no API key. After the upgrade, each agent's memory index is rebuilt once in the background, so expect some extra CPU on the `openclaw` container in the first minutes. The log line `llama-cpp local service ready` shows the server came up.

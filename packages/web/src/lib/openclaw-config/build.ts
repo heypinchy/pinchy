@@ -50,6 +50,7 @@ import {
 import { getSkillBody, isKnownSkill, parseSkillFrontmatter, type SkillId } from "@/lib/skills";
 import { mcpSkillId, buildMcpSkillBody } from "@/lib/skills/mcp-skill";
 import { resolveBootstrapCaps } from "./bootstrap-caps";
+import { writeAgentSettings } from "./agent-settings";
 import {
   CONFIG_PATH,
   LLAMA_CPP_PROVIDER_ID,
@@ -454,6 +455,22 @@ async function regenerateOpenClawConfigOnce(options: RegenerateOptions): Promise
     } catch (err) {
       console.warn(
         `[openclaw-config] Could not materialize workspace for agent ${agent.id}: ${
+          err instanceof Error ? err.message : String(err)
+        }`
+      );
+    }
+  }
+
+  // Per-agent settings OpenClaw takes from no other place (agent-settings.ts).
+  // Per-agent and non-fatal like the loop above: OpenClaw creates these
+  // directories as root, and until fix-config-permissions.sh has handed a new
+  // one back, the write is denied. The next regeneration makes it up.
+  for (const agent of liveAgents) {
+    try {
+      writeAgentSettings(agent.id);
+    } catch (err) {
+      console.warn(
+        `[openclaw-config] Could not write settings for agent ${agent.id}: ${
           err instanceof Error ? err.message : String(err)
         }`
       );
