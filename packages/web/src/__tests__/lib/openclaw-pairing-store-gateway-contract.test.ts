@@ -1,12 +1,8 @@
 // @vitest-environment node
 //
 // callPairingStore against the real openclaw-node client and a gateway on a
-// local socket. A mocked `request` only repeats what we believe the client does
-// with an error response; we once believed it resolved it, and a fix that read
-// the resolved shape never ran.
-import { OpenClawClient } from "openclaw-node";
+// local socket (see helpers/fake-gateway.ts for why the client is not mocked).
 import { describe, it, expect, vi, beforeAll, afterAll } from "vitest";
-import { WebSocketServer, type AddressInfo } from "ws";
 
 const { holder } = vi.hoisted(() => ({ holder: { client: undefined as unknown } }));
 vi.mock("@/server/openclaw-client", () => ({ getOpenClawClient: () => holder.client }));
@@ -16,40 +12,17 @@ import {
   OpenClawPairingStoreNotLoadedError,
   PAIRING_SET_ALLOW_FROM_METHOD,
 } from "@/lib/openclaw-pairing-store";
+import { startFakeGateway } from "@/__tests__/helpers/fake-gateway";
 
-let wss: WebSocketServer;
-let client: OpenClawClient;
+let gateway: Awaited<ReturnType<typeof startFakeGateway>>;
 let refusal = { code: "", message: "" };
 
 beforeAll(async () => {
-  wss = new WebSocketServer({ port: 0, host: "127.0.0.1" });
-  wss.on("connection", (socket) => {
-    const send = (msg: object) => socket.send(JSON.stringify(msg));
-    socket.on("message", (data) => {
-      const { id, method } = JSON.parse(String(data));
-      if (method === "connect") {
-        send({ type: "res", id, ok: true, payload: { type: "hello-ok" } });
-      } else {
-        send({ type: "res", id, ok: false, error: refusal });
-      }
-    });
-    send({ type: "event", event: "connect.challenge", payload: { nonce: "n" } });
-  });
-  await new Promise((resolve) => wss.once("listening", resolve));
-  const { port } = wss.address() as AddressInfo;
-  client = new OpenClawClient({
-    url: `ws://127.0.0.1:${port}`,
-    token: "test",
-    autoReconnect: false,
-  });
-  await client.connect();
-  holder.client = client;
+  gateway = await startFakeGateway(() => ({ ok: false, error: refusal }));
+  holder.client = gateway.client;
 });
 
-afterAll(async () => {
-  client.disconnect();
-  await new Promise((resolve) => wss.close(resolve));
-});
+afterAll(() => gateway.close());
 
 const write = () =>
   callPairingStore(PAIRING_SET_ALLOW_FROM_METHOD, { allowFrom: {}, replaceAll: true });
