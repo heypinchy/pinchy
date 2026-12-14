@@ -12,6 +12,7 @@ vi.mock("@/server/openclaw-client", () => ({ getOpenClawClient: mockGetOpenClawC
 import {
   callPairingStore,
   OpenClawNotConnectedError,
+  OpenClawPairingStoreNotLoadedError,
   PAIRING_SET_ALLOW_FROM_METHOD,
 } from "@/lib/openclaw-pairing-store";
 
@@ -89,5 +90,21 @@ describe("callPairingStore", () => {
     await expect(
       callPairingStore(PAIRING_SET_ALLOW_FROM_METHOD, { allowFrom: {}, replaceAll: true })
     ).rejects.toBeInstanceOf(OpenClawNotConnectedError);
+  });
+
+  // While the gateway (re)loads its plugins, pinchy-audit's methods are not
+  // registered yet; on a first start that window is over a minute long.
+  it("throws OpenClawPairingStoreNotLoadedError while pinchy-audit is not loaded", async () => {
+    mockRequest.mockResolvedValue({
+      ok: false,
+      error: {
+        code: "INVALID_REQUEST",
+        message: "unknown method: pinchy.pairing.setAllowFrom",
+      },
+    });
+
+    await expect(
+      callPairingStore(PAIRING_SET_ALLOW_FROM_METHOD, { allowFrom: {}, replaceAll: true })
+    ).rejects.toBeInstanceOf(OpenClawPairingStoreNotLoadedError);
   });
 });

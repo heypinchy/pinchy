@@ -25,6 +25,18 @@ export class OpenClawNotConnectedError extends Error {
   }
 }
 
+/**
+ * The gateway answers but has not registered pinchy-audit's methods: it is
+ * still loading its plugins, or replacing them after a config change. On a
+ * first start that lasts over a minute. Nothing was read or written.
+ */
+export class OpenClawPairingStoreNotLoadedError extends Error {
+  constructor(method: string) {
+    super(`${method} is not available: OpenClaw has not loaded pinchy-audit yet`);
+    this.name = "OpenClawPairingStoreNotLoadedError";
+  }
+}
+
 /** How openclaw-node rejects pending requests when the connection closes. */
 const GATEWAY_DISCONNECTED_PREFIX = "Not connected to OpenClaw Gateway";
 
@@ -53,6 +65,9 @@ export async function callPairingStore(
     throw err;
   }
   if (!response.ok) {
+    if (response.error?.message === `unknown method: ${method}`) {
+      throw new OpenClawPairingStoreNotLoadedError(method);
+    }
     throw new Error(`${method} failed: ${response.error?.message ?? "no reason given"}`);
   }
   return (response.payload ?? {}) as Record<string, unknown>;
