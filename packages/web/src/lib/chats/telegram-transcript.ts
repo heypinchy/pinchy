@@ -59,7 +59,7 @@ function extractText(content: unknown): string {
 export function mapTelegramTranscript(
   rawMessages: RawHistoryMessage[]
 ): TelegramTranscriptMessage[] {
-  return collapseRetriedTurns(rawMessages)
+  const transcript = collapseRetriedTurns(rawMessages)
     .filter((msg) => msg.role === "user" || msg.role === "assistant")
     .map((msg) => {
       let text = extractText(msg.content);
@@ -81,6 +81,23 @@ export function mapTelegramTranscript(
     })
     .filter((msg) => msg.text.length > 0)
     .filter((msg) => !(msg.role === "user" && msg.text.startsWith(QUEUED_RETRY_PREFIX)));
+  return keepTimestampsInOrder(transcript);
+}
+
+/**
+ * The history order is the conversation order, but its timestamps come from
+ * different clocks: a Telegram user turn carries the message's `date` (whole
+ * seconds), and OpenClaw 2026.12 stamps the reply to a command a few ms before
+ * the command itself. A turn never reads as older than the one above it.
+ */
+function keepTimestampsInOrder(
+  transcript: TelegramTranscriptMessage[]
+): TelegramTranscriptMessage[] {
+  let latest = 0;
+  return transcript.map((msg) => {
+    latest = Math.max(latest, msg.timestamp);
+    return { ...msg, timestamp: latest };
+  });
 }
 
 /**
