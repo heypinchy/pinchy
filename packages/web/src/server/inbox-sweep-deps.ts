@@ -33,8 +33,8 @@ export type SweepGatewayClient = Pick<
  * the email.
  *
  * Deliberately well below the ~100 s worst-case `config.apply` lag the chat path
- * budgets for: here a miss is cheap and lossless (the adapter defers, the row
- * stays `processing`, the next sweep retries it), whereas waiting blocks the
+ * budgets for: here a miss is cheap and lossless (the adapter defers, the claim
+ * is released, the next sweep retries the email), whereas waiting blocks the
  * sweep for every email behind it. In steady state this costs one `agents.list`
  * read and returns immediately.
  */

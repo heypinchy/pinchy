@@ -3,7 +3,7 @@ title: Set Up Email Automations
 description: Let an agent act on incoming mail on its own — a trigger that decides which mail fires, an instruction that says what to do, and a human-gated switch that turns it on.
 ---
 
-An automation is a standing rule: when mail matching a **trigger** arrives, the agent carries out an **instruction** on it, without anyone opening a chat. Pinchy checks the connected mailboxes every 15 minutes and runs the instruction once per new matching message.
+An automation is a standing rule: when mail matching a **trigger** arrives, the agent carries out an **instruction** on it, without anyone opening a chat. Pinchy checks the connected mailboxes every minute and runs the instruction once per new matching message. If the agent is still starting up, for example right after you created it, the message waits for the next check.
 
 This is the point where an agent stops being something you talk to and becomes something that acts while you sleep — so the whole design is built around one rule: **an automation is proposed, never self-activated.** Every new workflow is created switched off. Nothing runs until a person reads it and enables it.
 
