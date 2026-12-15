@@ -1542,12 +1542,14 @@ async function regenerateOpenClawConfigOnce(options: RegenerateOptions): Promise
   }
 
   // Remove skill directories the agent no longer holds. Two cases share one
-  // pass: a static skill an admin revoked, and an `mcp-*` skill whose
-  // connection or grant is gone (D2: "connection gone → skill gone").
+  // pass: a static skill that left agent.skills (a DB edit, a migration, or
+  // the skill editing planned in #543 — agent settings cannot change it
+  // today), and an `mcp-*` skill whose connection or grant is gone (D2:
+  // "connection gone → skill gone").
   //
   // This is not litter collection. pinchy-files grants <workspace>/skills
   // read-only, so a SKILL.md left on disk stays readable through pinchy_read
-  // after the revoke: the agent drops out of the index but can still open the
+  // after the skill is dropped: the agent drops out of the index but can still open the
   // revoked skill's instructions. Tools stay gated by allowedTools and plugin
   // permissions, so what leaks is guidance, never a permission — but the
   // revoke should still take the guidance with it.
@@ -1559,7 +1561,6 @@ async function regenerateOpenClawConfigOnce(options: RegenerateOptions): Promise
   // rest of <workspace>/skills/ goes. removeWorkspaceSkill validates the id,
   // so a name that is not a plain skill id can never reach outside skills/.
   for (const agent of liveAgents) {
-    if (agent.deletedAt) continue;
     const keep = new Set<string>(liveMcpSkillIdsByAgent.get(agent.id) ?? []);
     for (const id of (agent.skills as string[] | null) ?? []) keep.add(id);
     for (const onDiskId of listWorkspaceSkillIds(agent.id)) {

@@ -474,6 +474,8 @@ describe("regenerateOpenClawConfig — revoked skills leave the workspace", () =
 
   afterEach(() => {
     vi.unstubAllEnvs();
+    vi.restoreAllMocks();
+    mockedRmSync.mockReset();
   });
 
   function diskHas(agentId: string, entries: Array<{ name: string; dir?: boolean }>) {
@@ -531,7 +533,20 @@ describe("regenerateOpenClawConfig — revoked skills leave the workspace", () =
     await regenerateOpenClawConfig();
 
     expect(skillRemovals()).toEqual([]);
-    warn.mockRestore();
+    expect(warn).toHaveBeenCalled();
+  });
+
+  it("a failing removal is logged and does not abort the regenerate", async () => {
+    diskHas("agent-eacces", [{ name: "email" }]);
+    mockDb([makeAgent({ id: "agent-eacces", skills: [] })], []);
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    mockedRmSync.mockImplementation((path: unknown) => {
+      if (String(path).includes("/skills/email")) throw new Error("EACCES");
+    });
+
+    await expect(regenerateOpenClawConfig()).resolves.not.toThrow();
+
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining("email"));
   });
 
   it("does not look at the workspace of a soft-deleted agent", async () => {
