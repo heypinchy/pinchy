@@ -130,7 +130,7 @@ id = "GHSA-c859-jr93-m5j4"
 ignoreUntil = 2027-01-15
 reason = "minimatch >=7.4.0 <11.0.8 (resolved 9.0.9 / 10.2.5 / 10.2.6), defect in minimatch.escape() (medium); fixed only in 11.0.8, outside what any dependent declares (openclaw pins 10.2.6 exactly). Routes: openclaw calls minimatch(), minimatch.match() and new Minimatch(), never escape(), and the copies inlined in its dist/worker/worker.mjs export escape() without a caller; @typescript-eslint/typescript-estree (dev-only, through @typescript-eslint/parser and eslint-config-next) and glob (glob@10.5.0, rimraf@5 under googleapis > gaxios, never loaded by gaxios) call minimatch() only, over code-authored patterns."
 
-# tar, the 2026-12-02 waves plus GHSA-25mm-r35j-6hgm from 2026-12-01: eighteen
+# tar, the 2026-12-02 waves plus GHSA-25mm-r35j-6hgm from 2026-12-01: twenty-one
 # high and one medium advisory, every one fixed only in tar 8 (8.0.0 to 8.0.5,
 # a week old on 2026-12-02). tar 8 is an API rewrite (promises only, no sync, no
 # streams, renamed hooks), and both dependents declare 7: openclaw pins 7.5.22
@@ -196,7 +196,7 @@ reason = "tar <8.0.0 (resolved 7.5.24), symlink containment during extraction; f
 [[IgnoredVulns]]
 id = "GHSA-72fp-85cc-g945"
 ignoreUntil = 2027-01-15
-reason = "tar >=7.5.22 <8.0.0 (resolved 7.5.24), process crash on a runtime without native zstd; every image runs Node 24, which has it; fixed only in tar 8, outside every dependent's declared range. Routes, all checked in the installed source: openclaw's own extractions (CLI backup restore and verify, claws project import, fleet restore, worker-bundle and bootstrap extraction, the last two hash- or integrity-checked against a manifest or the registry); its @openclaw/fs-safe archive reader, which rejects SymbolicLink and Link entries before extraction, serving plugin and skill installs that only an operator starts; dir_fetch (file-transfer plugin, paired nodes only) and the fd/rg download behind the built-in find/grep tools, neither of which Pinchy loads or grants (plugins.allow, tools.allow); and node-llama-cpp > cmake-js, whose downloader runs only for a source build. No route takes an archive from a chat, an upload or any other request, and no Pinchy source imports tar."
+reason = "tar >=7.5.22 <8.0.0 (resolved 7.5.24), process crash on a runtime without native zstd; every image runs Node 22 (>= 22.15), which has it; fixed only in tar 8, outside every dependent's declared range. Routes, all checked in the installed source: openclaw's own extractions (CLI backup restore and verify, claws project import, fleet restore, worker-bundle and bootstrap extraction, the last two hash- or integrity-checked against a manifest or the registry); its @openclaw/fs-safe archive reader, which rejects SymbolicLink and Link entries before extraction, serving plugin and skill installs that only an operator starts; dir_fetch (file-transfer plugin, paired nodes only) and the fd/rg download behind the built-in find/grep tools, neither of which Pinchy loads or grants (plugins.allow, tools.allow); and node-llama-cpp > cmake-js, whose downloader runs only for a source build. No route takes an archive from a chat, an upload or any other request, and no Pinchy source imports tar."
 
 [[IgnoredVulns]]
 id = "GHSA-98v3-7xjr-fg83"
@@ -285,7 +285,7 @@ reason = "unzipper <=0.12.4 (resolved 0.10.14), path-prefix check in unzipper.Ex
 [[IgnoredVulns]]
 id = "GHSA-c6wh-w8c3-cv3g"
 ignoreUntil = 2027-01-15
-reason = "glob <=14.0.5 (resolved 7.2.3 / 10.5.0), the ignore option is silently dropped when the root or cwd path contains braces (medium); fixed only in 14.0.6, outside the ^7 that archiver-utils and rimraf declare. Routes through exceljs (declared directly by pinchy-files and web): archiver-utils (archiver 5 and zip-stream 4, used by exceljs only to append entries to a workbook archive; its directory and glob helpers are never called) and rimraf 2 (fstream, unzipper 0.10, used only by unzipper.Extract, which exceljs never calls). Route through googleapis (declared directly by pinchy-google): gaxios 7 > rimraf@5 > glob@10.5.0, a declared dependency gaxios' build/ never loads. No glob call with a request-supplied pattern or root exists."
+reason = "glob <=14.0.5 (resolved 7.2.3 / 10.5.0), the ignore option is silently dropped when the root or cwd path contains braces (medium); fixed only in 14.0.6, outside the ^7 that archiver-utils and rimraf declare. Routes through exceljs (declared directly by pinchy-files and web): archiver-utils (archiver 5 and zip-stream 4, used by exceljs only to append entries to a workbook archive; its directory and glob helpers are never called) and rimraf 2 (fstream, unzipper 0.10, used only by unzipper.Extract, which exceljs never calls). Route through googleapis (declared directly by pinchy-email): gaxios 7 > rimraf@5 > glob@10.5.0, a declared dependency gaxios' build/ never loads. No glob call with a request-supplied pattern or root exists."
 
 # Docs-build-only advisories whose fix exists only in a major the consuming
 # package does not declare. Overriding past the declared range was tried (#1222)
