@@ -15,6 +15,13 @@ vi.mock("@/lib/audit", () => ({
   redactEmail: (email: string) => ({ emailHash: `hash-${email.length}`, emailPreview: "p…y@x" }),
 }));
 
+// Success rows are a diff of state that is already saved, so they go through
+// deferAuditLog: a failed write must not turn a saved change into a 500.
+const mockDeferAuditLog = vi.fn();
+vi.mock("@/lib/audit-deferred", () => ({
+  deferAuditLog: (...args: unknown[]) => mockDeferAuditLog(...args),
+}));
+
 let stored: Record<string, unknown> | null = null;
 vi.mock("@/lib/system-mail/config", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/lib/system-mail/config")>();
@@ -141,7 +148,8 @@ describe("PUT /api/settings/mail", () => {
 
   it("audits what changed, and the password only as a flag", async () => {
     await PUT(put(body));
-    const entry = mockAppendAuditLog.mock.calls[0][0];
+    expect(mockAppendAuditLog).not.toHaveBeenCalled();
+    const entry = mockDeferAuditLog.mock.calls[0][0];
     expect(entry).toMatchObject({
       actorType: "user",
       actorId: "admin-1",
@@ -167,7 +175,7 @@ describe("PUT /api/settings/mail", () => {
     await DELETE();
     mockVerify.mockRejectedValueOnce(new Error("Invalid login: 535"));
     await PUT(put({ ...body, username: "bob@acme.io", fromAddress: "bob@acme.io" }));
-    const all = JSON.stringify(mockAppendAuditLog.mock.calls);
+    const all = JSON.stringify([...mockAppendAuditLog.mock.calls, ...mockDeferAuditLog.mock.calls]);
     for (const address of [
       "jane.doe@gmail.com",
       "it@acme.io",
@@ -181,9 +189,9 @@ describe("PUT /api/settings/mail", () => {
   it("never writes a username that isn't an address into the audit row, only that it changed", async () => {
     stored = { ...body, username: "AKIA-old-service-user" };
     await PUT(put({ ...body, username: "apikey-8f3a" }));
-    const entry = mockAppendAuditLog.mock.calls[0][0];
+    const entry = mockDeferAuditLog.mock.calls[0][0];
     expect(entry.detail.changes.username).toEqual({ from: "(set)", to: "(set)" });
-    expect(JSON.stringify(mockAppendAuditLog.mock.calls)).not.toMatch(/apikey-8f3a|AKIA-old/);
+    expect(JSON.stringify(mockDeferAuditLog.mock.calls)).not.toMatch(/apikey-8f3a|AKIA-old/);
   });
 
   it("refuses to carry the stored password over to plaintext SMTP and asks for it again", async () => {
@@ -251,7 +259,7 @@ describe("PUT /api/settings/mail", () => {
     await PUT(put({ ...body, password: undefined, fromName: "Acme IT" }));
     expect(mockVerify).toHaveBeenCalledWith(expect.objectContaining({ password: "s3cret" }));
     expect(stored).toMatchObject({ password: "s3cret", fromName: "Acme IT" });
-    const entry = mockAppendAuditLog.mock.calls[0][0];
+    const entry = mockDeferAuditLog.mock.calls[0][0];
     expect(entry.detail.changes).toEqual({ fromName: { from: null, to: "Acme IT" } });
     expect(entry.detail.passwordChanged).toBe(false);
   });
@@ -263,7 +271,8 @@ describe("DELETE /api/settings/mail", () => {
     const res = await DELETE();
     expect(res.status).toBe(200);
     expect(stored).toBeNull();
-    expect(mockAppendAuditLog).toHaveBeenCalledWith(
+    expect(mockAppendAuditLog).not.toHaveBeenCalled();
+    expect(mockDeferAuditLog).toHaveBeenCalledWith(
       expect.objectContaining({
         eventType: "settings.updated",
         resource: "settings:mail",
@@ -279,6 +288,7 @@ describe("DELETE /api/settings/mail", () => {
     expect((await DELETE()).status).toBe(404);
     expect(deleteSystemMailConfig).not.toHaveBeenCalled();
     expect(mockAppendAuditLog).not.toHaveBeenCalled();
+    expect(mockDeferAuditLog).not.toHaveBeenCalled();
   });
 });
 
