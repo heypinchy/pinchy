@@ -61,13 +61,14 @@ export const ACCEPTED_UNCHECKED = {
   "actions/cache@v6":
     "actionlint 1.7.12 (the newest release) has no schema for cache v6. Checked " +
     "against action.yml at v6: path, key and restore-keys, the only inputs " +
-    "ci.yml passes, are unchanged; v6 only moves the action to ESM on node24.",
+    "ci.yml passes, are unchanged; v6 only migrates to ESM (v5 was already node24).",
   "actions/setup-node@v7":
     "actionlint 1.7.12 (the newest release) has no schema for setup-node v7. " +
     "Checked against action.yml at v7: node-version-file, cache and " +
     "cache-dependency-path, the only inputs the workflows pass, are unchanged; " +
-    "v7 adds outputs and package-manager-cache (auto-caching only for npm), " +
-    "so the pnpm projects here are not affected.",
+    "v7 adds the cache-primary-key/cache-matched-key outputs and allow-alpha " +
+    "(v7.2); package-manager-cache (npm-only auto-cache) is unchanged since v6, " +
+    "and packageManager is pnpm, so nothing here is affected.",
   "google/osv-scanner-action/.github/workflows/osv-scanner-reusable.yml@v2.6.0":
     "A REMOTE reusable workflow. actionlint validates the inputs of local " +
     "reusable workflows by reading the file, but never fetches a remote one — " +
