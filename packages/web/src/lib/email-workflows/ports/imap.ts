@@ -67,7 +67,9 @@ export function collectAttachments(
 export function mapImapMessage(input: {
   uid: number;
   folder: string;
-  envelope?: MessageEnvelopeObject;
+  // imapflow 1 types `date` as Date, but passes an unparseable header through
+  // as its raw string.
+  envelope?: Omit<MessageEnvelopeObject, "date"> & { date?: Date | string };
   bodyStructure?: MessageStructureObject;
   internalDate?: Date | string;
 }): EmailReadResult {
