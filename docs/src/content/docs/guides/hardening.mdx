@@ -481,11 +481,11 @@ This is the sequence for restoring Pinchy onto a brand-new host — a full disas
 
 1. **Restore `.env` and `docker-compose.yml`**
 
-   Copy your backed-up `.env` and `docker-compose.yml` onto the new host, into `/opt/pinchy` (or wherever you run Pinchy from):
+   Copy your backed-up `.env` and `docker-compose.yml` onto the new host, into `/opt/pinchy` (or wherever you run Pinchy from). If you use a `docker-compose.override.yml`, copy it too, along with any file it mounts — such as the [certificate authority](/guides/customizing-deployment/#recipe-5-trust-your-own-certificate-authority) Pinchy trusts for an internal mail server:
 
    ```bash
    mkdir -p /opt/pinchy && cd /opt/pinchy
-   # copy .env and docker-compose.yml here from your backup
+   # copy .env, docker-compose.yml and any override here from your backup
    chmod 600 .env
    ```
 

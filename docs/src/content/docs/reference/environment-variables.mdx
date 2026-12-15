@@ -141,6 +141,7 @@ All of these are unset by default, and Pinchy behaves as described on the linked
 | `ALLOW_PRIVATE_MAIL_HOSTS`               | off      | `1` lets mail connections reach private networks. See [Mail servers on your own network](/guides/connect-email-imap/#mail-servers-on-your-own-network).                                                                                                                          |
 | `PINCHY_USAGE_POLL_INTERVAL_MS`          | 60000    | How often the usage dashboard's background sweep runs, in milliseconds (at least 1000). See [Where the numbers come from](/guides/usage-dashboard/#where-the-numbers-come-from).                                                                                                 |
 | `AUDIT_VERIFY_INTERVAL_MS`               | 6 hours  | How often the audit trail verifies itself, in milliseconds. See [Automatic verification](/concepts/audit-trail/#automatic-verification).                                                                                                                                         |
+| `PINCHY_MCP_ENABLED`                     | off      | `1` turns on MCP integrations: connecting MCP servers and granting their tools to agents. See [Turning it on](/guides/connect-mcp/#turning-it-on).                                                                                                                               |
 | `TELEGRAM_CONFLICT_AUTO_RESTART`         | on       | `false` stops the watchdog from restarting a Telegram bot stuck in a polling conflict; a newly connected bot is then disabled at the first sustained conflict instead of after the restarts. See [Connect Additional Agents](/guides/telegram-setup/#connect-additional-agents). |
 | `TELEGRAM_CONFLICT_AUTO_DISABLE`         | on       | `false` stops the watchdog from disabling a newly connected bot that keeps losing a polling conflict. See [Connect Additional Agents](/guides/telegram-setup/#connect-additional-agents).                                                                                        |
 | `TELEGRAM_CONFLICT_RECENT_WINDOW_MS`     | 24 hours | How long a bot counts as newly connected for the auto-disable above, in milliseconds.                                                                                                                                                                                            |
@@ -149,7 +150,7 @@ A change takes effect when the container is recreated. `docker compose up -d` do
 
 ## Resource limits
 
-Every container carries a memory and CPU cap so one runaway agent cannot take the host down with it. The defaults add up to about 5 GB; on a smaller host, lower them as [Sizing your host](/guides/customizing-deployment/#sizing-your-host) describes.
+Every container carries a memory and CPU cap so one runaway agent cannot take the host down with it. The defaults add up to about 6 GB; on a smaller host, lower them as [Sizing your host](/guides/customizing-deployment/#sizing-your-host) describes.
 
 | Variable                     | Default | What it does                                                                                |
 | ---------------------------- | ------- | ------------------------------------------------------------------------------------------- |
@@ -157,14 +158,14 @@ Every container carries a memory and CPU cap so one runaway agent cannot take th
 | `PINCHY_CPUS`                | `1.5`   | CPU cores for `pinchy`                                                                      |
 | `OFFICE_CONVERTER_MEM_LIMIT` | `1g`    | Memory for the `office-converter` container (Word and PowerPoint to PDF, `.xls` to `.xlsx`) |
 | `OFFICE_CONVERTER_CPUS`      | `1`     | CPU cores for `office-converter`                                                            |
-| `OPENCLAW_MEM_LIMIT`         | `2g`    | Memory for the `openclaw` container (agent runtime, model calls)                            |
+| `OPENCLAW_MEM_LIMIT`         | `3g`    | Memory for the `openclaw` container (agent runtime, model calls)                            |
 | `OPENCLAW_CPUS`              | `2`     | CPU cores for `openclaw`                                                                    |
 | `DB_MEM_LIMIT`               | `1g`    | Memory for the `db` container (PostgreSQL 17 + pgvector)                                    |
 | `DB_CPUS`                    | `1`     | CPU cores for `db`                                                                          |
 
 `PINCHY_CPUS` also decides how many threads the knowledge base's embedding model gets; [CPU when the knowledge base embeds](/guides/customizing-deployment/#cpu-when-the-knowledge-base-embeds) explains how, and how to set `KB_EMBEDDING_THREADS` through an override file when your host hides its CPU limit from the container.
 
-Lowering `OPENCLAW_MEM_LIMIT` too far gets the gateway OOM-killed mid-conversation, which looks like a dropped chat rather than an out-of-memory error. [Customizing Your Deployment](/guides/customizing-deployment/) has sizing tables, including what the knowledge base needs while it indexes Office documents.
+Lowering `OPENCLAW_MEM_LIMIT` too far gets the gateway OOM-killed mid-conversation, which looks like a dropped chat rather than an out-of-memory error. Below about 2.1 GB it does not even get that far: the gateway runs in constant memory pressure and every agent change takes tens of seconds. [Customizing Your Deployment](/guides/customizing-deployment/) has sizing tables, including what the knowledge base needs while it indexes Office documents.
 
 ## Anything else
 

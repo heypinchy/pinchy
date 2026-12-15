@@ -49,16 +49,15 @@ import {
   getChatsAs,
   getTelegramChatAs,
   deleteCapturedTelegramMessages,
+  countCapturedTelegramMessages,
   type ChatListItem,
 } from "./helpers";
 import { waitForOpenClawStable, waitForAgentDispatchable } from "../shared/dispatch-probe";
 
 // We reuse the seeded Smithers agent (already in OpenClaw's runtime, so chat-
 // dispatchable) and flip it to SHARED so the member user B can access it too.
-// Creating a fresh agent would need a full config regen, which EACCES-fails on
-// the production E2E image once OpenClaw has written a root-owned session dir
-// (see makeAgentShared's rationale). Smithers is shared by telegram-flow's bot
-// token; we use the SAME token so running this suite first doesn't rotate it.
+// Smithers is shared by telegram-flow's bot token; we use the SAME token so
+// running this suite first doesn't rotate it.
 const BOT_TOKEN = "123456:ABC-test-token-for-e2e";
 const PINCHY_URL = process.env.PINCHY_URL || "http://localhost:7777";
 
@@ -140,14 +139,13 @@ test.describe.serial("Chats — per-task session model (#508)", () => {
     await connectBot(agentId, BOT_TOKEN);
     await waitForTelegramPolling();
 
-    // Now flip Smithers to SHARED so the member user B can access it too (takes
-    // effect immediately — Pinchy reads is_personal/visibility per request, no
-    // regen needed). The Telegram channel config (token already written) is
-    // unaffected by the is_personal flip.
+    // Now flip Smithers to SHARED so the member user B can access it too. This
+    // pushes a config that drops the personal-agent plugins, so OpenClaw reloads
+    // its plugins here, behind the stability gate below, and not mid-test.
     await makeAgentShared(agentId);
 
-    // connectBot pushes a config.apply that briefly tears the OpenClaw bridge
-    // down and triggers openclaw-node's reconnect backoff. Sending a web chat
+    // Both pushes above briefly tear the OpenClaw bridge down and trigger
+    // openclaw-node's reconnect backoff. Sending a web chat
     // during that window fails with "Not connected to OpenClaw Gateway" (the
     // cold-start churn the rest of this suite absorbs with generous waits). Gate
     // on a contiguous connected+settled window, then confirm the agent is in
@@ -392,16 +390,19 @@ test.describe.serial("Chats — per-task session model (#508)", () => {
       firstName: "ChatsE2E",
     });
 
-    // Precondition: Pinchy captured it (mirror renders from channel_messages).
-    let tg = await getTelegramChatAs(adminCookie, agentId);
-    for (let i = 0; i < 20 && (tg.status !== 200 || tg.messages.length === 0); i++) {
+    // Precondition: Pinchy captured the whole exchange (inbound and reply). Ask
+    // the store itself: the route also answers from the OpenClaw fallback, so a
+    // non-empty transcript can precede the capture, and rows written after the
+    // wipe would leave the fallback below untested.
+    let captured = await countCapturedTelegramMessages(TG_PEER_ID);
+    for (let i = 0; i < 20 && captured < 2; i++) {
       await new Promise((r) => setTimeout(r, 1500));
-      tg = await getTelegramChatAs(adminCookie, agentId);
+      captured = await countCapturedTelegramMessages(TG_PEER_ID);
     }
     expect(
-      tg.messages.length,
-      "precondition: message captured into channel_messages"
-    ).toBeGreaterThan(0);
+      captured,
+      "precondition: message and reply captured into channel_messages"
+    ).toBeGreaterThanOrEqual(2);
 
     // Now WIPE Pinchy's captured rows — simulating a pre-capture conversation.
     // OpenClaw still holds the session history.
@@ -423,17 +424,12 @@ test.describe.serial("Chats — per-task session model (#508)", () => {
     // message is queryable, so a loop that exits on "any message" races the
     // specific-text assertion below.
     //
-    // And WIPE AGAIN each round, which is the half a single delete cannot cover.
-    // The exchange produces TWO captured rows — the inbound message and the
-    // agent's reply — written independently, and the precondition above exits on
-    // the first of them. A delete that lands between the two leaves the reply
-    // behind, `channel_messages` is then non-empty, and the route takes the DB
-    // path where HIDDEN_MSG no longer exists: the fallback never runs at all, so
-    // polling for it cannot succeed no matter how long it waits. That is the
-    // 2026-08-05 failure exactly — `messages.length > 0` passed, the text
-    // assertion failed, and the 20s budget was spent on a branch the request was
-    // never going to take. "Pinchy captured nothing" has to hold for the whole
-    // window, not for the instant of one DELETE.
+    // And WIPE AGAIN each round. The exchange produces TWO captured rows — the
+    // inbound message and the agent's reply — written independently, and a row
+    // that survives a wipe puts the route on the DB path: the fallback never
+    // runs at all, so polling for it cannot succeed no matter how long it waits
+    // (the 2026-08-05 failure). "Pinchy captured nothing" has to hold for the
+    // whole window, not for the instant of one DELETE.
     const fallbackHasSentMessage = (r: { status: number; messages: { text: string }[] }) =>
       r.status === 200 && r.messages.some((m) => m.text.includes(HIDDEN_MSG));
     let after = await getTelegramChatAs(adminCookie, agentId);

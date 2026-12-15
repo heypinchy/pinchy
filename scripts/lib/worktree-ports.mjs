@@ -43,7 +43,7 @@ export const MAX_BLOCKS = 60;
  * listed here, so this cannot quietly fall behind the repo.
  */
 export const RESERVED_PORTS = new Set([
-  5433, // standard E2E Postgres (packages/web/playwright.config.ts)
+  5433, // standard E2E Postgres (packages/web/e2e/shared/e2e-db.ts)
   5434, // dev default + docker-compose.e2e.yml / odoo-test db
   5435, // docker-compose.integration.yml db
   5437, // docker-compose.eval.yml db

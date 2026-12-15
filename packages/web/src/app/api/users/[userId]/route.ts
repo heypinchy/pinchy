@@ -2,10 +2,12 @@ import { NextRequest, NextResponse, after } from "next/server";
 import { requireAdmin } from "@/lib/api-auth";
 import { db } from "@/db";
 import { users, agents, sessions } from "@/db/schema";
-import { eq, and, count, inArray } from "drizzle-orm";
-import { regenerateOpenClawConfig } from "@/lib/openclaw-config";
+import { eq, and, count, isNull } from "drizzle-orm";
 import { deleteWorkspace } from "@/lib/workspace";
-import { recalculateTelegramAllowStores } from "@/lib/telegram-allow-store";
+import { softDeleteAgentRows } from "@/lib/agent-soft-delete";
+import { summarizeListForAudit } from "@/lib/audit-list-summary";
+import { applyTelegramRemoval } from "@/lib/telegram-access";
+import { applyTelegramAccessChange } from "@/lib/telegram-access-change";
 import { parseRequestBody } from "@/lib/api-validation";
 import { updateUserSchema } from "@/lib/schemas/users";
 import { getUserSocketRegistry } from "@/server/user-sockets";
@@ -68,11 +70,9 @@ export async function PATCH(
   });
 
   // Telegram routing depends on the role while members may not use a personal
-  // agent: a member gets no peer binding (openclaw-config/build.ts). Rebuild
-  // the bindings with the allow stores, or a promoted member is allowed in
-  // with no binding and lands on whatever agent OpenClaw picks for them.
-  await regenerateOpenClawConfig();
-  await recalculateTelegramAllowStores();
+  // agent: a member gets no peer binding (openclaw-config/build.ts). So the
+  // bindings are rebuilt together with the allow stores.
+  await applyTelegramAccessChange();
 
   return NextResponse.json({ success: true });
 }
@@ -91,20 +91,21 @@ export async function DELETE(
     return NextResponse.json({ error: "Cannot deactivate your own account" }, { status: 400 });
   }
 
-  // Find user's personal agents to soft-delete and clean up workspaces
+  // Find user's personal agents to soft-delete and clean up workspaces. One
+  // deleted earlier stays as it is: its deletion was audited back then.
   const personalAgents = await db
-    .select({ id: agents.id })
+    .select({ id: agents.id, name: agents.name })
     .from(agents)
-    .where(and(eq(agents.ownerId, userId), eq(agents.isPersonal, true)));
+    .where(and(eq(agents.ownerId, userId), eq(agents.isPersonal, true), isNull(agents.deletedAt)));
 
   // Atomic deactivation: the ban, the session revocation, and the personal-
-  // agent soft-delete must commit or roll back together. As standalone
+  // agent soft-delete (with its grants and bot settings) must commit or roll back together. As standalone
   // statements, a failure partway through (e.g. the session delete) would
   // leave the user already banned with sessions and agents untouched, or vice
   // versa — an inconsistent, partially-deactivated account. The filesystem
   // workspace cleanup below stays OUTSIDE the transaction on purpose: an rm()
   // has no place in a DB rollback.
-  const deactivated = await db.transaction(async (tx) => {
+  const result = await db.transaction(async (tx) => {
     const [row] = await tx
       .update(users)
       .set({ banned: true, banReason: "Deactivated by admin" })
@@ -121,26 +122,22 @@ export async function DELETE(
     // delete sessions.
     await tx.delete(sessions).where(eq(sessions.userId, userId));
 
-    // Soft-delete every personal agent in one batched update instead of one
-    // per agent.
-    if (personalAgents.length > 0) {
-      await tx
-        .update(agents)
-        .set({ deletedAt: new Date() })
-        .where(
-          inArray(
-            agents.id,
-            personalAgents.map((a) => a.id)
-          )
-        );
-    }
+    // Soft-delete every personal agent in one batched update, and drop their
+    // grants and Telegram bot settings with it: a deactivated user's agents
+    // must not keep a connection or a bot open (`softDeleteAgentRows`).
+    // If one of them had the last bot, the Telegram pairings go as well.
+    const { channelLinksCleared } = await softDeleteAgentRows(
+      tx,
+      personalAgents.map((a) => a.id)
+    );
 
-    return row;
+    return { user: row, channelLinksCleared };
   });
 
-  if (!deactivated) {
+  if (!result) {
     return NextResponse.json({ error: "User not found" }, { status: 404 });
   }
+  const { user: deactivated, channelLinksCleared } = result;
 
   // Deleting the session rows refuses the next WebSocket upgrade, but a chat
   // the user already has open was authenticated once, at its upgrade, and
@@ -192,7 +189,14 @@ export async function DELETE(
     // GDPR Art. 17: never record the email here. The audit log is
     // HMAC-signed and append-only, so we cannot redact later. userId
     // is in `resource`; name is enough for human-readable diffing.
-    detail: { name: deactivated.name },
+    // The personal agents go with the account, and with them their
+    // integration grants and Telegram bot, so the row names them.
+    detail: {
+      name: deactivated.name,
+      personalAgents: summarizeListForAudit(personalAgents),
+      // Everyone's pairings, not only this user's: 0 while other bots remain.
+      channelLinksCleared,
+    },
     outcome: "success",
   });
 
@@ -222,8 +226,7 @@ export async function DELETE(
   // and logs its own failures.
   after(() => Promise.all(personalAgents.map((agent) => deleteWorkspace(agent.id))));
 
-  await regenerateOpenClawConfig();
-  await recalculateTelegramAllowStores();
+  await applyTelegramRemoval();
 
   return NextResponse.json({ success: true });
 }

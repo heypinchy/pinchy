@@ -6,6 +6,9 @@
 #   caddy:2                -> mirror.gcr.io/library/caddy:2
 #   pgvector/pgvector:pg17 -> mirror.gcr.io/pgvector/pgvector:pg17
 #
+# Either way the image ends up under both names: compose files use the plain
+# one, Dockerfile FROM lines the mirror one.
+#
 # mirror.gcr.io has transient misses: three CI runs in one afternoon died on
 # "could not fetch content descriptor sha256:… (application/vnd.in-toto+json)
 # from remote: not found" (and the same for an image layer). So each mirror
@@ -70,4 +73,5 @@ for image in "$@"; do
     echo "::error::Could not pull ${image} from mirror.gcr.io (${max_attempts} attempts) or from docker.io. Both registries are failing — re-run the job once they recover."
     exit 1
   fi
+  docker tag "$image" "$mirror_ref"
 done

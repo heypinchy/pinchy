@@ -21,7 +21,7 @@ jobs:
 
       - uses: actions/setup-node@v6
         with:
-          node-version: 22
+          node-version-file: .nvmrc
 
       # Deliberately NOT a PR gate. The question needs the network, the answer
       # changes without anyone touching the repo, and a check that can go red
@@ -43,7 +43,7 @@ jobs:
 
       - uses: actions/setup-node@v6
         with:
-          node-version: 22
+          node-version-file: .nvmrc
 
       # Same rationale as the freshness job above — network-dependent,
       # deliberately not a PR gate. See scripts/lib/main-version-pins.mjs and

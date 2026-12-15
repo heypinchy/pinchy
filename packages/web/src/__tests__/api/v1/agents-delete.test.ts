@@ -100,9 +100,9 @@ const mockAgent = {
 function deleteAgentSucceeds() {
   vi.mocked(deleteAgent).mockImplementationOnce((async (
     _id: unknown,
-    onDeleted?: (agent: unknown) => void
+    onDeleted?: (agent: unknown, removed: { channelLinksCleared: number }) => void
   ) => {
-    onDeleted?.(mockAgent);
+    onDeleted?.(mockAgent, { channelLinksCleared: 2 });
     return mockAgent;
   }) as never);
 }
@@ -149,6 +149,7 @@ describe("DELETE /api/v1/agents/[agentId]", () => {
       outcome: "success",
       detail: {
         name: "Shared Agent",
+        channelLinksCleared: 2,
         apiKey: { id: "key-1", name: "Provisioning Key" },
       },
     });

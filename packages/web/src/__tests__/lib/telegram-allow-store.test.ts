@@ -57,7 +57,10 @@ vi.mock("@/lib/settings", () => ({
     ),
 }));
 
-import { OpenClawNotConnectedError } from "@/lib/openclaw-pairing-store";
+import {
+  OpenClawNotConnectedError,
+  OpenClawPairingStoreNotLoadedError,
+} from "@/lib/openclaw-pairing-store";
 import {
   removePairingRequest,
   recalculateTelegramAllowStores,
@@ -828,6 +831,53 @@ describe("telegram-allow-store", () => {
         expect(allowFromWrites()).toHaveLength(3);
         expect(error).toHaveBeenCalled();
         error.mockRestore();
+      });
+    });
+
+    // The gateway registers pinchy-audit's methods only once it has loaded the
+    // plugin. The list cannot be written until then, which is not a failure of
+    // the permission change that asked for it (connecting a bot answered 500).
+    describe("while OpenClaw has not loaded pinchy-audit yet", () => {
+      beforeEach(() => {
+        vi.useFakeTimers();
+        vi.spyOn(console, "info").mockImplementation(() => {});
+        vi.spyOn(console, "warn").mockImplementation(() => {});
+      });
+      afterEach(() => {
+        vi.useRealTimers();
+      });
+
+      const notLoaded = () => new OpenClawPairingStoreNotLoadedError("pinchy.pairing.setAllowFrom");
+
+      it("succeeds and writes the list once the plugin is there", async () => {
+        personalBotFleet();
+        mockCallPairingStore
+          .mockRejectedValueOnce(notLoaded())
+          .mockRejectedValueOnce(notLoaded())
+          .mockResolvedValueOnce({ withheld: [] });
+
+        await expect(recalculateTelegramAllowStores()).resolves.toBeUndefined();
+        await vi.advanceTimersByTimeAsync(2_000);
+        await vi.advanceTimersByTimeAsync(5_000);
+        expect(allowFromWrites()).toHaveLength(3);
+
+        await vi.advanceTimersByTimeAsync(60 * 60_000);
+        expect(allowFromWrites()).toHaveLength(3);
+      });
+
+      it.each([
+        ["clearAllowStoreForAccount", () => clearAllowStoreForAccount("agent-1")],
+        ["clearAllAllowStores", () => clearAllAllowStores()],
+      ])("%s is made up for by a later recalculation", async (_name, clear) => {
+        personalBotFleet();
+        mockCallPairingStore.mockRejectedValueOnce(notLoaded()).mockResolvedValue({ withheld: [] });
+
+        await expect(clear()).resolves.toBeUndefined();
+        expect(allowFromWrites()).toHaveLength(1);
+
+        await vi.advanceTimersByTimeAsync(2_000);
+        expect(allowFromWrites()).toHaveLength(2);
+        expect(allowFromWrites()[1]).toMatchObject({ replaceAll: true });
       });
     });
 

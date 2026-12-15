@@ -7,7 +7,7 @@ import { describe, it, expect } from "vitest";
 import {
   sizeGuardBaseline,
   keepsAProvider,
-  parseSizeDropRejection,
+  inferSizeDropRejection,
   buildProviderShrinkStep,
   planShrinkPush,
   utf8Bytes,
@@ -205,20 +205,59 @@ describe("sizeGuardBaseline", () => {
   });
 });
 
-describe("parseSizeDropRejection", () => {
-  it("reads OpenClaw's config.apply size-drop rejection", () => {
-    expect(
-      parseSizeDropRejection(
-        "Config write rejected: /root/.openclaw/openclaw.json (size-drop:22414->2103). Rejected payload saved to /root/.openclaw/openclaw.json.rejected.2026-11-02T14-12-06-386Z."
-      )
-    ).toEqual({ fromBytes: 22414, toBytes: 2103 });
+describe("inferSizeDropRejection", () => {
+  // OpenClaw 2026.12.1 words every write-safety refusal the same way: no
+  // `size-drop:OLD->NEW` reaches the client, so both sizes are Pinchy's own.
+  const REFUSAL =
+    "Error: OpenClaw blocked this config update because it looked like it could overwrite or remove existing settings. Your current config was left unchanged. Correct the proposed update so it preserves existing settings, then retry. If the saved config is already invalid, run openclaw doctor --fix first.: code=CONFIG_WRITE_REJECTED";
+  const current = "x".repeat(20_000);
+
+  it("reads a refusal of a payload under half the current file as a size drop", () => {
+    expect(inferSizeDropRejection(REFUSAL, current, "y".repeat(2_000))).toEqual({
+      fromBytes: 20_000,
+      toBytes: 2_000,
+    });
   });
 
-  it("ignores the observe-side last-good anomaly and unrelated errors", () => {
-    expect(parseSizeDropRejection("Config observe anomaly: x (size-drop-vs-last-good:1->2)")).toBe(
-      null
+  it("measures both sides in UTF-8 bytes", () => {
+    expect(inferSizeDropRejection(REFUSAL, "モ".repeat(4_000), "モ".repeat(100))).toEqual({
+      fromBytes: 12_000,
+      toBytes: 300,
+    });
+  });
+
+  it("leaves out the empty plugin entries OpenClaw does not write", () => {
+    // config.get materializes `{ config: {} }` for every bundled plugin, Pinchy
+    // carries them into its payload, and OpenClaw drops them again on write —
+    // a few KB that would otherwise hide the shrink and skew every step.
+    const entries = Object.fromEntries(
+      Array.from({ length: 200 }, (_, i) => [`bundled-${i}`, { config: {} }])
     );
-    expect(parseSizeDropRejection("rate limit exceeded; retry after 30s")).toBe(null);
+    const written = { plugins: { entries: { odoo: { enabled: true, config: {} } } } };
+    const sent = JSON.stringify(
+      { plugins: { entries: { ...entries, odoo: { enabled: true, config: {} } } } },
+      null,
+      2
+    );
+    expect(utf8Bytes(sent)).toBeGreaterThan(5_000);
+
+    expect(inferSizeDropRejection(REFUSAL, "x".repeat(10_000), sent)).toEqual({
+      fromBytes: 10_000,
+      toBytes: utf8Bytes(JSON.stringify(written, null, 2)),
+    });
+  });
+
+  it("does not call a refusal a size drop when the payload did not shrink that far", () => {
+    expect(inferSizeDropRejection(REFUSAL, current, "y".repeat(18_000))).toBe(null);
+  });
+
+  it("does not guess without the current file or a sent payload", () => {
+    expect(inferSizeDropRejection(REFUSAL, undefined, "y")).toBe(null);
+    expect(inferSizeDropRejection(REFUSAL, current, undefined)).toBe(null);
+  });
+
+  it("ignores unrelated errors", () => {
+    expect(inferSizeDropRejection("rate limit exceeded; retry after 30s", current, "y")).toBe(null);
   });
 });
 

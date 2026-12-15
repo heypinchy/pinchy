@@ -17,13 +17,16 @@ import { Agent, fetch as undiciFetch } from "undici";
 // own `undici`, so the two copies share the idea, not the module.
 //
 // Pinned to undici 7, because of how it treats Node's global dispatcher slot.
-// Node 22 bundles undici 6, which keeps the dispatcher Node's `fetch` uses in
-// the `undici.globalDispatcher.1` slot (NODE_USE_ENV_PROXY installs its proxy
-// agent there before any user code runs). undici 7 reads that slot and only
-// fills it when it is empty; it never overwrites one that is set. undici 8
-// reads `.2` only, so it installs its own dispatcher into `.1` on load and
-// replaces Node's — for the whole process, since this module loads at boot.
-// An operator's egress proxy would vanish from every plain fetch in Pinchy.
+// Node's `fetch` uses the dispatcher in the `undici.globalDispatcher.1` slot
+// (NODE_USE_ENV_PROXY installs its proxy agent there before any user code
+// runs). undici 7 reads that slot and only fills it when it is empty; it never
+// overwrites one that is set. undici 8 reads `.2` only: where Node leaves `.2`
+// empty, it installs its own dispatcher into `.1` on load and replaces Node's
+// — for the whole process, since this module loads at boot. An operator's
+// egress proxy would vanish from every plain fetch in Pinchy. Measured:
+// Node 22.23.4 (undici 6) and 24.13.0 (undici 7.18) leave `.2` empty and lose
+// the proxy; 24.22.0 (undici 7.29) fills both slots and keeps it. `engines`
+// admits every 24.x, so undici 8 stays out until the floor excludes the former.
 // pinned-connection-global-dispatcher.test.ts holds that line.
 //
 // The agent's own Odoo JSON-RPC and IMAP/SMTP connections are made from the

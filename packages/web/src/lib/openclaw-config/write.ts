@@ -9,7 +9,12 @@ import {
   configsAreEquivalentUpToOpenClawMetadata,
 } from "./normalize";
 import { CONFIG_PATH } from "./paths";
-import { parseSizeDropRejection, planShrinkPush, utf8Bytes } from "./size-drop";
+import {
+  inferSizeDropRejection,
+  planShrinkPush,
+  SIZE_DROP_MARGIN_BYTES,
+  utf8Bytes,
+} from "./size-drop";
 import { unresolvedSecretRefs } from "./keyless-bridge";
 import { liveAgentIds } from "./live-agents";
 import {
@@ -39,6 +44,7 @@ import {
   nextGenerationClaimed,
   configWriteInFlight,
   configWriteBaseHash,
+  isConfigPushTracked,
 } from "./push-state";
 
 /** Atomic write: tmp file + rename to prevent OpenClaw reading a truncated config */
@@ -66,10 +72,9 @@ export function writeConfigAtomic(content: string) {
   const tmpPath = CONFIG_PATH + ".tmp";
   // Mode 0o666: Pinchy and OpenClaw both need read/write access. OpenClaw
   // rewrites the file as root:0600 on every internal SIGUSR1 restart and
-  // relies on start-openclaw.sh's tight chmod-loop to restore 666 within
-  // ~200 ms, which races the Docker smoke test's permissions check. Pinchy
-  // writes are within OUR control — emit 666 directly so we don't add to
-  // the chmod-loop's burden. (Production: shared volume mode 666 is fine
+  // relies on start-openclaw.sh's permission watcher to restore 666, which
+  // races the Docker smoke test's permissions check. Pinchy writes are
+  // within OUR control — emit 666 directly so we never need that repair. (Production: shared volume mode 666 is fine
   // because the volume itself is namespaced inside Docker; not exposed.)
   writeFileSync(tmpPath, content, { encoding: "utf-8", mode: 0o666 });
   renameSync(tmpPath, CONFIG_PATH);
@@ -152,9 +157,10 @@ export function readExistingConfig(): Record<string, unknown> {
  * openclaw.json as it is on disk, or undefined when there is none.
  *
  * Retries briefly on EACCES. OpenClaw rewrites openclaw.json as root:0600 on
- * every internal SIGUSR1 restart; start-openclaw.sh's chmod loop opens it back
- * up to 0666, but Pinchy (uid 999) can hit a small window where the file is
- * unreadable. 5 × 100ms covers two chmod-loop ticks worst case. A persistent
+ * every internal SIGUSR1 restart; start-openclaw.sh's permission watcher opens
+ * it back up to 0666 within milliseconds of the write's event, but Pinchy
+ * (uid 999) can hit that window where the file is unreadable. 5 × 100ms covers
+ * it with room to spare. A persistent
  * EACCES THROWS: an unreadable file is not a missing one, and a caller that
  * took it for one would judge its write against nothing. Any other read error
  * counts as "no file", as it always has (ENOENT on a cold start).
@@ -356,7 +362,8 @@ const UNANSWERED_APPLY_ERROR_FRAGMENTS = [
 // regenerate would only be refused again.
 //
 // Halving per step, 8 steps cover a 256x shrink; 3 refusals bound a
-// calibration that keeps missing (it should never need a second). The step
+// calibration that keeps missing (OpenClaw reports no byte counts, so the
+// offset is an estimate and each further refusal adds headroom). The step
 // budget is checked before a step is applied, never after.
 const MAX_SHRINK_STEPS = 8;
 
@@ -524,6 +531,7 @@ export interface PushConfigOptions {
 const CONFIG_REFUSED_ERROR_FRAGMENTS = [
   "invalid config",
   "Config write rejected",
+  "OpenClaw blocked this config update",
   "is not valid as real data",
   "Config write would drop agent roster entries",
 ];
@@ -699,6 +707,8 @@ export function pushConfigInBackground(newContent: string, options: PushConfigOp
     // target in place and pushes nothing), and every later reconnect would
     // regenerate.
     const resumeShrink = (why: string) => {
+      // Forgotten by a test reset: this push belongs to an earlier test.
+      if (!isConfigPushTracked(generation)) return;
       if (fullRegenerateDeliveredSince(regenerateSeq)) return;
       noteUndeliveredConfigChange(regenerateSeq);
       if (!resumeStrandedShrink) return;
@@ -1304,7 +1314,7 @@ export function pushConfigInBackground(newContent: string, options: PushConfigOp
         // file. Never retried as-is and never forced in through the file (see
         // MAX_SHRINK_STEPS): calibrate, then deliver in steps on the next pass
         // — or drop the push if no step can explain the shrink.
-        const sizeDrop = parseSizeDropRejection(message);
+        const sizeDrop = inferSizeDropRejection(message, readCurrentContent(), lastSent);
         if (sizeDrop) {
           sizeDropRefusals++;
           lastSizeDrop = `size-drop:${String(sizeDrop.fromBytes)}->${String(sizeDrop.toBytes)}`;
@@ -1318,9 +1328,14 @@ export function pushConfigInBackground(newContent: string, options: PushConfigOp
             });
             return;
           }
+          // OpenClaw reports no byte count of its own, so the offset is Pinchy's
+          // estimate, and every further refusal buys more headroom.
           shrink = {
             ocBaselineBytes: sizeDrop.fromBytes,
-            offset: sizeDrop.toBytes - utf8Bytes(lastSent),
+            offset:
+              sizeDrop.toBytes -
+              utf8Bytes(lastSent) -
+              (sizeDropRefusals - 1) * SIZE_DROP_MARGIN_BYTES,
           };
           console.warn(
             `[openclaw-config] push gen=${String(generation)}: config.apply refused a size drop (${String(sizeDrop.fromBytes)}->${String(sizeDrop.toBytes)} bytes); delivering the shrink in steps where a provider deletion explains it`

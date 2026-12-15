@@ -184,6 +184,7 @@ test("uses the production backoff (10s, then 30s) when MIRROR_PULL_BACKOFF_SECON
     "sleep 30",
     "pull mirror.gcr.io/library/caddy:2",
     "pull caddy:2",
+    "tag caddy:2 mirror.gcr.io/library/caddy:2",
   ]);
 });
 
@@ -200,6 +201,9 @@ test("falls back to docker.io only after all mirror attempts fail, with a warnin
       "pull mirror.gcr.io/library/caddy:2",
       "pull mirror.gcr.io/library/caddy:2",
       "pull caddy:2",
+      // A Dockerfile names the base image by its mirror ref, so the image
+      // fetched from docker.io has to be present under that name too.
+      "tag caddy:2 mirror.gcr.io/library/caddy:2",
     ],
   );
   const annotations = result.stdout

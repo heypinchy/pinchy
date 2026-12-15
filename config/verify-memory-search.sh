@@ -4,7 +4,7 @@
 # Proves the FULL Ebene-1 wiring works with NO network and NO API key, inside
 # the shipped openclaw image:
 #   - the llama-cpp provider loads from `plugins.allow` alone (no per-plugin
-#     entry), after boot-staging + registry refresh (start-openclaw.sh),
+#     entry), after boot-staging (start-openclaw.sh),
 #   - the bundled EmbeddingGemma GGUF is present at MODEL_PATH,
 #   - `openclaw memory index` builds a non-empty vector index for the `local`
 #     provider,
@@ -81,8 +81,8 @@ cat >/root/.openclaw/openclaw.json <<JSON
  "agents":{"entries":{"$AGENT":{"name":"Smoke","workspace":"$WS"}}}}
 JSON
 
-# Stage the bundled provider into the (normally volume-mounted) config dir and
-# refresh the registry using the REAL boot-path function — sourced from the same
+# Stage the bundled provider into the (normally volume-mounted) config dir
+# using the REAL boot-path function — sourced from the same
 # helper start-openclaw.sh uses, so this smoke test can't pass against a staging
 # implementation that has drifted from production.
 source /stage-llama-cpp-provider.sh

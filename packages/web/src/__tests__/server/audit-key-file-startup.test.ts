@@ -2,6 +2,8 @@ import { describe, it, expect } from "vitest";
 import fs from "fs";
 import path from "path";
 
+import playwrightConfig from "../../../playwright.config";
+
 describe("server.ts writes a variable-only audit key to the key file at startup", () => {
   // persistEnvSecretToKeyFile is what makes a later switch of AUDIT_HMAC_SECRET
   // keep the old key as the earlier key. Unit tests prove the function; this
@@ -50,14 +52,13 @@ describe("the host-run E2E server has somewhere to write the audit key file", ()
   // which does not exist on a developer machine or a CI runner, so every E2E
   // start logged "Could not write the AUDIT_HMAC_SECRET value": a warning that
   // is real in production, trained away as noise in the suite.
+  // The evaluated command, not the source text: parts of it are computed.
   const command = (() => {
-    const source = fs.readFileSync(
-      path.resolve(__dirname, "../../../playwright.config.ts"),
-      "utf8"
-    );
-    const match = source.match(/command:\s*"([^"]+)"/);
-    if (!match) throw new Error("playwright.config.ts: webServer command not found");
-    return match[1];
+    const { webServer } = playwrightConfig;
+    if (!webServer || Array.isArray(webServer)) {
+      throw new Error("playwright.config.ts: expected one webServer");
+    }
+    return webServer.command;
   })();
 
   it("sets ENCRYPTION_KEY_DIR to a directory it creates, alongside AUDIT_HMAC_SECRET", () => {

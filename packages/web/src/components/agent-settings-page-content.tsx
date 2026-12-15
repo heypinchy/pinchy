@@ -102,7 +102,8 @@ interface AccessValues {
   groupIds: string[];
 }
 
-type DirtyTabs = Set<"general" | "personality" | "instructions" | "permissions" | "access">;
+type DirtyTab = "general" | "personality" | "instructions" | "permissions" | "access";
+type DirtyTabs = Set<DirtyTab>;
 
 // Single source of truth for which agent-settings tabs require admin (or
 // personal-agent-owner) access. Non-admin visibility is derived from this
@@ -152,7 +153,17 @@ function describeSaveFailure(reason: unknown): string {
   return "Failed to save settings";
 }
 
-export function AgentSettingsPageContent() {
+export function AgentSettingsPageContent({
+  mcpEnabled = false,
+}: {
+  /**
+   * Server-gated MCP feature flag (PINCHY_MCP_ENABLED), read by the settings
+   * route's server component via `isMcpEnabled()` and passed down here as a
+   * plain prop — see app/(app)/chat/[agentId]/settings/page.tsx. Defaults to
+   * false (fail closed) so this remains a purely additive prop.
+   */
+  mcpEnabled?: boolean;
+} = {}) {
   const params = useParams();
   const router = useRouter();
   const agentId = params.agentId as string;
@@ -392,6 +403,20 @@ export function AgentSettingsPageContent() {
     setSaving(true);
     setShowConfirmDialog(false);
 
+    // What each tab had when its save was sent. Anything edited after that has
+    // not been saved, and has to stay marked.
+    const draftOf = (tab: DirtyTab) =>
+      JSON.stringify(
+        {
+          general: generalDraft,
+          personality: personalityDraft,
+          instructions: instructionsDraft,
+          permissions: permissionsDraft,
+          access: accessDraft,
+        }[tab].current
+      );
+    const sent = new Map([...dirtyTabs].map((tab) => [tab, draftOf(tab)]));
+
     try {
       // Integration saves must complete before the agent PATCH: the PATCH triggers
       // regenerateOpenClawConfig() which reads integration permissions from the DB.
@@ -490,7 +515,12 @@ export function AgentSettingsPageContent() {
       }
 
       toast.success("Settings saved");
-      setDirtyTabs(new Set());
+      const unchanged = [...sent].filter(([tab, draft]) => draftOf(tab) === draft);
+      setDirtyTabs((prev) => {
+        const next = new Set(prev);
+        for (const [tab] of unchanged) next.delete(tab);
+        return next;
+      });
 
       if (needsRestart) {
         triggerRestart();
@@ -634,6 +664,7 @@ export function AgentSettingsPageContent() {
                 directories={directories}
                 connections={connections}
                 isAdmin={isAdmin}
+                mcpEnabled={mcpEnabled}
                 onChange={handlePermissionsChange}
               />
             </TabsContent>

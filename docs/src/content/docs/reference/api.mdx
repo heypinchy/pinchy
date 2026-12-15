@@ -247,7 +247,10 @@ Create a new agent. **Admin only.** The agent inherits default tool permissions 
 }
 ```
 
-**Response:** `201 Created` with the created agent object.
+**Response:** `201 Created` with the created agent object, plus two fields:
+
+- `warning` (string, optional): present only when the agent was created but something about it needs attention, such as permissions a template could not grant in full, or a runtime apply that failed. The New Agent form shows it as a toast.
+- `skippedMcpTools` (string[]): the recommended [MCP](/reference/mcp/) tools the template could not auto-grant, because no active connection of the matching preset exists or the connection hasn't synced that tool. Always present; empty for templates without recommended MCP tools.
 
 **Errors:**
 
@@ -345,6 +348,8 @@ database but not the runtime still leaves a trace — including the
 ### `DELETE /api/agents/:id`
 
 Delete an agent. **Admin only.** Personal agents (auto-created Smithers) cannot be deleted.
+
+The agent is soft-deleted: its chat history and audit entries stay readable, and usage still lists it as "(deleted)". Its integration permissions and its Telegram bot connection are removed in the same step, so nothing it was granted stays usable. If that was the last Telegram bot, every user's Telegram link is removed as well; the `agent.deleted` audit entry counts them as `channelLinksCleared`.
 
 **Response:** `200 OK`
 
@@ -1307,20 +1312,17 @@ It checks the agent's **saved** grants under `/data/` and nothing else: it takes
 
 ### `GET /api/settings`
 
-Get all application settings. Encrypted values (such as API keys) are masked in the response.
+Get the organization settings (admin only). The response lists only the settings the Settings UI reads, currently `org.timezone`. Settings an admin can change elsewhere have their own endpoints. The response is `[]` until a timezone has been saved; the effective default is UTC.
 
 **Response:**
 
 ```json
-[
-  { "key": "default_provider", "value": "anthropic", "encrypted": false },
-  { "key": "anthropic_api_key", "value": "--------", "encrypted": true }
-]
+[{ "key": "org.timezone", "value": "Europe/Vienna", "encrypted": false }]
 ```
 
 ### `POST /api/settings`
 
-Set the organisation timezone (admin only). `org.timezone` is the only key this endpoint accepts; any other key is refused with a `400` validation error. Providers, the enterprise key, the domain lock, Telegram and the member-access switches each have their own endpoint, with their own validation and audit entry.
+Set the organization timezone (admin only). `org.timezone` is the only key this endpoint accepts; any other key is refused with a `400` validation error. Providers, the enterprise key, the domain lock, Telegram and the member-access switches each have their own endpoint, with their own validation and audit entry.
 
 **Request body:**
 
@@ -1667,15 +1669,15 @@ Save the mailer configuration. Pinchy first connects, negotiates encryption and 
 
 **Request body:**
 
-| Field         | Type   | Required | Description                                                                                                  |
-| ------------- | ------ | -------- | ------------------------------------------------------------------------------------------------------------ |
-| `host`        | string | Yes      | SMTP server host name or IP address                                                                          |
-| `port`        | number | Yes      | Usually `587` (STARTTLS) or `465` (TLS)                                                                      |
-| `security`    | string | Yes      | `starttls`, `tls` or `none`. `starttls` refuses to continue if the server doesn't offer it.                  |
-| `username`    | string | No       | Leave out for a relay that accepts mail without logging in                                                   |
-| `password`    | string | No       | Leave out to keep the stored password. It is not kept when `host` or `port` changes, or `username` is empty. |
-| `fromAddress` | string | Yes      | The sender address                                                                                           |
-| `fromName`    | string | No       | The sender name; defaults to `Pinchy`                                                                        |
+| Field         | Type   | Required | Description                                                                                                                                                                 |
+| ------------- | ------ | -------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `host`        | string | Yes      | SMTP server host name or IP address                                                                                                                                         |
+| `port`        | number | Yes      | Usually `587` (STARTTLS) or `465` (TLS)                                                                                                                                     |
+| `security`    | string | Yes      | `starttls`, `tls` or `none`. `starttls` refuses to continue if the server doesn't offer it. `none` uses STARTTLS, certificate check included, only if the server offers it. |
+| `username`    | string | No       | Leave out for a relay that accepts mail without logging in                                                                                                                  |
+| `password`    | string | No       | Leave out to keep the stored password. It is not kept when `host` or `port` changes, or `username` is empty.                                                                |
+| `fromAddress` | string | Yes      | The sender address                                                                                                                                                          |
+| `fromName`    | string | No       | The sender name; defaults to `Pinchy`                                                                                                                                       |
 
 **Response:** the same shape as `GET`.
 
@@ -1818,7 +1820,7 @@ The acknowledgement is stored as a `user.origin_acknowledged` row in the [audit 
 
 ### `DELETE /api/users/:id`
 
-Deactivate a user (soft delete — sets banned status). Their sessions are deleted, and any chat WebSocket they have open is closed with code `4403` after an error frame (`code: "policy_account_deactivated"`) saying the account was deactivated; a frame that tab still sends is refused — so is a message the server accepted just before and had not yet dispatched — and the chat UI sends the tab to the login page instead of reconnecting. A tab that had no connection open at that moment (hidden, or reconnecting) gets no `4403`; its reconnects fail the handshake, and after the second failed one in a row it asks Better Auth's session lookup (`/api/auth/get-session`) and goes to the login page when there is no session. Every chat run Pinchy has in flight for the user is aborted on OpenClaw before the response, each recorded as `chat.run_aborted` with `reason: "account_deactivated"` and the admin as the actor. A run that was still waiting to be dispatched is not dispatched again. When an abort stops nothing or fails (`outcome: "failure"`) — OpenClaw may still be preparing the run, and can start it afterwards — Pinchy keeps aborting it by its runId after the response, with a growing pause up to two seconds and for at most a minute, until OpenClaw confirms an abort, reports the run over (`agent.wait`), or turns the dispatch away (`ok: false` on the `agent` request; nothing ran, and no further row is written). A run Pinchy dispatched again after OpenClaw failed the first attempt resolving its model is aborted under the new attempt's runId. A stop that took effect this way gets a second `chat.run_aborted` row with `outcome: "success"` and `followUp: "aborted_by_run_id"` (or `"stopped_before_dispatch"` for a run not dispatched again); a run OpenClaw reports finished is recorded as `chat.run_completed_after_disconnect`. A run whose abort OpenClaw confirmed never is. A run that is no longer in flight — its reply already ended, or a stop OpenClaw confirmed already stopped it — is left alone: no abort, no row. When OpenClaw's confirmation of a stop is still on its way as deactivation lands, the run is aborted again and that abort stops nothing; Pinchy waits briefly for the confirmation, and once it arrives, writes no row for deactivation's abort. Telegram replies already running and automations are not aborted — see [what deactivation doesn't stop](/guides/user-management/#what-deactivation-doesnt-stop). Their personal agents are removed from the shared view but the account record is retained and can be reactivated via `POST /api/users/:id/reactivate`.
+Deactivate a user (soft delete — sets banned status). Their sessions are deleted, and any chat WebSocket they have open is closed with code `4403` after an error frame (`code: "policy_account_deactivated"`) saying the account was deactivated; a frame that tab still sends is refused — so is a message the server accepted just before and had not yet dispatched — and the chat UI sends the tab to the login page instead of reconnecting. A tab that had no connection open at that moment (hidden, or reconnecting) gets no `4403`; its reconnects fail the handshake, and after the second failed one in a row it asks Better Auth's session lookup (`/api/auth/get-session`) and goes to the login page when there is no session. Every chat run Pinchy has in flight for the user is aborted on OpenClaw before the response, each recorded as `chat.run_aborted` with `reason: "account_deactivated"` and the admin as the actor. A run that was still waiting to be dispatched is not dispatched again. When an abort stops nothing or fails (`outcome: "failure"`) — OpenClaw may still be preparing the run, and can start it afterwards — Pinchy keeps aborting it by its runId after the response, with a growing pause up to two seconds and for at most a minute, until OpenClaw confirms an abort, reports the run over (`agent.wait`), or turns the dispatch away (`ok: false` on the `agent` request; nothing ran, and no further row is written). A run Pinchy dispatched again after OpenClaw failed the first attempt resolving its model is aborted under the new attempt's runId. A stop that took effect this way gets a second `chat.run_aborted` row with `outcome: "success"` and `followUp: "aborted_by_run_id"` (or `"stopped_before_dispatch"` for a run not dispatched again); a run OpenClaw reports finished is recorded as `chat.run_completed_after_disconnect`. A run whose abort OpenClaw confirmed never is. A run that is no longer in flight — its reply already ended, or a stop OpenClaw confirmed already stopped it — is left alone: no abort, no row. When OpenClaw's confirmation of a stop is still on its way as deactivation lands, the run is aborted again and that abort stops nothing; Pinchy waits briefly for the confirmation, and once it arrives, writes no row for deactivation's abort. Telegram replies already running and automations are not aborted — see [what deactivation doesn't stop](/guides/user-management/#what-deactivation-doesnt-stop). Their personal agents are soft-deleted with their integration permissions and Telegram bots; if that took the last Telegram bot away, every user's Telegram link is removed as well, counted as `channelLinksCleared` in the `user.deleted` audit entry. The account record is retained and can be reactivated via `POST /api/users/:id/reactivate`.
 
 **Response:** `200 OK`
 
@@ -2045,7 +2047,7 @@ Connect agents to Telegram bots so users can chat with them from their phone. Se
 
 ### `GET /api/agents/:agentId/channels/telegram`
 
-Get the Telegram bot configuration for an agent. **Admin only.**
+Get the Telegram bot configuration for an agent. Open to admins for any agent they can see, and to a personal agent's owner for their own.
 
 **Response (not configured):**
 
@@ -2056,16 +2058,23 @@ Get the Telegram bot configuration for an agent. **Admin only.**
 **Response (configured):**
 
 ```json
-{ "configured": true, "hint": "8a2f", "mainBotConfigured": true }
+{
+  "configured": true,
+  "mainBotConfigured": true,
+  "conflictDisabled": true,
+  "conflictDisabledAt": "2026-07-08T00:00:00.000Z",
+  "hint": "8a2f",
+  "lastError": "Conflict: terminated by other getUpdates request"
+}
 ```
 
-`hint` is the last 4 characters of the bot token for visual verification. `mainBotConfigured` indicates whether the global Smithers/main bot is set up — a prerequisite before any other agent can connect to Telegram.
+`hint` is the last 4 characters of the bot token for visual verification; only admins get it. `mainBotConfigured` indicates whether the global Smithers/main bot is set up — a prerequisite before any other agent can connect to Telegram — and is always `true` for a personal agent. `conflictDisabled` is `true` when Pinchy disabled the bot because another deployment polls the same token. `conflictDisabledAt` says since when, `lastError` carries the poller's error text (admins only); both are left out when unknown.
 
 **Errors:**
 
 - `401` — not authenticated
-- `403` — not an admin
-- `404` — agent not found, or it is another user's personal agent (admins cannot reach those either)
+- `403` — you can see the agent, but you are neither an admin nor the owner of this personal agent. Also answered, with `code: "personal_agent_disabled"`, to an owner whose personal agent is paused by the member-access settings
+- `404` — agent not found or not visible to you, including another user's personal agent (admins cannot reach those either)
 
 ### `POST /api/agents/:agentId/channels/telegram`
 
@@ -2091,7 +2100,7 @@ Connect an agent to a Telegram bot. **Admin only.** The main bot must be configu
 
 ### `DELETE /api/agents/:agentId/channels/telegram`
 
-Disconnect a Telegram bot from an agent. **Admin only.** Personal (Smithers) agents cannot be disconnected individually — use the "Remove Telegram for everyone" action instead.
+Disconnect a Telegram bot from an agent. Admins can disconnect any agent they can see; a personal agent's owner can disconnect its bot too. If it was the last Telegram bot, every user's Telegram link is removed as well, counted as `channelLinksCleared` in the `channel.deleted` audit entry.
 
 ### `GET /api/settings/telegram`
 
@@ -2128,11 +2137,29 @@ Unlink the current user's Telegram account.
 
 ### `GET /api/settings/telegram/bots`
 
-List all Telegram bots connected across agents, with the agent each bot belongs to. **Admin only.**
+List the connected Telegram bots of the agents you can see, with the agent each bot belongs to. Open to any signed-in user. Another user's main bot is listed under an anonymous agent, so you can link your account through it.
+
+**Response:**
+
+```json
+{
+  "bots": [
+    {
+      "agentId": "pinchy-pairing-bot",
+      "agentName": "Smithers",
+      "botUsername": "acme_smithers_bot",
+      "isPersonal": true
+    }
+  ],
+  "mainBotConfigured": true
+}
+```
+
+`mainBotConfigured` is `false` when no personal agent (Smithers) has a bot, even if bots of shared agents are listed. Further agents can't be connected until it is `true`.
 
 ### `DELETE /api/settings/telegram/all`
 
-Remove Telegram from every agent at once. **Admin only.** This is the backend for the "Remove Telegram for everyone" flow in Settings → Telegram.
+Remove Telegram from every agent at once and unlink every user's Telegram account. **Admin only.** This is the backend for the "Remove Telegram for everyone" flow in Settings → Telegram.
 
 ## Integrations (admin only)
 
@@ -2239,7 +2266,7 @@ This is a full replace, not a merge: the previous permission rows for this agent
 
 ### `DELETE /api/agents/:agentId/integrations`
 
-Remove all integration permissions for this agent, across every connection. Used when a connection is cleared from the agent's Permissions tab. **Admin only.**
+Remove this agent's Odoo and email permissions, across every connection. Used when a connection is cleared from the agent's Permissions tab. MCP tool grants are left in place: revoke those per connection with `PUT` and an empty `permissions` array. **Admin only.**
 
 **Errors:**
 
@@ -2308,12 +2335,12 @@ Try the settings without saving them. Both halves are exercised: an IMAP login a
 
 **Request body:**
 
-| Field                  | Type   | Required | Description                                 |
-| ---------------------- | ------ | -------- | ------------------------------------------- |
-| `imapHost`, `imapPort` |        | Yes      | IMAP server (up to 253 characters) and port |
-| `smtpHost`, `smtpPort` |        | Yes      | SMTP server (up to 253 characters) and port |
-| `username`, `password` | string | Yes      | Mailbox credentials                         |
-| `security`             | string | Yes      | `tls`, `starttls`, or `none`                |
+| Field                  | Type   | Required | Description                                                                                                                                                                                                        |
+| ---------------------- | ------ | -------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `imapHost`, `imapPort` |        | Yes      | IMAP server (up to 253 characters) and port                                                                                                                                                                        |
+| `smtpHost`, `smtpPort` |        | Yes      | SMTP server (up to 253 characters) and port                                                                                                                                                                        |
+| `username`, `password` | string | Yes      | Mailbox credentials                                                                                                                                                                                                |
+| `security`             | string | Yes      | `tls`, `starttls`, or `none`. `tls` and `starttls` behave the same: the port picks implicit TLS (993, 465) or STARTTLS (any other). `none` uses STARTTLS, certificate check included, only if the server offers it |
 
 **Response:** `200 OK` whether the probe passed or failed — a rejected login is a result, not a request error. Read `ok`, not the status code.
 
@@ -2791,7 +2818,7 @@ A failed delivery is still a `200`: the decision itself is persisted, and retryi
 
 - `403` — you are not the requester. Only the person who triggered the action can confirm it (four-eyes approval by a different admin is a planned extension, [#124](https://github.com/heypinchy/pinchy/issues/124))
 - `403` — `code: "personal_agent_disabled"`: you asked to **approve** a confirmation on your own personal agent while an admin has turned members' personal agents off. Approving would resume the run. Denying is always allowed
-- `404` — no such request
+- `404` — no such request, or you asked to **approve** a request whose agent has been deleted. A deleted agent's confirmations are also left out of `GET /api/approvals`. Denying one is still allowed
 - `409` — the request is no longer pending: already decided, already consumed, or expired
 
 ### `POST /api/internal/approvals/gate-check`

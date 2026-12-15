@@ -6,8 +6,8 @@
 //   - Pinchy's, in `regenerateOpenClawConfig` (#311): a regenerate that ran
 //     through a window where DB-derived state was not loaded produces a payload
 //     missing `channels.telegram`, `bindings`, … — about half the healthy file.
-//   - OpenClaw's, in its config writer (2026.7.1: `resolveConfigWriteSuspicious-
-//     Reasons` → `size-drop:OLD->NEW` when the next file is under
+//   - OpenClaw's, in its config writer (`resolveConfigWriteSuspicious-
+//     Reasons` → `size-drop:OLD->NEW` in its own log when the next file is under
 //     floor(OLD * 0.5) and OLD >= 512 bytes, OLD being the CURRENT openclaw.json).
 //     `config.apply`, `config.patch` and `config.set` all commit through that
 //     writer and none of them passes `allowConfigSizeDrop`, so no RPC lifts it.
@@ -241,19 +241,55 @@ export function expectsSizeDropRefusalAgainst(oldBytes: number, next: string): b
 export interface SizeDropRejection {
   /** OpenClaw's baseline: the current openclaw.json, in UTF-8 bytes. */
   fromBytes: number;
-  /** What OpenClaw would have written for the refused payload, in UTF-8 bytes. */
+  /** The refused payload as Pinchy expects OpenClaw to write it, in UTF-8 bytes. */
   toBytes: number;
 }
 
+/** The one text OpenClaw words every write-safety refusal with (CONFIG_WRITE_REJECTED). */
+const OPENCLAW_SAFETY_REJECTION_FRAGMENT =
+  "OpenClaw blocked this config update because it looked like it could overwrite or remove existing settings";
+
 /**
- * Parse OpenClaw's write-side refusal (`Config write rejected: … (size-drop:OLD->NEW)`).
- * The read-side `size-drop-vs-last-good:` anomaly is a different signal and is
- * deliberately not matched.
+ * `payload` as OpenClaw will write it, as far as Pinchy can tell: without the
+ * `{ config: {} }` plugin entries `config.get` materializes for bundled plugins,
+ * which Pinchy carries along and OpenClaw drops again.
  */
-export function parseSizeDropRejection(message: string): SizeDropRejection | null {
-  const match = /\bsize-drop:(\d+)->(\d+)/.exec(message);
-  if (!match) return null;
-  return { fromBytes: Number(match[1]), toBytes: Number(match[2]) };
+function asOpenClawWrites(payload: string): string {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(payload);
+  } catch {
+    return payload;
+  }
+  if (!isRecord(parsed) || !isRecord(parsed.plugins) || !isRecord(parsed.plugins.entries)) {
+    return payload;
+  }
+  const entries = Object.entries(parsed.plugins.entries).filter(
+    ([, entry]) => JSON.stringify(entry) !== '{"config":{}}'
+  );
+  return serialize({
+    ...parsed,
+    plugins: { ...parsed.plugins, entries: Object.fromEntries(entries) },
+  });
+}
+
+/**
+ * Read OpenClaw's write-side refusal as a size drop, or null if it is not one.
+ * Since 2026.12 the refusal carries neither reasons nor sizes to an RPC client,
+ * so both are Pinchy's own: the current openclaw.json (OpenClaw's baseline) and
+ * the payload just sent. The same text also refuses a write that would remove
+ * `gateway.mode`, hence the check that the payload shrank far enough.
+ */
+export function inferSizeDropRejection(
+  message: string,
+  current: string | undefined,
+  sent: string | undefined
+): SizeDropRejection | null {
+  if (!message.includes(OPENCLAW_SAFETY_REJECTION_FRAGMENT)) return null;
+  if (current === undefined || sent === undefined) return null;
+  const written = asOpenClawWrites(sent);
+  if (!expectsSizeDropRefusal(current, written)) return null;
+  return { fromBytes: utf8Bytes(current), toBytes: utf8Bytes(written) };
 }
 
 /**

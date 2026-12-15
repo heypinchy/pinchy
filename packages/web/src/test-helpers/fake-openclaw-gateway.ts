@@ -83,6 +83,10 @@ export interface FakeGateway {
   connectClient(
     options?: Partial<ConstructorParameters<typeof OpenClawClient>[0]>
   ): Promise<OpenClawClient>;
+  /** How many sockets are connected right now. */
+  connectionCount(): number;
+  /** Every connection is cut without a closing handshake, as when the gateway process dies. */
+  dropConnections(): void;
   close(): Promise<void>;
 }
 
@@ -303,6 +307,12 @@ export async function startFakeGateway(): Promise<FakeGateway> {
       await client.connect();
       clients.push(client);
       return client;
+    },
+    connectionCount() {
+      return sockets.size;
+    },
+    dropConnections() {
+      for (const s of sockets) s.terminate();
     },
     async close() {
       for (const client of clients) await client.disconnect();

@@ -2,10 +2,6 @@ name: "Setup pnpm + Node.js with cache"
 description: "Standardized pnpm install with workspace cache, used across all CI jobs."
 
 inputs:
-  node-version:
-    description: "Node.js version"
-    required: false
-    default: "22"
   install:
     description: "Run pnpm install --frozen-lockfile after setup"
     required: false
@@ -24,7 +20,7 @@ runs:
     - name: Setup Node.js
       uses: actions/setup-node@v6
       with:
-        node-version: ${{ inputs.node-version }}
+        node-version-file: .nvmrc
         # Only enable pnpm cache when we're going to actually run
         # `pnpm install` below — otherwise setup-node@v6's Post-step
         # tries to save a never-populated pnpm store and fails with

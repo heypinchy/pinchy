@@ -1,4 +1,12 @@
-import { writeFileSync, readFileSync, existsSync, mkdirSync, rmSync, renameSync } from "fs";
+import {
+  writeFileSync,
+  readFileSync,
+  existsSync,
+  mkdirSync,
+  rmSync,
+  renameSync,
+  readdirSync,
+} from "fs";
 import { rm } from "fs/promises";
 import { join, dirname, basename } from "path";
 
@@ -57,11 +65,6 @@ export function getWorkspaceBasePath(): string {
   return process.env.WORKSPACE_BASE_PATH || DEFAULT_WORKSPACE_BASE_PATH;
 }
 
-const PLACEHOLDER_CONTENT: Record<WorkspaceFile, string> = {
-  "SOUL.md": `<!-- Describe your agent's personality here. For example:\nYou are a helpful project manager. You are structured, concise,\nand always keep track of deadlines and action items. -->`,
-  "AGENTS.md": `<!-- Define your agent's instructions here. For example:\nYou answer questions about our company's HR policies.\nAlways cite the specific document and section number.\nIf unsure, say so rather than guessing. -->`,
-};
-
 function assertAllowedFile(filename: string): asserts filename is WorkspaceFile {
   if (!(ALLOWED_FILES as readonly string[]).includes(filename)) {
     throw new Error(`File not allowed: ${filename}`);
@@ -112,7 +115,7 @@ export function getWorkspacePath(agentId: string): string {
  *     overwrite: DENIED (EACCES)   unlink: OK   rename over it: OK (owner 999)
  *
  * So Pinchy repairs this itself, at the moment of the write — no root, and no
- * dependency on the OpenClaw-side repair tick, which only reaches an instance
+ * dependency on the OpenClaw-side permission repair, which only reaches an instance
  * when its OpenClaw image is upgraded. The replacement is created by Pinchy, so
  * the reclaim happens once rather than on every save.
  *
@@ -197,9 +200,13 @@ export function ensureWorkspace(agentId: string): void {
   mkdirSync(join(workspacePath, "memory"), { recursive: true });
 
   for (const file of ALLOWED_FILES) {
-    const filePath = join(workspacePath, file);
-    if (!existsSync(filePath)) {
-      writeFileSync(filePath, PLACEHOLDER_CONTENT[file], "utf-8");
+    // Empty on purpose: anything written here is part of the agent's prompt.
+    // The example lives in the editor (workspace-file-guidance.ts).
+    // "wx" creates only if missing, in one step: no check-then-write race.
+    try {
+      writeFileSync(join(workspacePath, file), "", { encoding: "utf-8", flag: "wx" });
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code !== "EEXIST") throw err;
     }
   }
 }
@@ -309,6 +316,28 @@ export function removeWorkspaceSkill(agentId: string, skillId: string): void {
 
   const dir = join(getWorkspacePath(agentId), "skills", skillId);
   rmSync(dir, { recursive: true, force: true });
+}
+
+// Lists the skill ids currently materialized on disk for an agent — the
+// directory names under <workspace>/skills/, NOT the config-side allowlist.
+// build.ts's dynamic MCP skill cleanup (T7, see mcp-skill.ts) uses this to
+// find `mcp-*` directories left behind by a connection or grant that no
+// longer exists, so a regenerate can removeWorkspaceSkill() them instead of
+// letting them accumulate as workspace litter. No existsSync pre-check (same
+// check-then-use race avoidance as getAgentBootstrapSizes above): a missing
+// skills/ directory just throws ENOENT, which we catch and treat as "no
+// skills materialized yet".
+export function listWorkspaceSkillIds(agentId: string): string[] {
+  assertValidAgentId(agentId);
+  const skillsDir = join(getWorkspacePath(agentId), "skills");
+
+  try {
+    return readdirSync(skillsDir, { withFileTypes: true })
+      .filter((entry) => entry.isDirectory())
+      .map((entry) => entry.name);
+  } catch {
+    return [];
+  }
 }
 
 // The files OpenClaw loads as prompt-bootstrap context for an agent

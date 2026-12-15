@@ -16,14 +16,22 @@
 # OpenAI-compatible mock (node inside the old image — no `docker build`, see
 # agent-rules/ci.md on the disk guard). Phase 2 drops one agent from the config,
 # the way deleting an agent in Pinchy does, and boots the new image through its
-# real entrypoint (start-openclaw.sh) on the same volumes. It asserts:
+# real entrypoint (start-openclaw.sh) on the same volumes. Phase 3 boots it a
+# second time unchanged, then adds the dropped agent back to the config and
+# boots once more. It asserts:
 #   - the gateway reaches `ready`;
-#   - both chats, the user's message and the reply, are readable via
-#     chat.history, the deleted agent's included, with the mock already gone;
+#   - the kept agent's chat, the user's message and the reply, is readable via
+#     chat.history, with the mock already gone;
 #   - across the SQLite cutover, the migration ran exactly once and completed,
 #     and no migration step logged a failure;
 #   - openclaw.json is byte-identical (the migration works on a copy);
-#   - a second boot does not migrate again.
+#   - no scheduled job that calls the model on its own is switched on: the old
+#     release had heartbeats off, and doctor turns that setting into an
+#     automation per agent;
+#   - the second boot does not migrate again;
+#   - the deleted agent's chat is readable once the agent is configured again:
+#     OpenClaw 2026.12 does not serve sessions of an agent it has no config for,
+#     so this proves the upgrade kept them.
 #
 # What it does not cover: Pinchy itself (the end-user-upgrade job's other
 # steps do), Telegram/channel state, and secrets.json-backed provider keys.
@@ -71,6 +79,15 @@ wait_for() {
 # Not `grep -q`: it exits on the first match, docker logs gets SIGPIPE, and
 # pipefail turns a hit into a failure.
 logs_have() { docker logs "$1" 2>&1 | grep "$2" >/dev/null; }
+# OpenClaw 2026.12 does not always log `[gateway] ready` on state a previous
+# release wrote: the line is only printed when readiness is already true at the
+# end of the sidecar start, and on migrated agents it turns true a moment later
+# (agent database inspection) with nothing re-announcing it. /readyz is the
+# gateway's own answer, so it is the oracle; the log line stays for old images.
+readyz() {
+    docker exec "$1" node -e 'fetch("http://127.0.0.1:18789/readyz").then(r=>r.json()).then(j=>process.exit(j.ready===true?0:1),()=>process.exit(1))' >/dev/null 2>&1
+}
+gateway_ready() { logs_have "$1" '\[gateway\] ready' || readyz "$1"; }
 count_in_logs() { docker logs "$1" 2>&1 | grep -c "$2" || true; }
 
 history_of() {
@@ -80,13 +97,31 @@ history_of() {
 history_has_reply() { history_of "$1" "$2" | grep -q "$REPLY"; }
 # The user's own message from before the upgrade, not just the model's reply.
 history_has_both() { history_of "$1" "$2" | grep "$REPLY" >/dev/null && history_of "$1" "$2" | grep "hello $2" >/dev/null; }
+# Every switched-on scheduled job but OpenClaw's own memory upkeep, by name.
+# Fails when the list cannot be read, so "none" is never an unanswered call.
+enabled_agent_jobs() {
+    docker exec "$1" openclaw gateway call cron.list --token "$TOKEN" --json --params '{"includeDisabled":true}' |
+        node -e '
+const { jobs } = JSON.parse(require("fs").readFileSync(0, "utf8"));
+for (const job of jobs) {
+  if (job.enabled && !String(job.declarationKey).startsWith("memory-core:")) console.log(job.name);
+}
+'
+}
+assert_no_enabled_agent_jobs() {
+    local jobs
+    jobs="$(enabled_agent_jobs "$P-new")" || fail "could not list the scheduled jobs on $NEW_VERSION"
+    [ -z "$jobs" ] || fail "the upgrade switched on scheduled jobs that call the model: $jobs"
+}
 
 oc_version() {
     docker run --rm "$PLATFORM" --entrypoint openclaw "$1" --version | grep -oE '[0-9]{4}\.[0-9]+' | head -1
 }
 
 # OpenClaw before 2026.9 configures agents as `agents.list`, 2026.9 and later
-# as `agents.entries` (Pinchy's build.ts emits the latter).
+# as `agents.entries` (Pinchy's build.ts emits the latter). The heartbeat keys
+# go only into the old shape: 2026.12 rejects them and Pinchy's boot seed drops
+# them before OpenClaw starts (lib/openclaw-config/retired-keys.ts).
 write_config() { # <file> <oc-version> <agent ids...>
     local file="$1" version="$2"
     shift 2
@@ -95,13 +130,14 @@ const fs = require("fs");
 const [file, version, token, ...ids] = process.argv.slice(2);
 const [year, month] = version.split(".").map(Number);
 const modern = year > 2026 || (year === 2026 && month >= 9);
+const heartbeat = modern ? {} : { heartbeat: { every: "0m" } };
 const agent = (id) => ({
   name: id,
   model: "mock/mock-model",
   workspace: `/root/.openclaw/workspaces/${id}`,
-  heartbeat: { every: "0m" },
+  ...heartbeat,
 });
-const agents = { defaults: { model: { primary: "mock/mock-model" }, heartbeat: { every: "0m" } } };
+const agents = { defaults: { model: { primary: "mock/mock-model" }, ...heartbeat } };
 if (modern) agents.entries = Object.fromEntries(ids.map((id) => [id, agent(id)]));
 else agents.list = ids.map((id) => ({ id, ...agent(id) }));
 fs.writeFileSync(file, JSON.stringify({
@@ -199,14 +235,12 @@ CONFIG_SHA="$(docker run --rm "$PLATFORM" -v "$CFG:/c:ro" --entrypoint sha256sum
 
 docker run -d --name "$P-new" "$PLATFORM" --network "$NET" -e OPENCLAW_GATEWAY_TOKEN="$TOKEN" \
     -v "$CFG:/root/.openclaw" -v "$WS:/root/.openclaw/workspaces" "$NEW_IMAGE" >/dev/null
-wait_for 600 logs_have "$P-new" '\[gateway\] ready' \
+wait_for 600 gateway_ready "$P-new" \
     || fail "$NEW_VERSION gateway never became ready on state written by $OLD_VERSION"
 
-for agent in keeper deleted; do
-    wait_for 60 history_has_both "$P-new" "$agent" \
-        || fail "the $agent chat written by $OLD_VERSION is not readable on $NEW_VERSION"
-done
-echo "Phase 2: gateway ready and both chats readable on $NEW_VERSION"
+wait_for 60 history_has_both "$P-new" keeper \
+    || fail "the keeper chat written by $OLD_VERSION is not readable on $NEW_VERSION"
+echo "Phase 2: gateway ready and the kept agent's chat readable on $NEW_VERSION"
 
 # Across the SQLite cutover, the readable chats must be the migration's work —
 # otherwise a previous release already on 2026.9 would make this test vacuous.
@@ -221,16 +255,32 @@ if [ "$old_major" = files ]; then
 fi
 ! logs_have "$P-new" '\[state-migration\] FAILED' || fail "the state migration logged a failure"
 
+assert_no_enabled_agent_jobs
+
 AFTER_SHA="$(docker exec "$P-new" sha256sum /root/.openclaw/openclaw.json | cut -d' ' -f1)"
 [ "$AFTER_SHA" = "$CONFIG_SHA" ] || fail "openclaw.json changed during the upgrade (the migration must work on a copy)"
 
 MIGRATIONS="$(count_in_logs "$P-new" '\[state-migration\] Found')"
-READY="$(count_in_logs "$P-new" '\[gateway\] ready')"
+
+# --- Phase 3: a second boot, then the deleted agent configured again ------
 docker restart "$P-new" >/dev/null
-ready_again() { [ "$(count_in_logs "$P-new" '\[gateway\] ready')" -gt "$READY" ]; }
-wait_for 300 ready_again || fail "$NEW_VERSION gateway did not come back after a restart"
+wait_for 300 readyz "$P-new" || fail "$NEW_VERSION gateway did not come back after a restart"
 [ "$(count_in_logs "$P-new" '\[state-migration\] Found')" = "$MIGRATIONS" ] \
     || fail "the second boot migrated again — detection does not match what doctor leaves behind"
-wait_for 60 history_has_both "$P-new" keeper || fail "the keeper chat is gone after a restart"
+wait_for 60 history_has_both "$P-new" keeper \
+    || fail "the keeper chat written by $OLD_VERSION is not readable after a second boot"
+
+docker stop "$P-new" >/dev/null
+write_config "$WORK/restored.json" "$NEW_VERSION" keeper deleted
+docker run --rm "$PLATFORM" -v "$CFG:/root/.openclaw" -v "$WORK:/seed:ro" --entrypoint sh "$OLD_IMAGE" \
+    -c 'cp /seed/restored.json /root/.openclaw/openclaw.json'
+docker start "$P-new" >/dev/null
+wait_for 600 readyz "$P-new" || fail "$NEW_VERSION gateway did not come back with the deleted agent configured again"
+! logs_have "$P-new" '\[state-migration\] FAILED' || fail "the state migration logged a failure"
+for agent in keeper deleted; do
+    wait_for 60 history_has_both "$P-new" "$agent" \
+        || fail "the $agent chat written by $OLD_VERSION is not readable once $agent is configured again"
+done
+assert_no_enabled_agent_jobs
 
 echo "OpenClaw state upgrade $OLD_VERSION -> $NEW_VERSION: OK"

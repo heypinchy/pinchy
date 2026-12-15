@@ -17,6 +17,9 @@ vi.mock("@/lib/auth", () => {
   };
 });
 vi.mock("@/lib/audit", () => ({ appendAuditLog: vi.fn().mockResolvedValue(undefined) }));
+vi.mock("@/lib/telegram-allow-store", () => ({
+  recalculateTelegramAllowStores: vi.fn().mockResolvedValue(undefined),
+}));
 vi.mock("@/db", () => ({
   db: {
     update: vi.fn(),
@@ -26,6 +29,7 @@ vi.mock("@/db", () => ({
 import { auth } from "@/lib/auth";
 import { appendAuditLog } from "@/lib/audit";
 import { getAuditWriteFailedCount, resetAuditWriteFailedCount } from "@/lib/audit-deferred";
+import { recalculateTelegramAllowStores } from "@/lib/telegram-allow-store";
 import { db } from "@/db";
 import { users } from "@/db/schema";
 
@@ -145,5 +149,49 @@ describe("POST /api/users/[userId]/reactivate", () => {
     const req = new NextRequest("http://localhost/api/users/u1/reactivate", { method: "POST" });
     const res = await POST(req, { params: Promise.resolve({ userId: "u1" }) });
     expect(res.status).toBe(404);
+  });
+
+  describe("Telegram allow lists", () => {
+    function reactivate(rows: unknown[]) {
+      vi.mocked(auth.api.getSession).mockResolvedValueOnce({
+        user: { id: "admin-1", role: "admin" },
+        expires: "",
+      } as never);
+      vi.mocked(db.update).mockReturnValueOnce({
+        set: vi.fn().mockReturnThis(),
+        where: vi.fn().mockReturnValue({ returning: vi.fn().mockResolvedValue(rows) }),
+      } as never);
+      return POST(new NextRequest("http://localhost/api/users/u1/reactivate", { method: "POST" }), {
+        params: Promise.resolve({ userId: "u1" }),
+      });
+    }
+
+    it("puts a reactivated user back on them", async () => {
+      const res = await reactivate([{ id: "u1", banned: false }]);
+
+      expect(res.status).toBe(200);
+      expect(recalculateTelegramAllowStores).toHaveBeenCalledTimes(1);
+    });
+
+    it("leaves them alone when there was nobody to reactivate", async () => {
+      const res = await reactivate([]);
+
+      expect(res.status).toBe(404);
+      expect(recalculateTelegramAllowStores).not.toHaveBeenCalled();
+    });
+
+    it("still answers success when they cannot be rewritten, because that is retried on its own", async () => {
+      const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+      vi.mocked(recalculateTelegramAllowStores).mockRejectedValueOnce(new Error("rpc failed"));
+
+      const res = await reactivate([{ id: "u1", banned: false }]);
+
+      // The account is active again and a second request would answer 404.
+      expect(res.status).toBe(200);
+      expect(logged).toHaveBeenCalledWith(
+        expect.stringContaining("allow lists"),
+        expect.any(Error)
+      );
+    });
   });
 });

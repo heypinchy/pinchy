@@ -4,6 +4,7 @@ import { useState, useEffect, useRef } from "react";
 import { appendInstructionDraft } from "@/lib/instruction-handoff";
 import { MarkdownEditor } from "@/components/markdown-editor";
 import { DocsLink } from "@/components/docs-link";
+import { EDITOR_PLACEHOLDER } from "@/lib/workspace-file-guidance";
 
 type Filename = "SOUL.md" | "AGENTS.md";
 
@@ -43,6 +44,11 @@ export function AgentSettingsFile({
   // draft in here would make the appended text look like it had always been
   // there, and the save would be skipped as a no-op.
   const initialRef = useRef(initialContent);
+  // The tab stays mounted across a save, so the baseline has to follow the
+  // refetched content. Otherwise going back to the old text reads as clean.
+  useEffect(() => {
+    initialRef.current = initialContent;
+  }, [initialContent]);
 
   // Notify parent on mount — dirty exactly when a draft was carried in. The
   // empty dep list closes over the first render's `content`, which is the
@@ -76,6 +82,7 @@ export function AgentSettingsFile({
       <MarkdownEditor
         label={filename === "SOUL.md" ? "Personality" : "Instructions"}
         value={content}
+        placeholder={EDITOR_PLACEHOLDER[filename]}
         onChange={handleChange}
       />
     </div>

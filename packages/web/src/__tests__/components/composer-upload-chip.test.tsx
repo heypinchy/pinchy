@@ -2,6 +2,13 @@
 import { describe, it, expect, vi } from "vitest";
 import { render, screen, fireEvent } from "@testing-library/react";
 import "@testing-library/jest-dom";
+import type { ReactNode } from "react";
+import {
+  AssistantRuntimeProvider,
+  ComposerPrimitive,
+  useExternalStoreRuntime,
+  type ThreadMessageLike,
+} from "@assistant-ui/react";
 import {
   PendingUploadsContext,
   AddPendingUploadContext,
@@ -31,6 +38,22 @@ function renderWithContexts(
         </RetryPendingUploadContext.Provider>
       </RemovePendingUploadContext.Provider>
     </PendingUploadsContext.Provider>
+  );
+}
+
+function ComposerHarness({ children }: { children: ReactNode }) {
+  const runtime = useExternalStoreRuntime({
+    messages: [] as ThreadMessageLike[],
+    convertMessage: (m: ThreadMessageLike) => m,
+    onNew: async () => {},
+  });
+  return (
+    <AssistantRuntimeProvider runtime={runtime}>
+      <ComposerPrimitive.Root>
+        {children}
+        <ComposerPrimitive.Input aria-label="Message input" />
+      </ComposerPrimitive.Root>
+    </AssistantRuntimeProvider>
   );
 }
 
@@ -173,5 +196,45 @@ describe("PendingUploadChips", () => {
     renderWithContexts(uploads);
     expect(screen.getByRole("progressbar")).toBeInTheDocument();
     expect(screen.getByText("Failed")).toBeInTheDocument();
+  });
+
+  // ComposerPrimitive.Root answers a mousedown on anything non-interactive by
+  // preventing it and focusing the textarea, which also blocks text selection.
+  it("leaves a mousedown on the filename or image alone inside the composer form", () => {
+    const upload: PendingUpload = {
+      localId: "abc",
+      file: new File(["data"], "photo.png", { type: "image/png" }),
+      objectUrl: "blob:http://localhost/abc",
+      state: "ready",
+      progress: 100,
+      uploadId: "upload-1",
+    };
+    render(
+      <ComposerHarness>
+        <PendingUploadsContext.Provider value={[upload]}>
+          <PendingUploadChips />
+        </PendingUploadsContext.Provider>
+      </ComposerHarness>
+    );
+
+    // fireEvent returns false when a handler called preventDefault.
+    expect(fireEvent.mouseDown(screen.getByText("photo.png"))).toBe(true);
+    expect(fireEvent.mouseDown(screen.getByRole("img"))).toBe(true);
+    expect(screen.getByLabelText("Message input")).not.toHaveFocus();
+  });
+
+  // A dragged thumbnail would land on the chat's drop zone, which uploads files.
+  it("does not let the image preview be dragged", () => {
+    renderWithContexts([
+      {
+        localId: "abc",
+        file: new File(["data"], "photo.png", { type: "image/png" }),
+        objectUrl: "blob:http://localhost/abc",
+        state: "ready",
+        progress: 100,
+        uploadId: "upload-1",
+      },
+    ]);
+    expect(screen.getByRole("img")).toHaveAttribute("draggable", "false");
   });
 });

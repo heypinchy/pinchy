@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, readFileSync, readdirSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { dirname, join, resolve } from "node:path";
@@ -244,6 +244,43 @@ function readRepoDockerfiles() {
     .filter((entry) => entry.versions.length > 0);
 }
 
+/**
+ * Every workflow and composite action git tracks, with the Node it declares.
+ *
+ * Composite actions count: `.github/actions/setup-pnpm` is what installs Node
+ * for almost every CI job, so a pin there matters more than any in a workflow.
+ */
+function readRepoWorkflows() {
+  return execFileSync("git", ["ls-files", "-z", ".github"], {
+    cwd: REPO_ROOT,
+    encoding: "utf8",
+  })
+    .split("\0")
+    .filter((file) =>
+      /^\.github\/(workflows\/[^/]+|actions\/.+\/action)\.ya?ml$/.test(file),
+    )
+    .map((file) => {
+      const text = readFileSync(join(REPO_ROOT, file), "utf8");
+      return {
+        file,
+        versions: extractWorkflowNodeVersions(text),
+        versionFiles: extractWorkflowNodeVersionFiles(text),
+      };
+    });
+}
+
+test("the shared setup action is part of what the guard reads", () => {
+  // It used to carry `default: "22"` under an input named node-version, which
+  // the workflow scan never opened: bumping everything the guard named would
+  // have left nearly every CI job on the old major, green.
+  const setup = readRepoWorkflows().find(
+    ({ file }) => file === ".github/actions/setup-pnpm/action.yml",
+  );
+  assert.ok(setup, "setup-pnpm/action.yml is not among the files read");
+  assert.deepEqual(setup.versionFiles, [".nvmrc"]);
+  assert.deepEqual(setup.versions, []);
+});
+
 test("a standalone package may raise the minor floor, never change the major", () => {
   // docs/ is not part of the workspace and has its own engines: astro 7 needs
   // >=22.22.0, a floor the root's `>=22 <23` does not state. That is a
@@ -287,17 +324,7 @@ test("the repo pins one Node version across .nvmrc, engines, workflows, and imag
 
   const pkg = JSON.parse(readFileSync(join(REPO_ROOT, "package.json"), "utf8"));
 
-  const workflowDir = join(REPO_ROOT, ".github/workflows");
-  const workflows = readdirSync(workflowDir)
-    .filter((name) => name.endsWith(".yml") || name.endsWith(".yaml"))
-    .map((name) => {
-      const text = readFileSync(join(workflowDir, name), "utf8");
-      return {
-        file: `.github/workflows/${name}`,
-        versions: extractWorkflowNodeVersions(text),
-        versionFiles: extractWorkflowNodeVersionFiles(text),
-      };
-    });
+  const workflows = readRepoWorkflows();
 
   const dockerfiles = readRepoDockerfiles();
 

@@ -45,12 +45,12 @@ export const DELETE = withApiKey<RouteContext>(["agents:delete"], async (_req, {
   if (!agent) return NextResponse.json({ error: "Agent not found" }, { status: 404 });
 
   // Registered the instant the soft-delete commits — NOT after deleteAgent
-  // returns. Its cleanup tail (workspace removal, grant delete, Telegram
-  // settings, the OpenClaw regen) runs outside that transaction and can throw,
+  // returns. Its cleanup tail (workspace removal, the Telegram allow lists, the
+  // OpenClaw regen) runs outside that transaction and can throw,
   // and a key deletes agents unattended, so "the agent is gone and nobody
   // knows who did it" is a real outcome rather than a theoretical one. Same
   // contract as the sibling POST's onCreated; see deleteAgent.
-  await deleteAgent(agentId, () =>
+  await deleteAgent(agentId, (_agent, { channelLinksCleared }) =>
     deferAuditLog({
       actorType: "api_key",
       actorId: key.keyId,
@@ -61,6 +61,8 @@ export const DELETE = withApiKey<RouteContext>(["agents:delete"], async (_req, {
       // read off the pre-delete lookup, so it survives the soft-delete.
       detail: {
         name: agent.name,
+        // Telegram pairings that ended with the last bot (see the session route).
+        channelLinksCleared,
         apiKey: { id: key.keyId, name: key.name },
       },
       outcome: "success",

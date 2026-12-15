@@ -41,7 +41,7 @@ export interface ChannelRestartAuditPayload {
 }
 
 export interface ConflictRestartDeps {
-  /** Raw gateway RPC (openclaw-node `client.request`). Resolves with `ok:false` on gateway-side errors, rejects on timeout/disconnect. */
+  /** Raw gateway RPC (openclaw-node `client.request`). Rejects on a gateway error response as well as on timeout/disconnect. */
   request: (method: string, params: Record<string, unknown>) => Promise<GatewayResponse>;
   /** True when auto-disable (#477 layer 2) already disabled this account — restarting it would fight the disable. */
   isConflictDisabled: (accountId: string) => Promise<boolean>;
@@ -66,9 +66,8 @@ export function createConflictRestartHandler(deps: ConflictRestartDeps) {
 
     // A failing stop is tolerated: the account may already be stopped (that is
     // the dormant state we are recovering from). Only the start must succeed, so
-    // stop and start get separate try/catch blocks — a stop that rejects
-    // (timeout/disconnect) or returns ok:false must NOT abort the start, which
-    // is the operation that actually revives polling.
+    // stop and start get separate try/catch blocks — a rejected stop must NOT
+    // abort the start, which is the operation that actually revives polling.
     let failure: string | null = null;
     try {
       await deps.request("channels.stop", { channel, accountId });

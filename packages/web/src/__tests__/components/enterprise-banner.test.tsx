@@ -124,6 +124,22 @@ describe("EnterpriseBanner", () => {
     expect(banner.className).toContain("text-amber-950");
   });
 
+  // The app's default focus ring is half-transparent orange, which all but
+  // vanishes on amber.
+  it("draws a dark focus ring on the warn tone", async () => {
+    await renderWithStatus(statusJson({ state: "trial", type: "trial", daysRemaining: 7 }));
+    expect(screen.getByRole("alert")).toHaveClass(
+      "[&_:focus-visible]:outline-2",
+      "[&_:focus-visible]:outline-amber-950",
+      "[&_:focus-visible]:opacity-100"
+    );
+  });
+
+  it("keeps the app's focus ring on the subtle tone", async () => {
+    await renderWithStatus(statusJson({ state: "trial", type: "trial", daysRemaining: 23 }));
+    expect(screen.getByRole("alert")).not.toHaveClass("[&_:focus-visible]:outline-amber-950");
+  });
+
   it("shows only the primary link on a phone so the bar stays one line (#1300)", async () => {
     // jsdom has no layout, so this pins the mechanism: every link after the
     // first is desktop-only. Two links plus the message wrapped to two lines

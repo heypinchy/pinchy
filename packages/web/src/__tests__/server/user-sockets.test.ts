@@ -21,7 +21,7 @@ type Harness = { wss: WebSocketServer; url: string };
 const open: Harness[] = [];
 
 async function startServer(registry: UserSocketRegistry, userId: string): Promise<Harness> {
-  const wss = new WebSocketServer({ port: 0 });
+  const wss = new WebSocketServer({ port: 0, host: "127.0.0.1" });
   await new Promise<void>((resolve) => wss.once("listening", () => resolve()));
   wss.on("connection", (ws) => registry.register(userId, ws));
   const h = { wss, url: `ws://127.0.0.1:${(wss.address() as AddressInfo).port}` };

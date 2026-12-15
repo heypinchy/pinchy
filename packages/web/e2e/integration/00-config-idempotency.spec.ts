@@ -63,7 +63,7 @@ function stripMeta(raw: string): string {
  * Read openclaw.json from inside the Pinchy container with EACCES retry.
  * Mirrors the production retry loop in `src/lib/openclaw-config/write.ts`:
  * OpenClaw rewrites the file as `root:0600` on every internal SIGUSR1
- * restart, and start-openclaw.sh's chmod loop opens it back up to 0666 — so
+ * restart, and start-openclaw.sh's permission watcher opens it back up to 0666 — so
  * the test runner can hit a small window where the file exists but is
  * unreadable. Without retry, a naked read fails the assertion even though
  * the production code path tolerates this race.

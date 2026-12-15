@@ -1,6 +1,7 @@
 import { expect, type Page, type APIRequestContext } from "@playwright/test";
+import { e2eDbUrl } from "./shared/e2e-db";
 
-const TEST_DB_URL = "postgresql://pinchy:pinchy_dev@localhost:5433/pinchy_test";
+const TEST_DB_URL = e2eDbUrl();
 
 export async function seedProviderConfig() {
   const { default: postgres } = await import("postgres");

@@ -15,6 +15,7 @@ import {
   loginAsAdmin,
   seedProviderConfig,
 } from "./helpers";
+import { e2eDbUrl } from "./shared/e2e-db";
 
 /**
  * Accessibility and small-screen regression guard (#1300).
@@ -36,7 +37,7 @@ import {
  * fails here, naming the locator, before axe runs.
  */
 
-const TEST_DB_URL = "postgresql://pinchy:pinchy_dev@localhost:5433/pinchy_test";
+const TEST_DB_URL = e2eDbUrl();
 const WCAG_AA = ["wcag2a", "wcag2aa", "wcag21a", "wcag21aa"];
 const BLOCKING_IMPACTS = new Set(["serious", "critical"]);
 const MEMBER_EMAIL = "a11y-member@test.local";
