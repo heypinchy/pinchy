@@ -18,7 +18,7 @@ runs:
       uses: pnpm/action-setup@v6
 
     - name: Setup Node.js
-      uses: actions/setup-node@v6
+      uses: actions/setup-node@v7
       with:
         node-version-file: .nvmrc
         # Only enable pnpm cache when we're going to actually run
