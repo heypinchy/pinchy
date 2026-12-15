@@ -31,6 +31,27 @@ import {
 } from "@/test-helpers/openclaw-gateway-handlers";
 import { parseRosterDropRejection } from "@/lib/openclaw-config/roster-removal";
 
+// openclaw.json as Pinchy was imported to see it, and as OpenClaw writes it:
+// one file in production, two paths here so a write of Pinchy's own shows.
+// Since 2026.12 a size-drop refusal carries no byte counts, so Pinchy reads
+// OpenClaw's baseline from its own path (inferSizeDropRejection): until
+// Pinchy writes there, a read of it is a read of OpenClaw's file.
+const configPaths = vi.hoisted(() => ({
+  current: undefined as { pinchy: string; openclaw: string } | undefined,
+}));
+vi.mock("fs", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("fs")>();
+  const readFileSync = ((path: Parameters<typeof actual.readFileSync>[0], ...rest: unknown[]) => {
+    const paths = configPaths.current;
+    const shared =
+      paths && String(path) === paths.pinchy && !actual.existsSync(paths.pinchy)
+        ? paths.openclaw
+        : path;
+    return (actual.readFileSync as (...args: unknown[]) => unknown)(shared, ...rest);
+  }) as typeof actual.readFileSync;
+  return { ...actual, default: { ...actual, readFileSync }, readFileSync };
+});
+
 const mockGetClient = vi.fn();
 vi.mock("@/server/openclaw-client", () => ({
   getOpenClawClient: () => mockGetClient(),
@@ -63,6 +84,7 @@ describe("a roster change against OpenClaw's real config.apply and agents.delete
     dir = mkdtempSync(join(tmpdir(), "pinchy-roster-"));
     ocConfigPath = join(dir, "openclaw.json");
     pinchyConfigPath = join(dir, "pinchy-must-not-write.json");
+    configPaths.current = { pinchy: pinchyConfigPath, openclaw: ocConfigPath };
     process.env.OPENCLAW_STATE_DIR = dir;
     // agents.delete moves an agent's files to ~/.Trash: keep that in the test's directory.
     originalHome = process.env.HOME;
@@ -76,6 +98,7 @@ describe("a roster change against OpenClaw's real config.apply and agents.delete
     releaseGatewayWrites();
     delete process.env.OPENCLAW_STATE_DIR;
     delete process.env.OPENCLAW_CONFIG_PATH;
+    configPaths.current = undefined;
     process.env.HOME = originalHome;
     rmSync(dir, { recursive: true, force: true });
     vi.restoreAllMocks();
