@@ -25,6 +25,18 @@ export class OpenClawNotConnectedError extends Error {
   }
 }
 
+/**
+ * The gateway answers but has not registered pinchy-audit's methods: it is
+ * still loading its plugins, or replacing them after a config change. On a
+ * first start that lasts over a minute. Nothing was read or written.
+ */
+export class OpenClawPairingStoreNotLoadedError extends Error {
+  constructor(method: string) {
+    super(`${method} is not available: OpenClaw has not loaded pinchy-audit yet`);
+    this.name = "OpenClawPairingStoreNotLoadedError";
+  }
+}
+
 /** How openclaw-node rejects pending requests when the connection closes. */
 const GATEWAY_DISCONNECTED_PREFIX = "Not connected to OpenClaw Gateway";
 
@@ -40,8 +52,8 @@ export async function callPairingStore(
   }
   if (!client.isConnected) throw new OpenClawNotConnectedError();
 
-  // openclaw-node resolves an error response rather than rejecting. It does
-  // reject a call whose socket drops before the answer, e.g. on a gateway
+  // openclaw-node rejects an error response with its message alone. It also
+  // rejects a call whose socket drops before the answer, e.g. on a gateway
   // restart; that is the same situation as calling while disconnected.
   let response;
   try {
@@ -50,8 +62,12 @@ export async function callPairingStore(
     if (err instanceof Error && err.message.startsWith(GATEWAY_DISCONNECTED_PREFIX)) {
       throw new OpenClawNotConnectedError();
     }
+    if (err instanceof Error && err.message === `unknown method: ${method}`) {
+      throw new OpenClawPairingStoreNotLoadedError(method);
+    }
     throw err;
   }
+  // A backstop: reading a refused write as success would drop a revocation.
   if (!response.ok) {
     throw new Error(`${method} failed: ${response.error?.message ?? "no reason given"}`);
   }

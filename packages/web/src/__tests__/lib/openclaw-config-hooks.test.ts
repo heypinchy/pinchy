@@ -162,7 +162,7 @@ describe("openclaw config: internal hooks", () => {
       // own bootstrap filter covers it since openclaw/openclaw#108881, and this
       // test is what turns red if that ever stops being true.
       const filter = (await loadOpenClawDistExport(
-        /^workspace-.*\.js$/,
+        /^workspace-.*\.mjs$/,
         "filterBootstrapFilesForSession"
       )) as (files: { name: string; path: string }[], sessionKey: string) => { name: string }[];
       const files = ["MEMORY.md", "AGENTS.md"].map((name) => ({ name, path: `/ws/${name}` }));

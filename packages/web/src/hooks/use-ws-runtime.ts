@@ -290,8 +290,9 @@ export function safeLogId(value: unknown): string {
  *   - History is non-empty (an empty frame can mean "upstream OpenClaw is
  *     unreachable", which is never canonical when we already have content).
  *   - The last non-error local message either is an assistant turn
- *     (mid-stream disconnect — server is canonical), OR is an acked user
- *     turn AND server history is strictly longer than what we have locally.
+ *     (mid-stream disconnect — server is canonical), OR is a user turn the
+ *     server has (acked, or itself loaded from history) AND server history is
+ *     strictly longer than what we have locally.
  *
  * The second clause is the fix for issue #310: when the WS drops between
  * `ack` and the first chunk, the local list ends with an acked user
@@ -301,19 +302,14 @@ export function safeLogId(value: unknown): string {
  * "The agent didn't respond." orphan bubble surfaces, and retries pile up
  * duplicate user turns.
  *
- * Why the `status === "sent"` guard: a "sending" user message is one we
- * queued during the disconnect (see `pendingMessagesRef` handling). The
- * server hasn't acknowledged it yet, so a longer history must be from a
- * previous turn — replacing would silently drop the queued message.
+ * Why the status guard: a "sending" user message is one we queued during the
+ * disconnect (see `pendingMessagesRef` handling), and a "failed" one carries a
+ * retry affordance. The server has neither, so a longer history must be from a
+ * previous turn — replacing would silently drop the message.
  *
- * Known limit (in scope for #310 Tier 2, not this gate): the `status ===
- * "sent"` guard also excludes user messages whose `status` is `undefined`,
- * which happens when the last user message in `prevMessages` came from a
- * prior history reconcile (history-derived messages don't carry a delivery
- * status). This blocks reconcile in a rare multi-tab scenario where Tab A
- * opens a chat with an in-flight assistant turn from Tab B, then Tab A's
- * WS drops before the chunks arrive. Tier 2 closes this via the server-
- * side `activeRun` signal — see #310 follow-ups.
+ * A user message without a `status` came from a history frame, so the server
+ * has it. A list ends on one whenever the last turn failed: OpenClaw records
+ * the failure as a `custom` entry, which the server filters out.
  */
 export function shouldReplaceLocalWithServerHistory(
   prevMessages: WsMessage[],
@@ -357,12 +353,11 @@ export function shouldReplaceLocalWithServerHistory(
   // (`firstChunkAt !== null`) — and that shorter frame would route through the
   // UN-guarded staged reconcile and silently drop the just-sent follow-up.
   // Mirrors the tail-anchored greeting handling in
-  // preserveRicherLocalOverOversizedHistory. The status === "sent" guard still
+  // preserveRicherLocalOverOversizedHistory. The status guard below still
   // protects a queued ("sending") message from being wiped.
   const leadingGreetingOffset = prev[0]?.role === "assistant" ? 1 : 0;
-  return (
-    lastNonError.status === "sent" && historyMessages.length > prev.length - leadingGreetingOffset
-  );
+  const serverHasIt = lastNonError.status === "sent" || lastNonError.status === undefined;
+  return serverHasIt && historyMessages.length > prev.length - leadingGreetingOffset;
 }
 
 /**

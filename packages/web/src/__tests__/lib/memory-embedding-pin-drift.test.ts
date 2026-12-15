@@ -124,7 +124,9 @@ describe("memory embedding pin drift guard", () => {
   it("Dockerfile.openclaw installs the external llama-cpp embedding provider", () => {
     // build.ts pins memorySearch.provider = "local" and adds `llama-cpp` to
     // plugins.allow; that provider only exists in the image if it's installed.
-    expect(DOCKERFILE_OPENCLAW).toMatch(/openclaw plugins install @openclaw\/llama-cpp-provider/);
+    expect(DOCKERFILE_OPENCLAW).toMatch(
+      /openclaw plugins install [^\n]*npm:@openclaw\/llama-cpp-provider/
+    );
   });
 
   it("Dockerfile downloads the GGUF to exactly MEMORY_EMBEDDING_MODEL_PATH", () => {
@@ -230,14 +232,16 @@ describe("llama-server pin drift guard", () => {
     // The provider carries its own release and digests for the binary it would
     // download. If an OpenClaw bump moves them and this image does not follow,
     // the provider would run a llama-server it was not released against.
+    // Recursive over dist/: the asset table sits in a content-hashed chunk.
+    expect(DOCKERFILE_OPENCLAW).toContain('node_modules/@openclaw/llama-cpp-provider)/dist"');
     expect(DOCKERFILE_OPENCLAW).toContain(
-      'grep -q "LLAMA_SERVER_RELEASE = \\"${LLAMA_SERVER_RELEASE}\\"" "$provider"'
+      'grep -rq "LLAMA_SERVER_RELEASE = \\"${LLAMA_SERVER_RELEASE}\\"" "$provider"'
     );
     expect(DOCKERFILE_OPENCLAW).toContain(
-      'grep -q "sha256: \\"${LLAMA_SERVER_SHA256_AMD64}\\"" "$provider"'
+      'grep -rq "sha256: \\"${LLAMA_SERVER_SHA256_AMD64}\\"" "$provider"'
     );
     expect(DOCKERFILE_OPENCLAW).toContain(
-      'grep -q "sha256: \\"${LLAMA_SERVER_SHA256_ARM64}\\"" "$provider"'
+      'grep -rq "sha256: \\"${LLAMA_SERVER_SHA256_ARM64}\\"" "$provider"'
     );
   });
 

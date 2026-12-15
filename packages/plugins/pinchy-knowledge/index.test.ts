@@ -907,10 +907,12 @@ describe("answer language (#1296)", () => {
     // 2026.9.2: OpenClaw's own resolveThinkingDefaultWithRuntimeCatalog still
     // resolves anthropic/claude-haiku-5-5 to "off" for the catalog Pinchy
     // emits (reasoning: false), exactly as 2026.7.1-2 did.
+    // 2026.12.1: the same resolver still answers "off" for that catalog entry
+    // (and "medium" for the model without one, so the entry carries it).
     const runtime = JSON.parse(
       readFileSync(join(__dirname, "../../openclaw-runtime/package.json"), "utf8")
     ) as { dependencies: Record<string, string> };
-    expect(runtime.dependencies.openclaw).toBe("2026.9.2");
+    expect(runtime.dependencies.openclaw).toBe("2026.12.1");
   });
 
   it("names the question's language and quotes the question after the passages", async () => {

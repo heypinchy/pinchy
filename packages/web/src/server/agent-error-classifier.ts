@@ -149,7 +149,7 @@ export function shouldPersistDurableError(errorClass: AgentErrorClass): boolean 
 // is rate_limit, not a generic match. Only called once a text has already been
 // classified `transient`; unknown-transient text falls back to "unavailable"
 // rather than guessing a specific cause.
-const RATE_LIMIT_REASON_PATTERN = /rate[_ ]?limit|too many requests/i;
+const RATE_LIMIT_REASON_PATTERN = /rate[_ -]?limit|too many requests/i;
 const OVERLOADED_REASON_PATTERN = /overloaded|529/i;
 const TIMEOUT_REASON_PATTERN = /time[_ ]?d?[_ ]?out/i;
 

@@ -20,9 +20,11 @@
 #     openclaw.json is Pinchy's (regenerated from the database on every boot);
 #     whatever doctor would normalize in it is discarded with the copy.
 #   - --non-interactive: no prompts on a headless boot.
-#   - Heartbeats: Pinchy sets heartbeat.every "0m" on every agent, so the
-#     heartbeat rows doctor reconciles are created disabled — the same rows the
-#     gateway's own cron service reconciles on start.
+#   - Heartbeats stay off: OpenClaw 2026.12 retired the `heartbeat` key, so
+#     Pinchy's boot seed has removed it from openclaw.json by now. Doctor turns
+#     that setting into one automation per agent and takes a missing one for
+#     "every 30 minutes, enabled". The copy gets heartbeat.every "0m" back, as
+#     Pinchy <= v0.10 wrote it, so the automations are created disabled.
 #   - Doctor's TOOLS.md step (maybeMigrateToolsMd) archives a stock TOOLS.md
 #     and merges it into AGENTS.md. That stays harmless only because Pinchy
 #     removes TOOLS.md from every agent workspace (writeMailboxContext,
@@ -114,7 +116,7 @@ for (const p of [...new Set(found)]) console.log(p);
 # gateway, and this helper from running doctor, while the manual run is going.
 # The last two steps bring the stack back the way the upgrade notes do
 # (docs/src/content/docs/guides/upgrading.mdx); without them openclaw stays stopped.
-MANUAL_MIGRATION="docker compose stop openclaw && docker compose run --rm --no-deps --entrypoint openclaw openclaw doctor --fix --non-interactive && docker compose restart pinchy && docker compose up -d"
+MANUAL_MIGRATION="docker compose stop openclaw && docker compose run --rm --no-deps --entrypoint bash openclaw -c 'source /migrate-openclaw-state.sh && migrate_legacy_openclaw_state' && docker compose restart pinchy && docker compose up -d"
 
 migrate_legacy_openclaw_state() {
     local legacy
@@ -137,7 +139,18 @@ migrate_legacy_openclaw_state() {
     }
     # Every command below is guarded: start-openclaw.sh runs under `set -e`,
     # and an unguarded failure here would kill the entrypoint, not fail open.
-    cp "$OPENCLAW_STATE_DIR/openclaw.json" "$workdir/openclaw.json" || {
+    { cp "$OPENCLAW_STATE_DIR/openclaw.json" "$workdir/openclaw.json" && node -e '
+const fs = require("fs");
+const file = process.argv[1];
+const config = JSON.parse(fs.readFileSync(file, "utf8"));
+const off = { every: "0m" };
+const agents = (config.agents ||= {});
+agents.defaults = { ...agents.defaults, heartbeat: off };
+for (const agent of [...(agents.list || []), ...Object.values(agents.entries || {})]) {
+  agent.heartbeat = off;
+}
+fs.writeFileSync(file, JSON.stringify(config, null, 2));
+' "$workdir/openclaw.json"; } || {
         rm -rf "$workdir"
         echo "[state-migration] FAILED: could not copy openclaw.json. To run it by hand: $MANUAL_MIGRATION"
         return 0

@@ -7,8 +7,8 @@ import { resolvePluginApproval } from "@/server/resolve-plugin-approval";
  * awaiting `plugin.approval.waitDecision`. Flipping our row does nothing to
  * that; only `plugin.approval.resolve` does.
  */
-function gateway(response: { ok: boolean; error?: { message?: string } } = { ok: true }) {
-  const request = vi.fn().mockResolvedValue(response);
+function gateway() {
+  const request = vi.fn().mockResolvedValue({ ok: true });
   return { request, getClient: () => ({ request }) };
 }
 
@@ -44,26 +44,12 @@ describe("resolvePluginApproval", () => {
     });
   });
 
-  // openclaw-node RESOLVES on an error response rather than rejecting, so
-  // awaiting alone reports a refused resolve as a successful one — the user
-  // gets a green toast over a run that stays parked until it times out.
-  it("reads the ok flag instead of trusting that the call returned", async () => {
-    const gw = gateway({ ok: false, error: { message: "approval not found" } });
-
-    const outcome = await resolvePluginApproval(
-      { approvalId: "plugin:abc", decision: "approve" },
-      { getClient: gw.getClient }
-    );
-
-    expect(outcome).toEqual({
-      delivered: false,
-      reason: "refused",
-      detail: "approval not found",
-    });
-  });
-
   it("reports an unreachable gateway rather than throwing into the route", async () => {
-    const getClient = () => ({ request: vi.fn().mockRejectedValue(new Error("socket hang up")) });
+    const getClient = () => ({
+      request: vi
+        .fn()
+        .mockRejectedValue(new Error("Not connected to OpenClaw Gateway: connection closed")),
+    });
 
     const outcome = await resolvePluginApproval(
       { approvalId: "plugin:abc", decision: "approve" },
@@ -73,8 +59,21 @@ describe("resolvePluginApproval", () => {
     expect(outcome).toEqual({
       delivered: false,
       reason: "unreachable",
-      detail: "socket hang up",
+      detail: "Not connected to OpenClaw Gateway: connection closed",
     });
+  });
+
+  it("reports a request that timed out as unreachable", async () => {
+    const getClient = () => ({
+      request: vi.fn().mockRejectedValue(new Error("Request plugin.approval.resolve timed out")),
+    });
+
+    const outcome = await resolvePluginApproval(
+      { approvalId: "plugin:abc", decision: "approve" },
+      { getClient }
+    );
+
+    expect(outcome).toMatchObject({ delivered: false, reason: "unreachable" });
   });
 
   // getOpenClawClient() throws when nothing has connected yet. That is the same

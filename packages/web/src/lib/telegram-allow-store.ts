@@ -16,7 +16,9 @@
  * a JSON file per account, and the pinchy-audit plugin writes it for us (see
  * openclaw-pairing-store.ts). While the gateway is disconnected the writes are
  * skipped: server.ts recalculates whenever the connection comes back, which
- * also carries the lists over from the files an older OpenClaw used.
+ * also carries the lists over from the files an older OpenClaw used. While the
+ * gateway has not loaded the plugin yet they are skipped too, and a
+ * recalculation is repeated until one lands.
  */
 
 import { db } from "@/db";
@@ -28,6 +30,7 @@ import { personalAgentsByOwner, telegramDirectTarget } from "@/lib/telegram-rout
 import {
   callPairingStore,
   OpenClawNotConnectedError,
+  OpenClawPairingStoreNotLoadedError,
   PAIRING_REMOVE_REQUESTS_METHOD,
   PAIRING_SET_ALLOW_FROM_METHOD,
 } from "@/lib/openclaw-pairing-store";
@@ -37,15 +40,16 @@ import {
  * without it, only the named accounts change. `routeTo` names, per account and
  * sender, the agent the sender must reach: pinchy-audit holds back a sender
  * OpenClaw does not route there yet and answers with them as `withheld`.
- * Skipped, with a log line, while OpenClaw is disconnected; any other failure
- * throws, because a revocation that silently did not land would leave a user
- * with access they lost. Answers how many senders were held back.
+ * Skipped, with a log line, while OpenClaw is disconnected or has not loaded
+ * the plugin; any other failure throws, because a revocation that silently did
+ * not land would leave a user with access they lost. Answers what is left to
+ * do, or `null` once the whole write has landed.
  */
 async function writeAllowFrom(
   allowFrom: Record<string, string[]>,
   replaceAll: boolean,
   routeTo?: Record<string, Record<string, string>>
-): Promise<number> {
+): Promise<string | null> {
   let response: unknown;
   try {
     response = await callPairingStore(PAIRING_SET_ALLOW_FROM_METHOD, {
@@ -59,22 +63,32 @@ async function writeAllowFrom(
         "[telegram-allow-store]",
         "OpenClaw is not connected; the allow lists are rewritten when it reconnects"
       );
-      return 0;
+      return null;
+    }
+    if (err instanceof OpenClawPairingStoreNotLoadedError) {
+      return "OpenClaw has not loaded the allow list plugin yet";
     }
     throw err;
   }
   const withheld = (response as { withheld?: unknown } | null)?.withheld;
-  return Array.isArray(withheld) ? withheld.length : 0;
+  return Array.isArray(withheld) && withheld.length > 0
+    ? "OpenClaw does not route every linked Telegram user to their agent yet"
+    : null;
 }
 
 // ── Per-account store functions ─────────────────────────────────────
 
+// A clear that could not be written is made up for by a recalculation: it
+// replaces every list from the database, where the bot is already gone.
+
 export async function clearAllowStoreForAccount(accountId: string): Promise<void> {
-  await writeAllowFrom({ [accountId]: [] }, false);
+  const pending = await writeAllowFrom({ [accountId]: [] }, false);
+  if (pending) scheduleRetry(false, pending);
 }
 
 export async function clearAllAllowStores(): Promise<void> {
-  await writeAllowFrom({}, true);
+  const pending = await writeAllowFrom({}, true);
+  if (pending) scheduleRetry(false, pending);
 }
 
 // ── Central recalculate function ────────────────────────────────────
@@ -96,7 +110,7 @@ export function recalculateTelegramAllowStores(): Promise<void> {
   return enqueueRecalculation(false);
 }
 
-// While pinchy-audit holds a sender back, the run is repeated: soon at first,
+// While pinchy-audit holds a sender back, or is not loaded, the run is repeated: soon at first,
 // since OpenClaw usually loads the new bindings within seconds, at least every
 // 15 s while a push may sit behind config.apply's rate limit (33–53 s), then
 // rarely, so a binding that never arrives costs one call every five minutes.
@@ -112,9 +126,9 @@ function enqueueRecalculation(isRetry: boolean): Promise<void> {
   recalculateMutex = recalculateMutex
     .catch(() => {}) // don't let a failed previous run block the next
     .then(async () => {
-      let withheld: number;
+      let pending: string | null;
       try {
-        withheld = await recalculateTelegramAllowStoresImpl();
+        pending = await recalculateTelegramAllowStoresImpl();
       } catch (err) {
         // A failed retry backs off further; a failed regular run starts the
         // retries, or keeps the one already counting down.
@@ -123,11 +137,8 @@ function enqueueRecalculation(isRetry: boolean): Promise<void> {
         }
         throw err;
       }
-      if (withheld > 0) {
-        scheduleRetry(
-          isRetry,
-          "OpenClaw does not route every linked Telegram user to their agent yet"
-        );
+      if (pending) {
+        scheduleRetry(isRetry, pending);
       } else {
         cancelRetry();
       }
@@ -160,8 +171,8 @@ function scheduleRetry(isRetry: boolean, reason: string): void {
   retryTimer.unref?.();
 }
 
-/** Answers how many senders pinchy-audit held back (see writeAllowFrom). */
-async function recalculateTelegramAllowStoresImpl(): Promise<number> {
+/** Answers what is left to do (see writeAllowFrom). */
+async function recalculateTelegramAllowStoresImpl(): Promise<string | null> {
   // 1. Get all non-deleted agents (including personal ones like Smithers,
   // which can have Telegram bots connected via Settings → Telegram)
   const allAgents = await db.select().from(agents).where(isNull(agents.deletedAt));

@@ -46,6 +46,7 @@
  * chunk that exports `configHandlers` in the pinned package's `dist/`. An
  * OpenClaw bump that renames or splits it fails here loudly, never silently.
  */
+import { OPENCLAW_SAFETY_REJECTION } from "@/test-helpers/openclaw-write-refusal";
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import {
   cpSync,
@@ -67,6 +68,7 @@ import {
   openClawDist,
   releaseGatewayWrites,
   type GatewayHandler,
+  importWriteConfigFile,
 } from "@/test-helpers/openclaw-gateway-handlers";
 
 const mockGetClient = vi.fn();
@@ -95,6 +97,9 @@ vi.mock("@/server/openclaw-client", () => ({
 // `readAsOpenClaw`.
 const unreadableToPinchy = vi.hoisted(() => ({
   path: "",
+  // openclaw.json as Pinchy was imported to see it, and as OpenClaw writes it:
+  // one file in production, two paths here so a write of Pinchy's own shows.
+  configPaths: undefined as { pinchy: string; openclaw: string } | undefined,
   readAsOpenClaw: (_path: string): string => {
     throw new Error("fs mock not loaded");
   },
@@ -108,7 +113,12 @@ vi.mock("fs", async (importOriginal) => {
         code: "EACCES",
       });
     }
-    return (actual.readFileSync as (...args: unknown[]) => unknown)(path, ...rest);
+    const { configPaths } = unreadableToPinchy;
+    const shared =
+      configPaths && String(path) === configPaths.pinchy && !actual.existsSync(configPaths.pinchy)
+        ? configPaths.openclaw
+        : path;
+    return (actual.readFileSync as (...args: unknown[]) => unknown)(shared, ...rest);
   }) as typeof actual.readFileSync;
   return { ...actual, default: { ...actual, readFileSync }, readFileSync };
 });
@@ -292,7 +302,8 @@ describe("a >50% provider deletion against OpenClaw's real config.get / config.a
     const { pushConfigInBackground } = await import("@/lib/openclaw-config/write");
     const { getPendingConfigPushCount } = await import("@/lib/openclaw-config/push-state");
     process.env.OPENCLAW_CONFIG_PATH = ocConfigPath;
-    const { writeConfigFile } = await import("openclaw/plugin-sdk/config-runtime");
+    unreadableToPinchy.configPaths = { pinchy: pinchyConfigPath, openclaw: ocConfigPath };
+    const writeConfigFile = await importWriteConfigFile();
     type OcConfig = Parameters<typeof writeConfigFile>[0];
     const handlers = await loadConfigHandlers();
     const get = () => request(handlers["config.get"], {});
@@ -316,7 +327,14 @@ describe("a >50% provider deletion against OpenClaw's real config.get / config.a
     const target = JSON.stringify(config(), null, 2);
 
     // (1) The bug: the real config.apply refuses the deletion as a single write.
-    await expect(apply(target, snapshot.hash as string)).rejects.toThrow(/size-drop:\d+->\d+/);
+    const refusal = await apply(target, snapshot.hash as string).then(
+      () => undefined,
+      (err: Error & { code?: string; reasons?: string[] }) => err
+    );
+    expect(refusal?.reasons).toContainEqual(expect.stringMatching(/^size-drop:\d+->\d+$/));
+    // Pinchy only ever sees the text, which the unit tests' fakes throw.
+    expect(OPENCLAW_SAFETY_REJECTION).toContain(refusal!.message);
+    expect(refusal?.code).toBe("CONFIG_WRITE_REJECTED");
 
     const accepted: string[] = [];
     mockGetClient.mockReturnValue({
@@ -380,7 +398,8 @@ describe("a >50% provider deletion against OpenClaw's real config.get / config.a
     const { keylessBridge } = await import("@/lib/openclaw-config/keyless-bridge");
     const { writeSecretsFile, readSecretsFile } = await import("@/lib/openclaw-secrets");
     process.env.OPENCLAW_CONFIG_PATH = ocConfigPath;
-    const { writeConfigFile } = await import("openclaw/plugin-sdk/config-runtime");
+    unreadableToPinchy.configPaths = { pinchy: pinchyConfigPath, openclaw: ocConfigPath };
+    const writeConfigFile = await importWriteConfigFile();
     type OcConfig = Parameters<typeof writeConfigFile>[0];
     const handlers = await loadConfigHandlers();
     const get = () => request(handlers["config.get"], {});
@@ -479,7 +498,8 @@ describe("a >50% provider deletion against OpenClaw's real config.get / config.a
     process.env.OPENCLAW_CONFIG_PATH = pinchyConfigPath;
     const { keylessBridge } = await import("@/lib/openclaw-config/keyless-bridge");
     process.env.OPENCLAW_CONFIG_PATH = ocConfigPath;
-    const { writeConfigFile } = await import("openclaw/plugin-sdk/config-runtime");
+    unreadableToPinchy.configPaths = { pinchy: pinchyConfigPath, openclaw: ocConfigPath };
+    const writeConfigFile = await importWriteConfigFile();
     type OcConfig = Parameters<typeof writeConfigFile>[0];
     writeSecrets({ anthropic: { apiKey: "sk-ant-test" }, "acme-llm": { apiKey: "sk-acme" } });
     await writeConfigFile(config({ "acme-llm": acme() }) as OcConfig, SEED);
@@ -513,7 +533,8 @@ describe("a >50% provider deletion against OpenClaw's real config.get / config.a
     const { sizeGuardBaseline } = await import("@/lib/openclaw-config/size-drop");
     const { writeSecretsFile } = await import("@/lib/openclaw-secrets");
     process.env.OPENCLAW_CONFIG_PATH = ocConfigPath;
-    const { writeConfigFile } = await import("openclaw/plugin-sdk/config-runtime");
+    unreadableToPinchy.configPaths = { pinchy: pinchyConfigPath, openclaw: ocConfigPath };
+    const writeConfigFile = await importWriteConfigFile();
     type OcConfig = Parameters<typeof writeConfigFile>[0];
     const ollama = (models: Json[]) => ({
       baseUrl: "http://host.docker.internal:11434/v1",
@@ -593,7 +614,8 @@ describe("a >50% provider deletion against OpenClaw's real config.get / config.a
     const { keylessBridge, rekeyedBridge } = await import("@/lib/openclaw-config/keyless-bridge");
     const { writeSecretsFile } = await import("@/lib/openclaw-secrets");
     process.env.OPENCLAW_CONFIG_PATH = ocConfigPath;
-    const { writeConfigFile } = await import("openclaw/plugin-sdk/config-runtime");
+    unreadableToPinchy.configPaths = { pinchy: pinchyConfigPath, openclaw: ocConfigPath };
+    const writeConfigFile = await importWriteConfigFile();
     type OcConfig = Parameters<typeof writeConfigFile>[0];
     const handlers = await loadConfigHandlers();
     const get = () => request(handlers["config.get"], {});
@@ -705,7 +727,8 @@ describe("a >50% provider deletion against OpenClaw's real config.get / config.a
     const { sizeGuardBaseline, keepsAProvider } = await import("@/lib/openclaw-config/size-drop");
     const { writeSecretsFile } = await import("@/lib/openclaw-secrets");
     process.env.OPENCLAW_CONFIG_PATH = ocConfigPath;
-    const { writeConfigFile } = await import("openclaw/plugin-sdk/config-runtime");
+    unreadableToPinchy.configPaths = { pinchy: pinchyConfigPath, openclaw: ocConfigPath };
+    const writeConfigFile = await importWriteConfigFile();
     type OcConfig = Parameters<typeof writeConfigFile>[0];
     const OLD_SLOT = "acme-llm@0000000000000001";
     const NEW_SLOT = "acme-llm@0000000000000002";
@@ -795,7 +818,8 @@ describe("a >50% provider deletion against OpenClaw's real config.get / config.a
       await import("@/lib/openclaw-config/size-drop");
     const { writeSecretsFile } = await import("@/lib/openclaw-secrets");
     process.env.OPENCLAW_CONFIG_PATH = ocConfigPath;
-    const { writeConfigFile } = await import("openclaw/plugin-sdk/config-runtime");
+    unreadableToPinchy.configPaths = { pinchy: pinchyConfigPath, openclaw: ocConfigPath };
+    const writeConfigFile = await importWriteConfigFile();
     type OcConfig = Parameters<typeof writeConfigFile>[0];
     const handlers = await loadConfigHandlers();
     const get = () => request(handlers["config.get"], {});
@@ -954,6 +978,7 @@ describe("a >50% provider deletion against OpenClaw's real config.get / config.a
       vi.resetModules();
       endPinchyProcess();
       process.env.OPENCLAW_CONFIG_PATH = ocConfigPath;
+      unreadableToPinchy.configPaths = { pinchy: pinchyConfigPath, openclaw: ocConfigPath };
       process.env.OPENCLAW_SECRETS_PATH = secretsPath;
       return {
         ...(await import("@/lib/openclaw-config/write")),
@@ -969,7 +994,7 @@ describe("a >50% provider deletion against OpenClaw's real config.get / config.a
 
     /** OpenClaw's file and last-known-good before the re-key, with a `.bak`; then it stops. */
     async function installOld(): Promise<string> {
-      const { writeConfigFile } = await import("openclaw/plugin-sdk/config-runtime");
+      const writeConfigFile = await importWriteConfigFile();
       type OcConfig = Parameters<typeof writeConfigFile>[0];
       const acmeOld = acmeAt(
         OLD_SLOT,
@@ -1007,6 +1032,7 @@ describe("a >50% provider deletion against OpenClaw's real config.get / config.a
       } finally {
         process.env.OPENCLAW_STATE_DIR = dir;
         process.env.OPENCLAW_CONFIG_PATH = ocConfigPath;
+        unreadableToPinchy.configPaths = { pinchy: pinchyConfigPath, openclaw: ocConfigPath };
         rmSync(copy, { recursive: true, force: true });
       }
     }
