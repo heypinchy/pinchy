@@ -30,6 +30,27 @@ import {
 } from "@/test-helpers/openclaw-gateway-handlers";
 import { parseRosterDropRejection } from "@/lib/openclaw-config/roster-removal";
 
+// openclaw.json as Pinchy was imported to see it, and as OpenClaw writes it:
+// one file in production, two paths here so a write of Pinchy's own shows.
+// Since 2026.12 a size-drop refusal carries no byte counts, so Pinchy reads
+// OpenClaw's baseline from its own path (parseSizeDropRejection): until
+// Pinchy writes there, a read of it is a read of OpenClaw's file.
+const configPaths = vi.hoisted(() => ({
+  current: undefined as { pinchy: string; openclaw: string } | undefined,
+}));
+vi.mock("fs", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("fs")>();
+  const readFileSync = ((path: Parameters<typeof actual.readFileSync>[0], ...rest: unknown[]) => {
+    const paths = configPaths.current;
+    const shared =
+      paths && String(path) === paths.pinchy && !actual.existsSync(paths.pinchy)
+        ? paths.openclaw
+        : path;
+    return (actual.readFileSync as (...args: unknown[]) => unknown)(shared, ...rest);
+  }) as typeof actual.readFileSync;
+  return { ...actual, default: { ...actual, readFileSync }, readFileSync };
+});
+
 const mockGetClient = vi.fn();
 vi.mock("@/server/openclaw-client", () => ({
   getOpenClawClient: () => mockGetClient(),
@@ -62,6 +83,7 @@ describe("a roster change against OpenClaw's real config.apply and agents.delete
     dir = mkdtempSync(join(tmpdir(), "pinchy-roster-"));
     ocConfigPath = join(dir, "openclaw.json");
     pinchyConfigPath = join(dir, "pinchy-must-not-write.json");
+    configPaths.current = { pinchy: pinchyConfigPath, openclaw: ocConfigPath };
     process.env.OPENCLAW_STATE_DIR = dir;
     // agents.delete moves an agent's files to ~/.Trash: keep that in the test's directory.
     originalHome = process.env.HOME;
@@ -75,6 +97,7 @@ describe("a roster change against OpenClaw's real config.apply and agents.delete
     releaseGatewayWrites();
     delete process.env.OPENCLAW_STATE_DIR;
     delete process.env.OPENCLAW_CONFIG_PATH;
+    configPaths.current = undefined;
     process.env.HOME = originalHome;
     rmSync(dir, { recursive: true, force: true });
     vi.restoreAllMocks();
@@ -271,6 +294,114 @@ describe("a roster change against OpenClaw's real config.apply and agents.delete
     expect(deletes).toEqual([{ agentId: "smithers", deleteFiles: true }]);
     expect(ocFile().agents).toEqual(target.agents);
   }, 60_000);
+
+  describe("an agent whose own config is most of the file", () => {
+    // A small install: one provider, Smithers, and one agent carrying a large
+    // pinchy-odoo permission set, a Telegram bot and its binding. Deleting it
+    // removes well over half of openclaw.json, so OpenClaw refuses the roster
+    // bridge as a size drop (`size-drop:OLD->NEW`) — and since every later
+    // regenerate still carries the deletion, refuses every later push too.
+    const provider = {
+      baseUrl: "http://host.docker.internal:11434/v1",
+      request: { allowPrivateNetwork: true },
+      api: "openai-completions",
+      models: [{ id: "qwen3:8b", name: "qwen3:8b", input: ["text"] }],
+    };
+    const odooModels = Array.from({ length: 80 }, (_, i) => `x_custom.inventory_line_${i}`);
+    const seedPlugins = IMAGE_SEED.plugins as { allow: string[]; entries: Json };
+    const telegramBinding = (agentId: string) => ({
+      agentId,
+      match: { channel: "telegram", accountId: agentId },
+    });
+
+    function install(ids: string[], { odoo = true } = {}): Json {
+      const withOdoo = odoo && ids.includes("sales");
+      return {
+        ...IMAGE_SEED,
+        gateway,
+        agents: {
+          ...(ids.length > 1 ? { ownership: "explicit" } : {}),
+          entries: Object.fromEntries(ids.map((id) => [id, { name: id }])),
+        },
+        models: { providers: { ollama: provider } },
+        plugins: {
+          ...seedPlugins,
+          allow: [...seedPlugins.allow, ...(withOdoo ? ["pinchy-odoo"] : [])],
+          entries: {
+            ...seedPlugins.entries,
+            ...(withOdoo
+              ? {
+                  "pinchy-odoo": {
+                    enabled: true,
+                    config: {
+                      apiBaseUrl: "http://pinchy:7777",
+                      gatewayToken: "g".repeat(40),
+                      agents: {
+                        sales: {
+                          connectionId: "c0ffee00-0000-4000-8000-000000000001",
+                          permissions: Object.fromEntries(
+                            odooModels.map((m) => [m, ["read", "create", "write", "delete"]])
+                          ),
+                          modelNames: Object.fromEntries(
+                            odooModels.map((m, i) => [m, `Custom inventory line ${i}`])
+                          ),
+                        },
+                      },
+                    },
+                  },
+                }
+              : {}),
+          },
+        },
+        ...(ids.includes("sales")
+          ? {
+              channels: {
+                telegram: {
+                  enabled: true,
+                  accounts: { sales: { botToken: "123456789:sales-bot-token-for-the-test" } },
+                },
+              },
+              bindings: [telegramBinding("sales")],
+            }
+          : {}),
+      };
+    }
+
+    it("removes it in steps OpenClaw accepts, and delivers the next change after it", async () => {
+      await ocWrites(install(["smithers", "sales"]));
+      const target = install(["smithers"]);
+
+      // The premise: even the roster bridge — the target plus the deleted
+      // agent's roster entry — is under half of OpenClaw's file.
+      const before = readFileSync(ocConfigPath, "utf-8");
+      const bridge = {
+        ...target,
+        agents: {
+          ownership: "explicit",
+          entries: { smithers: { name: "smithers" }, sales: { name: "sales" } },
+        },
+      };
+      expect(JSON.stringify(bridge, null, 2).length).toBeLessThan(before.length / 2);
+
+      const { deletes } = await push(target);
+
+      // Delivered in steps, each one accepted by OpenClaw's own writer.
+      const logs = vi.mocked(console.log).mock.calls.flat().join("\n");
+      expect(logs).toMatch(/shrink step 2 applied/);
+      expect(roster(ocFile())).toEqual(["smithers"]);
+      expect(deletes).toEqual([{ agentId: "sales", deleteFiles: true }]);
+      expect(ocFile().bindings ?? []).toEqual([]);
+      expect(ocFile().channels).toBeUndefined();
+      expect((ocFile().plugins as Json).entries).not.toHaveProperty("pinchy-odoo");
+      releaseGatewayWrites();
+
+      // A later, unrelated change: a new agent reaches OpenClaw.
+      const withNewAgent = install(["smithers", "support"]);
+      await push(withNewAgent);
+
+      expect(roster(ocFile())).toEqual(["smithers", "support"]);
+    }, 60_000);
+  });
 
   it("replaces a sole agent", async () => {
     await installedWith({ smithers: { name: "Smithers" } });
