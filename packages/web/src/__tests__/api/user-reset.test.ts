@@ -298,12 +298,28 @@ describe("POST /api/users/[userId]/reset — link URL", () => {
 
   it("builds the reset link on the request's host when no domain is locked", async () => {
     vi.mocked(getDomain).mockResolvedValue(null);
-    const request = new NextRequest("http://localhost:7777/api/users/user-1/reset", {
+    // Next builds request.url as http://localhost:3000<path> whatever the admin
+    // browsed (server.ts passes no hostname/port); only Host says where he is.
+    const request = new NextRequest("http://localhost:3000/api/users/user-1/reset", {
       method: "POST",
+      headers: { host: "10.0.0.5:7777" },
     });
 
     const res = await POST(request, { params: Promise.resolve({ userId: "user-1" }) });
 
-    expect((await res.json()).url).toBe("http://localhost:7777/invite/reset-tok");
+    expect((await res.json()).url).toBe("http://10.0.0.5:7777/invite/reset-tok");
+  });
+
+  it("resolves the origin before creating the reset token, so a failing lookup leaves no orphan", async () => {
+    vi.mocked(getDomain).mockRejectedValue(new Error("db down"));
+    const request = new NextRequest("http://localhost:3000/api/users/user-1/reset", {
+      method: "POST",
+    });
+
+    await expect(POST(request, { params: Promise.resolve({ userId: "user-1" }) })).rejects.toThrow(
+      "db down"
+    );
+
+    expect(createInvite).not.toHaveBeenCalled();
   });
 });

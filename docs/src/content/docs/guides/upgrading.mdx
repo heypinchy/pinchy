@@ -265,7 +265,7 @@ The OpenClaw runtime in this release needs about 1.8 GB for itself. At the old `
 
 #### Invite and reset links use your locked domain
 
-The invite and password-reset links an admin copies in **Settings → Users** used to be built from the address the admin's browser showed. Behind a remote desktop such as Citrix, or on an internal hostname, that was an address the invitee couldn't open. With [Domain Lock](/guides/domain-lock/) on, the links now always point at the locked domain — the same address the invitation email already used. Without a lock, nothing changes. No action needed.
+The invite and password-reset links an admin copies in **Settings → Users** used to be built from the address the admin's browser showed. Behind a remote desktop such as Citrix, or on an internal hostname, that was an address the invitee couldn't open. With [Domain Lock](/guides/domain-lock/) on, the links now always point at the locked domain — the same address the invitation email already used. Without a lock, the links still use the address your browser shows (or the one your reverse proxy forwards), as before. No action needed.
 
 #### The first start moves chat history into OpenClaw's new storage
 

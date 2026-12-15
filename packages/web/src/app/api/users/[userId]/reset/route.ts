@@ -34,6 +34,11 @@ export async function POST(
     return NextResponse.json({ error: "User not found" }, { status: 404 });
   }
 
+  // Resolved once, before the token exists: a failing lookup then cannot 500
+  // after the token was minted, and the copied and emailed links are the same
+  // by construction.
+  const origin = await resolveLinkOrigin(request);
+
   const invite = await createInvite({
     email: user.email ?? undefined,
     role: user.role,
@@ -66,7 +71,7 @@ export async function POST(
     emailDelivery = await import("@/lib/system-mail/deliver")
       .then(({ deliverLinkEmail }) =>
         deliverLinkEmail({
-          request,
+          origin,
           kind: "reset",
           to: user.email,
           token: invite.token,
@@ -83,7 +88,7 @@ export async function POST(
 
   // Built here rather than in the browser, so the link lands on the locked
   // domain rather than on whatever host the admin is browsing.
-  const url = buildInviteUrl(await resolveLinkOrigin(request), invite.token);
+  const url = buildInviteUrl(origin, invite.token);
   return NextResponse.json(
     emailDelivery ? { token: invite.token, url, emailDelivery } : { token: invite.token, url },
     { status: 201 }

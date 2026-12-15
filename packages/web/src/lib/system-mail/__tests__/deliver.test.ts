@@ -34,7 +34,7 @@ const request = new Request("http://localhost/api/users/invite", {
 });
 
 const input = {
-  request,
+  origin: "https://pinchy.acme.io",
   kind: "invite" as const,
   to: "anna@example.com",
   token: "tok123",

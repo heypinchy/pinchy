@@ -364,13 +364,28 @@ describe("POST /api/users/invite — link URL", () => {
 
   it("builds the link on the request's host when no domain is locked", async () => {
     vi.mocked(getDomain).mockResolvedValue(null);
-    const request = new NextRequest("http://localhost:7777/api/users/invite", {
+    // Next builds request.url as http://localhost:3000<path> whatever the admin
+    // browsed (server.ts passes no hostname/port); only Host says where he is.
+    const request = new NextRequest("http://localhost:3000/api/users/invite", {
       method: "POST",
+      headers: { host: "10.0.0.5:7777" },
       body: JSON.stringify({ email: "new@test.com", role: "member" }),
     });
 
     const res = await POST(request);
 
-    expect((await res.json()).url).toBe("http://localhost:7777/invite/tok-123");
+    expect((await res.json()).url).toBe("http://10.0.0.5:7777/invite/tok-123");
+  });
+
+  it("resolves the origin before creating the invite, so a failing lookup leaves no orphan", async () => {
+    vi.mocked(getDomain).mockRejectedValue(new Error("db down"));
+    const request = new NextRequest("http://localhost:3000/api/users/invite", {
+      method: "POST",
+      body: JSON.stringify({ email: "new@test.com", role: "member" }),
+    });
+
+    await expect(POST(request)).rejects.toThrow("db down");
+
+    expect(createInvite).not.toHaveBeenCalled();
   });
 });

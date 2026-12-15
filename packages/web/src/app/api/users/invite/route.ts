@@ -60,6 +60,11 @@ export async function POST(request: NextRequest) {
     }
   }
 
+  // Resolved once, before the invite exists: a failing lookup then cannot 500
+  // after the token was minted, and the copied and emailed links are the same
+  // by construction.
+  const origin = await resolveLinkOrigin(request);
+
   const invite = await createInvite({ email, role, createdBy: session.user.id, groupIds });
 
   let auditGroups: Array<{ id: string; name: string }> = [];
@@ -94,7 +99,7 @@ export async function POST(request: NextRequest) {
     emailDelivery = await import("@/lib/system-mail/deliver")
       .then(({ deliverLinkEmail }) =>
         deliverLinkEmail({
-          request,
+          origin,
           kind: "invite",
           to: email,
           token: invite.token,
@@ -111,7 +116,7 @@ export async function POST(request: NextRequest) {
 
   // The link the admin copies is built here, not in the browser, so it lands
   // on the locked domain rather than on whatever host the admin is browsing.
-  const url = buildInviteUrl(await resolveLinkOrigin(request), invite.token);
+  const url = buildInviteUrl(origin, invite.token);
   return NextResponse.json(emailDelivery ? { ...invite, url, emailDelivery } : { ...invite, url }, {
     status: 201,
   });

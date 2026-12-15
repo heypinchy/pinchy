@@ -69,6 +69,7 @@ describe("POST /api/users/invite — sendEmail (#1309)", () => {
     expect(deliverLinkEmail).toHaveBeenCalledWith(
       expect.objectContaining({
         kind: "invite",
+        origin: "http://localhost",
         to: "anna@example.com",
         token: "tok123",
         inviteId: "inv-1",

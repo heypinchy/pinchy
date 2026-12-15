@@ -12,6 +12,13 @@ function req(headers: Record<string, string>) {
   return new Request("http://pinchy:7777/api/users/invite", { method: "POST", headers });
 }
 
+// Next's own server is started without a hostname/port (server.ts), so a route
+// handler's request.url is always http://localhost:3000<path> — whatever the
+// admin actually browsed. Only the Host header carries the real address.
+function nextReq(headers: Record<string, string>) {
+  return new Request("http://localhost:3000/api/users/invite", { method: "POST", headers });
+}
+
 describe("resolveLinkOrigin", () => {
   beforeEach(() => vi.mocked(getDomain).mockResolvedValue(null));
 
@@ -43,7 +50,17 @@ describe("resolveLinkOrigin", () => {
     ).toBe("https://pinchy.acme.io");
   });
 
-  it("falls back to the request URL without a proxy", async () => {
+  it("uses the Host the admin browsed when there is no proxy and no lock", async () => {
+    expect(await resolveLinkOrigin(nextReq({ host: "10.0.0.5:7777" }))).toBe(
+      "http://10.0.0.5:7777"
+    );
+    expect(await resolveLinkOrigin(nextReq({ host: "localhost:7777" }))).toBe(
+      "http://localhost:7777"
+    );
+  });
+
+  it("falls back to the request URL when Host isn't a usable host", async () => {
+    expect(await resolveLinkOrigin(nextReq({ host: "a b" }))).toBe("http://localhost:3000");
     expect(await resolveLinkOrigin(req({}))).toBe("http://pinchy:7777");
   });
 

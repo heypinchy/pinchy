@@ -71,6 +71,7 @@ describe("POST /api/users/[userId]/reset — sendEmail (#1309)", () => {
     expect(deliverLinkEmail).toHaveBeenCalledWith(
       expect.objectContaining({
         kind: "reset",
+        origin: "http://localhost",
         to: "anna@example.com",
         token: "reset-tok",
         inviteId: "inv-9",

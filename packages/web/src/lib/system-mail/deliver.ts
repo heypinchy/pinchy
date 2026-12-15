@@ -65,7 +65,8 @@ async function sendAndAudit(args: {
 }
 
 export async function deliverLinkEmail(input: {
-  request: Request;
+  /** The link origin, resolved by the route that also hands the admin the copied link. */
+  origin: string;
   kind: "invite" | "reset";
   to: string;
   token: string;
@@ -76,7 +77,7 @@ export async function deliverLinkEmail(input: {
   const config = await getSystemMailConfig();
   if (!config) return { sent: false, error: "Email delivery isn't set up." };
 
-  const origin = await resolveLinkOrigin(input.request);
+  const { origin } = input;
   const content = buildLinkEmail({
     kind: input.kind,
     inviter: { name: input.actor.name, email: input.actor.email },
