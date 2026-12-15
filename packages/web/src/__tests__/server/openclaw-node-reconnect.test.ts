@@ -1,5 +1,12 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
-import { OpenClawClient } from "openclaw-node";
+import { createRequire } from "node:module";
+import { OpenClawClient as EsmOpenClawClient } from "openclaw-node";
+
+// The package ships two builds and the patch edits both: server.ts runs as
+// CommonJS (`node --import tsx`) and loads dist/index.js, vitest loads
+// dist/index.mjs. Each build gets the same assertions.
+const CjsOpenClawClient = createRequire(import.meta.url)("openclaw-node")
+  .OpenClawClient as typeof EsmOpenClawClient;
 
 // Node 22.24 ships undici 6.29.2, whose WebSocket fires `close` after `error`
 // on a failed connect. Unpatched openclaw-node 0.14.0 reconnects on both, so
@@ -40,7 +47,7 @@ class FakeWebSocket {
   }
 }
 
-function newClient() {
+function newClient(OpenClawClient: typeof EsmOpenClawClient) {
   const client = new OpenClawClient({
     url: "ws://127.0.0.1:1",
     token: "t",
@@ -51,7 +58,10 @@ function newClient() {
   return client;
 }
 
-describe("openclaw-node connection lifecycle (patched)", () => {
+describe.each([
+  ["esm", EsmOpenClawClient],
+  ["cjs", CjsOpenClawClient],
+] as const)("openclaw-node connection lifecycle (patched, %s build)", (_build, OpenClawClient) => {
   beforeEach(() => {
     vi.useFakeTimers();
     FakeWebSocket.instances = [];
@@ -65,7 +75,7 @@ describe("openclaw-node connection lifecycle (patched)", () => {
   });
 
   it("schedules exactly one reconnect when a failed connect fires error and then close", async () => {
-    const client = newClient();
+    const client = newClient(OpenClawClient);
     client.connect().catch(() => {});
     await vi.advanceTimersByTimeAsync(0);
     expect(FakeWebSocket.instances).toHaveLength(1);
@@ -79,7 +89,7 @@ describe("openclaw-node connection lifecycle (patched)", () => {
 
   it("lets a superseded socket neither emit disconnected nor reconnect", async () => {
     FakeWebSocket.failOnConnect = false;
-    const client = newClient();
+    const client = newClient(OpenClawClient);
     const disconnected = vi.fn();
     client.on("disconnected", disconnected);
 
@@ -99,7 +109,7 @@ describe("openclaw-node connection lifecycle (patched)", () => {
   });
 
   it("does not reconnect after disconnect() even with a reconnect pending", async () => {
-    const client = newClient();
+    const client = newClient(OpenClawClient);
     client.connect().catch(() => {});
     await vi.advanceTimersByTimeAsync(0);
     expect(FakeWebSocket.instances).toHaveLength(1);

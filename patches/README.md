@@ -57,7 +57,8 @@ proposing the guard reorder is pending.
    `connect()` lifecycle of openclaw-node 0.15.1, ported to `dist/index.js` and
    `dist/index.mjs`: a per-socket `ended` flag (only the first of `error`/`close`
    is handled; an `error` after `open` is left to its `close`), `isSuperseded()`
-   (a stale socket neither emits nor reconnects), and a single `reconnectTimer`
+   (a stale socket's `error`/`close` neither emits nor reconnects; its messages
+   are not guarded, here or in 0.15.1), and a single `reconnectTimer`
    cleared by `cancelReconnect()` in `connect()`, `maybeReconnect()` and
    `disconnect()`. 0.15.1's other behaviour changes are deliberately not
    ported.
