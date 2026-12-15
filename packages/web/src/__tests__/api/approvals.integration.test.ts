@@ -1092,7 +1092,9 @@ describe("approval routes (integration, real DB)", () => {
       expect(res.status).toBe(200);
       const body = await res.json();
       expect(body.resumed).toBe(false);
-      expect(body.resumeError).toBeTruthy();
+      expect(body.resumeError).toBe(
+        "OpenClaw would not accept this decision, so the agent has not been told."
+      );
 
       // The user's decision still stands — it is the delivery that failed.
       const [row] = await db
@@ -1109,7 +1111,11 @@ describe("approval routes (integration, real DB)", () => {
         .from(auditLog)
         .where(eq(auditLog.eventType, "approval.granted"));
       expect(entry.outcome).toBe("failure");
-      expect(entry.detail).toMatchObject({ resumed: false });
+      expect(entry.detail).toMatchObject({
+        resumed: false,
+        resumeReason: "refused",
+        resumeDetail: "approval not found",
+      });
     });
 
     /**
