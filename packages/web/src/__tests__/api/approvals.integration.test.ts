@@ -1083,7 +1083,8 @@ describe("approval routes (integration, real DB)", () => {
     // 409. But reporting a bare `ok` would tell the user their approval went
     // through while the run stays parked until it times out.
     it("tells the user when the decision could not reach the run", async () => {
-      gatewayRequest.mockResolvedValue({ ok: false, error: { message: "approval not found" } });
+      // openclaw-node rejects an error response; it never resolves `ok: false`.
+      gatewayRequest.mockRejectedValue(new Error("approval not found"));
       const blocked = await blockedAndLinked();
 
       const res = await decide(decideReq({ decision: "approve" }), ctx(blocked.requestId));
