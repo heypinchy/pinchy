@@ -14,6 +14,11 @@ vi.mock("@/lib/enterprise", () => ({
 }));
 vi.mock("@/lib/seat-usage", () => ({ getSeatUsage: vi.fn() }));
 vi.mock("@/lib/system-mail/deliver", () => ({ deliverLinkEmail: vi.fn() }));
+vi.mock("@/lib/domain", () => ({
+  getDomain: vi.fn().mockResolvedValue(null),
+  // auth.ts reads it in trustedOrigins when Better Auth initialises.
+  getCachedDomain: vi.fn(() => null),
+}));
 vi.mock("@/db", () => ({ db: {} }));
 
 import { requireAdmin } from "@/lib/api-auth";
@@ -64,6 +69,7 @@ describe("POST /api/users/invite — sendEmail (#1309)", () => {
     expect(deliverLinkEmail).toHaveBeenCalledWith(
       expect.objectContaining({
         kind: "invite",
+        origin: "http://localhost",
         to: "anna@example.com",
         token: "tok123",
         inviteId: "inv-1",
