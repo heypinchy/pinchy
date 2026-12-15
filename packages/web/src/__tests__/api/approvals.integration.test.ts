@@ -1083,7 +1083,8 @@ describe("approval routes (integration, real DB)", () => {
     // 409. But reporting a bare `ok` would tell the user their approval went
     // through while the run stays parked until it times out.
     it("tells the user when the decision could not reach the run", async () => {
-      gatewayRequest.mockResolvedValue({ ok: false, error: { message: "approval not found" } });
+      // openclaw-node rejects an error response; it never resolves `ok: false`.
+      gatewayRequest.mockRejectedValue(new Error("approval not found"));
       const blocked = await blockedAndLinked();
 
       const res = await decide(decideReq({ decision: "approve" }), ctx(blocked.requestId));
@@ -1091,7 +1092,9 @@ describe("approval routes (integration, real DB)", () => {
       expect(res.status).toBe(200);
       const body = await res.json();
       expect(body.resumed).toBe(false);
-      expect(body.resumeError).toBeTruthy();
+      expect(body.resumeError).toBe(
+        "OpenClaw would not accept this decision, so the agent has not been told."
+      );
 
       // The user's decision still stands — it is the delivery that failed.
       const [row] = await db
@@ -1108,7 +1111,11 @@ describe("approval routes (integration, real DB)", () => {
         .from(auditLog)
         .where(eq(auditLog.eventType, "approval.granted"));
       expect(entry.outcome).toBe("failure");
-      expect(entry.detail).toMatchObject({ resumed: false });
+      expect(entry.detail).toMatchObject({
+        resumed: false,
+        resumeReason: "refused",
+        resumeDetail: "approval not found",
+      });
     });
 
     /**

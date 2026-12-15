@@ -210,7 +210,7 @@ The human-in-the-loop checkpoint in front of a gated tool — see [Require Confi
 
 Two fields answer "did this confirmation actually do anything", from the two ends of the exchange.
 
-**`resumed`**, on `approval.granted` and `approval.denied`, is Pinchy's end: did the decision reach the agent? The agent holds the tool call open while a confirmation is pending, so a decision has to be delivered to it. `resumed: true` means it was. `resumed: false` means the row was written but the call never heard it — the agent had already stopped waiting, or its runtime was briefly unreachable — so the tool did **not** run; `resumeReason` says which, and the row's `outcome` is `failure`.
+**`resumed`**, on `approval.granted` and `approval.denied`, is Pinchy's end: did the decision reach the agent? The agent holds the tool call open while a confirmation is pending, so a decision has to be delivered to it. `resumed: true` means it was. `resumed: false` means the row was written but the call never heard it — the agent had already stopped waiting, its runtime turned the decision down, or it was briefly unreachable — so the tool did **not** run; `resumeReason` says which (`nothing-waiting`, `refused` or `unreachable`), and the row's `outcome` is `failure`.
 
 **`resolution`**, on `approval.consumed` and `approval.expired`, is the agent's end: what the runtime did with the call. It is one of `allow-once`, `allow-always`, `deny`, `timeout` or `cancelled` — the last two being outcomes no button produces, which is why they only ever appear here.
 

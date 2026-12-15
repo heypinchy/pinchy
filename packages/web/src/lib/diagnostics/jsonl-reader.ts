@@ -54,9 +54,9 @@ async function readTrajectory(
   client: TrajectoryRpcClient,
   params: { agentId: string; sessionKey?: string; sessionId?: string }
 ): Promise<TrajectoryReadAnswer> {
-  // openclaw-node RESOLVES on an error response rather than rejecting, so the
-  // `ok` flag has to be read. A refusal is a failed read, never "no session":
-  // reading it as empty would record a turn's usage as zero and say nothing.
+  // A refusal is a failed read, never "no session": reading it as empty would
+  // record a turn's usage as zero and say nothing. openclaw-node rejects an
+  // error response, so that propagates by itself; the `ok` check is a backstop.
   const response = await client.request(TRAJECTORY_READ_METHOD, params);
   if (!response.ok) {
     throw new Error(
