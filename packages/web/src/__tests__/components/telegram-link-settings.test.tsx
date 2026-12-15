@@ -7,13 +7,21 @@ import { TelegramLinkSettings } from "@/components/telegram-link-settings";
 
 vi.mock("sonner", () => ({ toast: { success: vi.fn(), error: vi.fn() } }));
 
-function mockFetch(linkStatus: object, bots: object[], agents?: object[]) {
+function mockFetch(
+  linkStatus: object,
+  bots: object[],
+  agents?: object[],
+  mainBotConfigured?: boolean
+) {
   return vi.fn().mockImplementation((url: string) => {
     if (url === "/api/settings/telegram") {
       return Promise.resolve({ ok: true, json: () => Promise.resolve(linkStatus) });
     }
     if (url === "/api/settings/telegram/bots") {
-      return Promise.resolve({ ok: true, json: () => Promise.resolve({ bots }) });
+      return Promise.resolve({
+        ok: true,
+        json: () => Promise.resolve({ bots, mainBotConfigured }),
+      });
     }
     if (url === "/api/agents" && agents) {
       return Promise.resolve({ ok: true, json: () => Promise.resolve(agents) });
@@ -146,6 +154,120 @@ describe("TelegramLinkSettings", () => {
       expect(screen.getByPlaceholderText(/bot token/i)).toBeInTheDocument();
     });
     expect(screen.getByRole("button", { name: "Connect" })).toBeInTheDocument();
+  });
+
+  describe("when only shared agents' bots are left", () => {
+    const sharedBot = {
+      agentId: "a-2",
+      agentName: "Support Bot",
+      botUsername: "support_bot",
+      isPersonal: false,
+    };
+    // A shared agent listed first must not be taken for the admin's Smithers.
+    const agents = [
+      { id: "a-2", name: "Support Bot", isPersonal: false, avatarSeed: "__smithers__" },
+      { id: "smithers-1", name: "Smithers", isPersonal: true, avatarSeed: "__smithers__" },
+    ];
+
+    it.each([
+      ["linked", { linked: true }],
+      ["not linked", { linked: false }],
+    ])("lets a %s admin set up the main bot on their own Smithers", async (_label, status) => {
+      global.fetch = mockFetch(status, [sharedBot], agents, false);
+
+      render(<TelegramLinkSettings isAdmin={true} />);
+      await userEvent.click(await screen.findByRole("button", { name: "Set up main bot" }));
+
+      expect(await screen.findByPlaceholderText(/bot token/i)).toBeInTheDocument();
+      expect(global.fetch).toHaveBeenCalledWith("/api/agents/smithers-1/channels/telegram");
+    });
+
+    it("keeps unlinking and removing available to a linked admin", async () => {
+      global.fetch = mockFetch({ linked: true }, [sharedBot], agents, false);
+
+      render(<TelegramLinkSettings isAdmin={true} />);
+
+      expect(await screen.findByRole("button", { name: /Unlink/i })).toBeInTheDocument();
+      expect(
+        screen.getByRole("button", { name: /Remove Telegram for everyone/i })
+      ).toBeInTheDocument();
+    });
+
+    it("keeps linking through a shared agent's bot available to an admin", async () => {
+      global.fetch = mockFetch({ linked: false }, [sharedBot], agents, false);
+
+      render(<TelegramLinkSettings isAdmin={true} />);
+
+      expect(await screen.findByText(/Scan this code/i)).toBeInTheDocument();
+    });
+
+    it.each([
+      ["linked", { linked: true }],
+      ["not linked", { linked: false }],
+    ])("shows a %s member no setup button", async (_label, status) => {
+      global.fetch = mockFetch(status, [sharedBot], undefined, false);
+
+      render(<TelegramLinkSettings isAdmin={false} />);
+
+      await screen.findByText(/support_bot|Scan this code/i);
+      expect(screen.queryByRole("button", { name: /set up/i })).not.toBeInTheDocument();
+    });
+
+    it("drops the setup once the main bot is connected", async () => {
+      const before = mockFetch({ linked: true }, [sharedBot], agents, false);
+      const after = mockFetch({ linked: true }, [sharedBot], agents, true);
+      let connected = false;
+      global.fetch = vi.fn().mockImplementation((url: string, init?: RequestInit) => {
+        if (init?.method === "POST" && url === "/api/agents/smithers-1/channels/telegram") {
+          connected = true;
+          return Promise.resolve(Response.json({ botUsername: "main_bot" }));
+        }
+        return (connected ? after : before)(url);
+      });
+
+      render(<TelegramLinkSettings isAdmin={true} />);
+      await userEvent.click(await screen.findByRole("button", { name: "Set up main bot" }));
+      await userEvent.type(await screen.findByPlaceholderText(/bot token/i), "123:abc");
+      await userEvent.click(screen.getByRole("button", { name: "Connect" }));
+
+      await waitFor(() => {
+        expect(connected).toBe(true);
+        expect(screen.queryByPlaceholderText(/bot token/i)).not.toBeInTheDocument();
+        expect(screen.queryByText(/main bot isn't set up/i)).not.toBeInTheDocument();
+      });
+      expect(screen.getByRole("button", { name: /Unlink/i })).toBeInTheDocument();
+    });
+
+    it("doesn't announce disconnecting a main bot that isn't there", async () => {
+      global.fetch = mockFetch({ linked: true }, [sharedBot], agents, false);
+
+      render(<TelegramLinkSettings isAdmin={true} />);
+      await userEvent.click(
+        await screen.findByRole("button", { name: /Remove Telegram for everyone/i })
+      );
+
+      expect(await screen.findByText(/unlink all users/i)).toBeInTheDocument();
+      expect(screen.queryByText(/main Telegram bot/i)).not.toBeInTheDocument();
+      expect(screen.getByText("Support Bot")).toBeInTheDocument();
+    });
+
+    it("shows no setup button while a main bot exists", async () => {
+      // The main bot may be another admin's, so the list alone can't say.
+      global.fetch = mockFetch({ linked: true }, [sharedBot], agents, true);
+
+      render(<TelegramLinkSettings isAdmin={true} />);
+
+      await screen.findByRole("button", { name: /Unlink/i });
+      expect(screen.queryByRole("button", { name: /set up/i })).not.toBeInTheDocument();
+    });
+  });
+
+  it("offers a linked admin the setup when no bot is left at all", async () => {
+    global.fetch = mockFetch({ linked: true }, [], [], false);
+
+    render(<TelegramLinkSettings isAdmin={true} />);
+
+    expect(await screen.findByRole("button", { name: "Set up main bot" })).toBeInTheDocument();
   });
 
   it("confirmation dialog lists agent bot names when agent bots exist", async () => {
