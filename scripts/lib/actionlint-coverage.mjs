@@ -58,11 +58,22 @@ export const ACCEPTED_UNCHECKED = {
     "actionlint's DB stops at pnpm/action-setup v2; v6 is newer than the pin.",
   "softprops/action-gh-release@v3":
     "actionlint's DB stops at action-gh-release v1; v3 is newer than the pin.",
-  "google/osv-scanner-action/.github/workflows/osv-scanner-reusable.yml@v2.3.8":
+  "actions/cache@v6":
+    "actionlint 1.7.12 (the newest release) has no schema for cache v6. Checked " +
+    "against action.yml at v6: path, key and restore-keys, the only inputs " +
+    "ci.yml passes, are unchanged; v6 only moves the action to ESM on node24.",
+  "actions/setup-node@v7":
+    "actionlint 1.7.12 (the newest release) has no schema for setup-node v7. " +
+    "Checked against action.yml at v7: node-version-file, cache and " +
+    "cache-dependency-path, the only inputs the workflows pass, are unchanged; " +
+    "v7 adds outputs and package-manager-cache (auto-caching only for npm), " +
+    "so the pnpm projects here are not affected.",
+  "google/osv-scanner-action/.github/workflows/osv-scanner-reusable.yml@v2.6.0":
     "A REMOTE reusable workflow. actionlint validates the inputs of local " +
     "reusable workflows by reading the file, but never fetches a remote one — " +
     "probed at job level (its legal shape) and it reports nothing. A permanent " +
-    "gap of its own class, not a version-DB gap.",
+    "gap of its own class, not a version-DB gap. Checked at v2.6.0: the only " +
+    "input ci.yml passes, scan-args, still exists.",
 };
 
 /**
