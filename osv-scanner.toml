@@ -79,12 +79,14 @@
 # minimatch defaults to 1. openclaw 2026.12.1 asks for level 2 in one place, the
 # matcher for memory-search `extraPaths[].pattern`; that pattern comes from the
 # gateway config, and Pinchy writes no extraPaths. Elsewhere it calls minimatch
-# at level 1 or lower. No pattern reaches it from a request. ignoreUntil forces
-# the question again once openclaw moves.
+# at level 1 or lower. No pattern reaches it from a request. Renewed 2026-12-15:
+# openclaw@latest (2026.12.11) still pins minimatch 10.2.6 exactly, and 11.x is
+# outside that pin, so no override can reach it. ignoreUntil forces the question
+# again once openclaw moves.
 
 [[IgnoredVulns]]
 id = "GHSA-g3hv-75wg-m249"
-ignoreUntil = 2026-12-15
+ignoreUntil = 2027-01-15
 reason = "minimatch >=7.0.0 <11.0.1 (resolved 10.2.6), globparts amplification in firstPhasePreProcess() at optimizationLevel >= 2 (medium); fixed only in 11.0.1, outside the exact version openclaw pins. openclaw is the only route: its one level-2 call matches memory extraPaths patterns from the gateway config, which Pinchy never writes; its other calls run at level 1 or lower. No request-supplied pattern reaches it."
 
 # Same package, same exact pin, same route: minimatch GHSA-c859-jr93-m5j4 (medium,
