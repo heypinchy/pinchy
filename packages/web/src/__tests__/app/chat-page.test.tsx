@@ -385,6 +385,39 @@ describe("ChatPage", () => {
     expect(screen.getByTestId("mock-chat")).toBeInTheDocument();
   });
 
+  it("renders the default chat when OpenClaw is too busy to list sessions", async () => {
+    // A config reload can hold OpenClaw's sessions.list for 15-35 s (seen in the
+    // Odoo E2E job). This page is where sign-in lands, so an unbounded wait
+    // left the browser on /login with the navigation still pending.
+    vi.useFakeTimers();
+    try {
+      const sharedAgent = {
+        id: "agent-2",
+        name: "Shared Agent",
+        ownerId: null,
+        isPersonal: false,
+        allowedTools: [],
+      };
+      mockRequireAuth.mockResolvedValue({ user: { id: "user-1", role: "member" } });
+      dbSelectMock.where.mockResolvedValue([sharedAgent]);
+      mockAssertAgentAccess.mockImplementation(() => {});
+      mockSessionsList.mockReturnValue(new Promise(() => {}));
+
+      const pending = ChatPage({
+        params: Promise.resolve({ agentId: "agent-2" }),
+        searchParams: Promise.resolve({}),
+      });
+      await vi.advanceTimersByTimeAsync(5_000);
+      const result = await pending;
+      render(result);
+
+      expect(mockRedirect).not.toHaveBeenCalled();
+      expect(screen.getByTestId("mock-chat")).toBeInTheDocument();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("renders the default chat when OpenClaw is unreachable", async () => {
     const sharedAgent = {
       id: "agent-2",

@@ -317,12 +317,16 @@ const UNANSWERED_APPLY_ERROR_FRAGMENTS = [
 // OpenClaw's config writer refuses any write under half of the current
 // openclaw.json (`size-drop:OLD->NEW`), and config.apply exposes no way to lift
 // that. A shrink regenerateOpenClawConfig has already judged deliberate — a
-// deleted provider, e.g. a 40-model OpenAI-compatible one (see size-drop.ts) —
-// is delivered in steps that each stay above OpenClaw's threshold: the first
-// refusal calibrates Pinchy's byte count against OpenClaw's, then every step
-// re-adds just enough of the deleted providers' content OpenClaw still has to
-// clear floor(OLD * 0.5). A provider the target keeps is never stepped: its
-// shrink — a failed or partial discovery read — is judged in full. Each accepted step is an
+// deleted provider, e.g. a 40-model OpenAI-compatible one, or a deleted agent
+// whose plugin config, Telegram account and bindings are most of the file (see
+// size-drop.ts) — is delivered in steps that each stay above OpenClaw's
+// threshold: the first refusal calibrates Pinchy's byte count against
+// OpenClaw's, then every step re-adds just enough of the deleted providers' and
+// agents' content OpenClaw still has to clear floor(OLD * 0.5). A deleted
+// agent's roster entry stays in the first step — it is the roster bridge —
+// until agents.delete removes it (see MAX_ROSTER_REMOVAL_ROUNDS). A
+// provider or agent the target keeps is never stepped: its shrink — a failed or
+// partial discovery read, the #311 race — is judged in full. Each accepted step is an
 // ordinary OpenClaw-owned write, so OpenClaw promotes it to last-known-good
 // like any other and its own clobber detection stays fully in force.
 //
@@ -330,7 +334,7 @@ const UNANSWERED_APPLY_ERROR_FRAGMENTS = [
 // OpenClaw's guard, and OpenClaw's read path undoes it anyway: the next start
 // (or any unpinned config load) sees the file under half of last-known-good and
 // restores `.bak` (`size-drop-vs-last-good`). When no step can explain the
-// shrink — it is not a provider deletion: the stale-payload shape of #314, or a
+// shrink — it is not a provider or agent deletion: the stale-payload shape of #314, or a
 // kept provider's catalogue collapsing — the push is dropped loudly; the next regenerate starts from current state.
 //
 // The shrink is known in one of two ways. regenerateOpenClawConfig says so up
@@ -357,7 +361,7 @@ const UNANSWERED_APPLY_ERROR_FRAGMENTS = [
 // the delete, and cancels nothing). If the follow-up is stranded as well, the
 // regenerate OpenClaw's next connect runs takes over (noteUndeliveredConfig-
 // Change in push-state.ts). A drop because
-// the shrink is not a provider deletion (or a calibration that keeps missing)
+// the shrink is not a provider or agent deletion (or a calibration that keeps missing)
 // queues nothing before a step has landed: OpenClaw is unchanged, and the same
 // regenerate would only be refused again.
 //
@@ -588,7 +592,7 @@ export function pushConfigInBackground(newContent: string, options: PushConfigOp
     let sizeDropRefusals = 0;
     let lastOcConfig: Record<string, unknown> | undefined;
     let lastSent: string | undefined;
-    // What `lastSent` was: the roster-removal bridge, a provider-deletion step,
+    // What `lastSent` was: the roster-removal bridge, a shrink step,
     // or the push's target itself.
     let lastSentKind: "bridge" | "step" | "target" | undefined;
     let lastSizeDrop = "";
@@ -722,11 +726,8 @@ export function pushConfigInBackground(newContent: string, options: PushConfigOp
     // `transient`: the drop says nothing about the payload (rate limit,
     // retries, OpenClaw unreachable) — the deletion still has to land, so a
     // follow-up is queued even if no step did. Otherwise only once a step
-    // landed: OpenClaw then sits on a stub nothing else would finish.
-    // Known gap: only provider deletions are stepped. An agent deletion whose
-    // roster bridge is still under half of OpenClaw's file (the agent's plugin
-    // config, Telegram account and bindings dominate) is refused by OpenClaw's
-    // own size-drop check and lands here as non-transient; it stays undelivered.
+    // landed: OpenClaw then sits on a stub, or a half-removed agent, nothing
+    // else would finish.
     const dropShrink = (why: string, { transient }: { transient: boolean }) => {
       const what = lastSizeDrop
         ? `OpenClaw refused this config as a size drop (${lastSizeDrop})`
@@ -734,7 +735,7 @@ export function pushConfigInBackground(newContent: string, options: PushConfigOp
       console.error(
         `[openclaw-config] push gen=${String(generation)}: ${what} and ${why}. ` +
           `NOT writing openclaw.json directly — that would bypass OpenClaw's clobber guard, and OpenClaw restores .bak over it on its next start. ` +
-          `Only a deleted provider is delivered in steps (an agent-only deletion, or an agent's non-roster content dominating the shrink, is not, #1461); a shrink no step explains may also be the #311/#314 stale-payload shape.`
+          `Only deleted providers and deleted agents are delivered in steps (#1461); a shrink no step explains may also be the #311/#314 stale-payload shape.`
       );
       if (transient || shrinkSteps > 0) resumeShrink(why);
     };
@@ -858,7 +859,7 @@ export function pushConfigInBackground(newContent: string, options: PushConfigOp
       // synchronously (no await before writeConfigAtomic), so the file is on
       // disk before regenerateOpenClawConfig() returns to its caller.
       //
-      // Not for a provider-deletion shrink: that write bypasses OpenClaw's
+      // Not for a deletion shrink: that write bypasses OpenClaw's
       // guard like any other fallback, and OpenClaw's startup read restores
       // last-known-good / `.bak` over a file under half of it. The file stays
       // what regenerate left there — the key-less bridge (keyless-bridge.ts),
@@ -1068,7 +1069,7 @@ export function pushConfigInBackground(newContent: string, options: PushConfigOp
         if (shrink) {
           const plan = planShrinkPush({ target: supplemented, ocConfig: lastOcConfig, ...shrink });
           if (!plan) {
-            dropShrink("the shrink is not a provider deletion", { transient: false });
+            dropShrink("the shrink is not a provider or agent deletion", { transient: false });
             return;
           }
           if (plan.isStep && shrinkSteps >= MAX_SHRINK_STEPS) {
@@ -1088,8 +1089,8 @@ export function pushConfigInBackground(newContent: string, options: PushConfigOp
         // then delete them, then deliver the target on the next attempt. OpenClaw's
         // placeholder "main" is kept but not deleted: the catch below retires
         // it once it is the only agent left to drop. Built on `payload`, not the target:
-        // during a provider deletion that is the step OpenClaw's size-drop
-        // guard accepts, and the agents ride along with it. `deleteFiles:
+        // during a provider or agent deletion that is the step OpenClaw's
+        // size-drop guard accepts, and the agents ride along with it. `deleteFiles:
         // true` although deleteAgent already removed the workspace (a missing
         // path counts as removed): only then does OpenClaw unregister the
         // agent's database. Without it, its deletion journal calls the agent
@@ -1191,7 +1192,7 @@ export function pushConfigInBackground(newContent: string, options: PushConfigOp
           // rate limit (~3 applies per window) is smaller than a 10x shrink.
           rateLimitAttempts = 0;
           console.log(
-            `[openclaw-config] push gen=${String(generation)}: provider-deletion step ${String(shrinkSteps)} applied (~${String(shrink.ocBaselineBytes)} bytes)`
+            `[openclaw-config] push gen=${String(generation)}: shrink step ${String(shrinkSteps)} applied (~${String(shrink.ocBaselineBytes)} bytes)`
           );
           i--;
           continue;
@@ -1241,7 +1242,7 @@ export function pushConfigInBackground(newContent: string, options: PushConfigOp
         // round re-sends the bridge), and the target apply that follows
         // carries everything else the bridge did. A target counts
         // as delivered only when the file holds it: its reload is then
-        // OpenClaw's own, on that file. Not for a provider-deletion step: its
+        // OpenClaw's own, on that file. Not for a shrink step: its
         // budget accounting stays with the retry.
         if (
           lastSent !== undefined &&
@@ -1338,7 +1339,7 @@ export function pushConfigInBackground(newContent: string, options: PushConfigOp
               (sizeDropRefusals - 1) * SIZE_DROP_MARGIN_BYTES,
           };
           console.warn(
-            `[openclaw-config] push gen=${String(generation)}: config.apply refused a size drop (${String(sizeDrop.fromBytes)}->${String(sizeDrop.toBytes)} bytes); delivering the shrink in steps where a provider deletion explains it`
+            `[openclaw-config] push gen=${String(generation)}: config.apply refused a size drop (${String(sizeDrop.fromBytes)}->${String(sizeDrop.toBytes)} bytes); delivering the shrink in steps where a provider or agent deletion explains it`
           );
           i--;
           continue;
