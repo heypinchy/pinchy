@@ -3,7 +3,7 @@ title: Set Up Email Automations
 description: Let an agent act on incoming mail on its own — a trigger that decides which mail fires, an instruction that says what to do, and a human-gated switch that turns it on.
 ---
 
-An automation is a standing rule: when mail matching a **trigger** arrives, the agent carries out an **instruction** on it, without anyone opening a chat. Pinchy checks the connected mailboxes every 15 minutes and runs the instruction once per new matching message.
+An automation is a standing rule: when mail matching a **trigger** arrives, the agent carries out an **instruction** on it, without anyone opening a chat. Pinchy checks the connected mailboxes every minute and runs the instruction once per new matching message. If the agent is still starting up, for example right after you created it, the message waits for the next check.
 
 This is the point where an agent stops being something you talk to and becomes something that acts while you sleep — so the whole design is built around one rule: **an automation is proposed, never self-activated.** Every new workflow is created switched off. Nothing runs until a person reads it and enables it.
 
@@ -88,6 +88,9 @@ The same rule as the underlying API:
 
 - **Members** can manage automations on a personal agent they own.
 - **Admins** can manage them on any **shared** agent. A colleague's personal agent is not included: personal agents stay private to their owner, admins included.
+- **Admins can turn members' automations off** under **Settings → Organization → Member access**. Members then can't create or switch on automations on their personal agent, and existing ones are paused — not deleted — until the switch is turned back on. Switching one off or deleting it still works. See [Keep Costs Predictable](/guides/cost-governance/#member-access).
+
+An automation also pauses while a [monthly budget](/guides/cost-governance/#monthly-budgets) that pauses chats is used up for its agent, and resumes next month.
 
 There's one deliberate exception, and it only goes one way. An admin who already has a workflow's ID — from the [audit trail](/concepts/audit-trail/), where a runaway automation shows up — can disable or delete that workflow even on a personal agent. Standing autonomous authority has to stay stoppable. It gives them no way to _find_ an automation on an agent they can't see, only to stop one they already know about. See the [API reference](/reference/api/#automations).
 

@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { useForm, useWatch } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { z } from "zod";
@@ -19,7 +19,11 @@ import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { DeleteAgentDialog } from "@/components/delete-agent-dialog";
 import { ModelPicker } from "@/components/model-picker";
 import { useModelCapabilities } from "@/hooks/use-model-capabilities";
-import { MAX_STARTER_PROMPTS, MAX_STARTER_PROMPT_LENGTH } from "@/lib/schemas/starter-prompts";
+import {
+  MAX_STARTER_PROMPTS,
+  MAX_STARTER_PROMPT_LENGTH,
+  normalizeStarterPrompts,
+} from "@/lib/schemas/starter-prompts";
 import { attachCapabilities } from "@/lib/model-capabilities/attach-capabilities";
 import { getAgentModelBlockReason, markToolBlockedModels } from "@/lib/model-resolver/blocklist";
 
@@ -47,6 +51,8 @@ interface AgentSettingsGeneralProps {
     isPersonal?: boolean;
     tagline?: string | null;
     starterPrompts?: string[];
+    /** Granted tool ids; `pinchy_memory` means the agent keeps memory. */
+    allowedTools?: string[];
   };
   providers: Array<{
     id: string;
@@ -82,11 +88,32 @@ export function AgentSettingsGeneral({
   // validated scalars and avoids a FieldArray typing mismatch with the
   // zodResolver generic. The onChange effect below merges them into the values
   // the parent saves.
-  const initialPrompts = agent.starterPrompts ?? [];
-  const [starterPrompts, setStarterPrompts] = useState<string[]>(initialPrompts);
-  const initialPromptsRef = useRef(initialPrompts);
+  const [starterPrompts, setStarterPrompts] = useState<string[]>(agent.starterPrompts ?? []);
+  const savedPromptsJson = JSON.stringify(agent.starterPrompts ?? []);
 
   const values = useWatch({ control: form.control });
+
+  // The tab stays mounted across a save, and the page hands it a new `agent`
+  // after every refetch. Saving trims and drops blank rows, so show what was
+  // stored. Adjusted during render, like the Access tab does.
+  const [seenAgent, setSeenAgent] = useState(agent);
+  if (agent !== seenAgent) {
+    setSeenAgent(agent);
+    if (JSON.stringify(normalizeStarterPrompts(starterPrompts)) === savedPromptsJson) {
+      setStarterPrompts(JSON.parse(savedPromptsJson));
+    }
+  }
+
+  // The baseline follows the refetched agent, otherwise going back to an old
+  // value reads as clean. Only the baseline: what the form shows stays, so
+  // nothing typed during the save is overwritten.
+  useEffect(() => {
+    form.resetDefaultValues({
+      name: agent.name,
+      tagline: agent.tagline || "",
+      model: agent.model,
+    });
+  }, [form, agent]);
 
   // Join the configured model list (from /api/providers/models, which carries no
   // capability flags) with the capability map so the picker can render each
@@ -116,12 +143,11 @@ export function AgentSettingsGeneral({
         model: values.model ?? "",
         starterPrompts,
       },
-      form.formState.isDirty ||
-        JSON.stringify(starterPrompts) !== JSON.stringify(initialPromptsRef.current)
+      form.formState.isDirty || JSON.stringify(starterPrompts) !== savedPromptsJson
     );
     // onChange must be stable (useCallback in parent) to avoid loops
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [values, form.formState.isDirty, starterPrompts]);
+  }, [values, form.formState.isDirty, starterPrompts, agent]);
 
   useEffect(() => {
     if (typeof window !== "undefined" && window.location.hash === "#model") {
@@ -243,7 +269,9 @@ export function AgentSettingsGeneral({
         <p className="text-sm text-muted-foreground">
           {agent.isPersonal
             ? "This agent is private to its owner. Memory and conversations are isolated."
-            : "All team members share this agent. Memory from all user conversations is shared across the team."}
+            : (agent.allowedTools ?? []).includes("pinchy_memory")
+              ? "All team members share this agent. Memory from all user conversations is shared across the team."
+              : "All team members share this agent. It doesn't keep memory, so it won't remember earlier conversations. It can still read the files in its workspace in every member's conversations."}
         </p>
       </div>
 

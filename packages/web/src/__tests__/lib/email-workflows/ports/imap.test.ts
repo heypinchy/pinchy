@@ -13,15 +13,26 @@
 // the port's own state, never on the stub's protocol behaviour.
 import { describe, it, expect, vi, beforeEach } from "vitest";
 
-const { mockConnect, mockLogout, mockSearch, mockMailboxOpen } = vi.hoisted(() => ({
-  mockConnect: vi.fn(),
-  mockLogout: vi.fn(),
-  mockSearch: vi.fn(),
-  mockMailboxOpen: vi.fn(),
+const { mockConnect, mockLogout, mockSearch, mockMailboxOpen, ctorOptions, mockResolve } =
+  vi.hoisted(() => ({
+    ctorOptions: [] as Array<Record<string, unknown>>,
+    mockResolve: vi.fn(),
+    mockConnect: vi.fn(),
+    mockLogout: vi.fn(),
+    mockSearch: vi.fn(),
+    mockMailboxOpen: vi.fn(),
+  }));
+
+vi.mock("@/lib/integrations/mail-host-guard", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/integrations/mail-host-guard")>()),
+  resolveAllowedMailHost: mockResolve,
 }));
 
 vi.mock("imapflow", () => ({
   ImapFlow: class {
+    constructor(opts: Record<string, unknown>) {
+      ctorOptions.push(opts);
+    }
     connect = mockConnect;
     logout = mockLogout;
     search = mockSearch;
@@ -80,6 +91,44 @@ describe("IMAP port — mapImapMessage", () => {
     });
 
     expect(mapped.date).toBe("2026-07-15T10:30:00.000Z");
+  });
+
+  it("falls back to internalDate when the Date header is unparseable", () => {
+    // imapflow hands an unparseable Date header through as its raw string
+    // instead of a Date. Calling toISOString() on it threw, and the lister
+    // dropped the whole message as poison.
+    const mapped = mapImapMessage({
+      uid: 8,
+      folder: "INBOX",
+      envelope: { subject: "broken date header", date: "next Tuesday-ish" },
+      internalDate: new Date("2026-07-16T08:00:00.000Z"),
+    });
+
+    expect(mapped.date).toBe("2026-07-16T08:00:00.000Z");
+  });
+
+  it("yields a blank date when neither the header nor internalDate parse", () => {
+    const mapped = mapImapMessage({
+      uid: 9,
+      folder: "INBOX",
+      envelope: { date: "garbage" },
+      internalDate: "also garbage",
+    });
+
+    expect(mapped.date).toBe("");
+  });
+
+  it("skips an Invalid Date instead of throwing on it", () => {
+    // `new Date("garbage")` is still `instanceof Date`, and toISOString() on it
+    // throws a RangeError that the lister would read as a poison message.
+    const mapped = mapImapMessage({
+      uid: 10,
+      folder: "INBOX",
+      envelope: { date: new Date("garbage") },
+      internalDate: new Date("2026-07-17T08:00:00.000Z"),
+    });
+
+    expect(mapped.date).toBe("2026-07-17T08:00:00.000Z");
   });
 
   it("yields blank fields rather than undefined for a bare envelope", () => {
@@ -158,6 +207,8 @@ describe("IMAP port — connection bookkeeping", () => {
 
   beforeEach(() => {
     vi.clearAllMocks();
+    ctorOptions.length = 0;
+    mockResolve.mockResolvedValue([{ address: "203.0.113.9", family: 4 }]);
     mockConnect.mockResolvedValue(undefined);
     mockMailboxOpen.mockResolvedValue(undefined);
     mockSearch.mockResolvedValue([]);
@@ -178,6 +229,51 @@ describe("IMAP port — connection bookkeeping", () => {
 
     await expect(port.close?.()).resolves.toBeUndefined();
     expect(mockLogout).not.toHaveBeenCalled();
+  });
+
+  it("connects by name through a lookup that can only answer the checked addresses", async () => {
+    const port = createImapPort(credentials);
+    await port.search({ sinceDays: 14 });
+    expect(mockResolve).toHaveBeenCalledWith("mail.example.com");
+    const options = ctorOptions[0] as {
+      host: string;
+      tls: { lookup: (h: string, o: object, cb: (e: unknown, a: unknown) => void) => void };
+    };
+    expect(options.host).toBe("mail.example.com");
+    expect(options).not.toHaveProperty("servername");
+    const answered = await new Promise((resolve) =>
+      options.tls.lookup(options.host, { all: true }, (_e, a) => resolve(a))
+    );
+    expect(answered).toEqual([{ address: "203.0.113.9", family: 4 }]);
+  });
+
+  it.each([
+    ["starttls", 143, true],
+    ["none", 143, undefined],
+    ["tls", 993, undefined],
+  ] as const)(
+    "security=%s on port %i sets doSTARTTLS=%s (true = demanded, undefined = imapflow upgrades only if offered)",
+    async (security, imapPort, expected) => {
+      const port = createImapPort({ ...credentials, security, imapPort });
+      await port.search({ sinceDays: 14 });
+      expect(ctorOptions[0]).toMatchObject({ doSTARTTLS: expected });
+    }
+  );
+
+  it("opens no connection when the guard refuses the stored host", async () => {
+    mockResolve.mockRejectedValue(new Error("Blocked: private network address"));
+    const port = createImapPort(credentials);
+    await expect(port.search({ sinceDays: 14 })).rejects.toThrow(/Blocked/);
+    expect(ctorOptions).toHaveLength(0);
+    expect(mockConnect).not.toHaveBeenCalled();
+  });
+
+  it("passes an IP-literal host through with no servername", async () => {
+    mockResolve.mockResolvedValue([{ address: "203.0.113.50", family: 4 }]);
+    const port = createImapPort({ ...credentials, imapHost: "203.0.113.50" });
+    await port.search({ sinceDays: 14 });
+    expect(ctorOptions[0].host).toBe("203.0.113.50");
+    expect(ctorOptions[0]).not.toHaveProperty("servername");
   });
 
   it("connects once and serves search + read over the same connection", async () => {

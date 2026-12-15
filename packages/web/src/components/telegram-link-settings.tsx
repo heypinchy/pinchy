@@ -43,6 +43,9 @@ interface TelegramLinkSettingsProps {
 export function TelegramLinkSettings({ isAdmin }: TelegramLinkSettingsProps) {
   const [linkStatus, setLinkStatus] = useState<TelegramLinkStatus | null>(null);
   const [bots, setBots] = useState<TelegramBot[]>([]);
+  // Asked of the server: the main bot may sit on another admin's Smithers, so
+  // the bots listed here can't tell whether one exists.
+  const [mainBotMissing, setMainBotMissing] = useState(false);
   const [loading, setLoading] = useState(true);
   const [code, setCode] = useState("");
   const [linking, setLinking] = useState(false);
@@ -72,6 +75,7 @@ export function TelegramLinkSettings({ isAdmin }: TelegramLinkSettingsProps) {
       if (botsRes.ok) {
         const data = await botsRes.json();
         setBots(data.bots || []);
+        setMainBotMissing(data.mainBotConfigured === false);
       }
     } catch {
       setLinkStatus({ linked: false });
@@ -91,7 +95,8 @@ export function TelegramLinkSettings({ isAdmin }: TelegramLinkSettingsProps) {
         .then((data) => {
           const agents = Array.isArray(data) ? data : [];
           const smithers = agents.find(
-            (a: { avatarSeed: string | null }) => a.avatarSeed === "__smithers__"
+            (a: { avatarSeed: string | null; isPersonal: boolean }) =>
+              a.isPersonal && a.avatarSeed === "__smithers__"
           );
           if (smithers) setSmithersId(smithers.id);
         })
@@ -170,6 +175,33 @@ export function TelegramLinkSettings({ isAdmin }: TelegramLinkSettingsProps) {
   const primaryBot = bots[0];
   const agentBots = bots.filter((b) => !b.isPersonal);
 
+  const smithersSetup = smithersId ? (
+    <AgentTelegramSettings agentId={smithersId} onConnected={fetchData} bare isSmithers />
+  ) : (
+    <p className="text-sm text-muted-foreground">Loading...</p>
+  );
+
+  // Without the main bot no further agent can be connected, so an admin can
+  // set one up here even while shared agents' bots remain.
+  const mainBotSetup = isAdmin && mainBotMissing && (
+    <div className="space-y-4 border-b pb-6 mb-6">
+      {!showSetup ? (
+        <>
+          <div className="space-y-2">
+            <p className="text-sm font-medium">Pinchy&apos;s main bot isn&apos;t set up</p>
+            <p className="text-sm text-muted-foreground">
+              It&apos;s the bot people reach their own Smithers through. Until it&apos;s set up, you
+              can&apos;t connect further agents to Telegram.
+            </p>
+          </div>
+          <Button onClick={() => setShowSetup(true)}>Set up main bot</Button>
+        </>
+      ) : (
+        smithersSetup
+      )}
+    </div>
+  );
+
   // State 3: User is linked
   if (linkStatus?.linked) {
     return (
@@ -179,10 +211,11 @@ export function TelegramLinkSettings({ isAdmin }: TelegramLinkSettingsProps) {
           <CardDescription>Your Telegram account is connected.</CardDescription>
         </CardHeader>
         <CardContent>
+          {mainBotSetup}
           <div className="space-y-4">
             <div className="flex items-center gap-2">
               <CircleCheck className="size-5 text-green-600 shrink-0" />
-              <Badge className="bg-green-600 text-white">Linked</Badge>
+              <Badge className="bg-green-700 text-white">Linked</Badge>
               {primaryBot && (
                 <span className="text-sm text-muted-foreground">via @{primaryBot.botUsername}</span>
               )}
@@ -207,8 +240,9 @@ export function TelegramLinkSettings({ isAdmin }: TelegramLinkSettingsProps) {
                     <AlertDialogDescription asChild>
                       <div className="space-y-3 text-sm text-muted-foreground">
                         <p>
-                          This will disconnect Pinchy&apos;s main Telegram bot and unlink all users
-                          from their Telegram accounts.
+                          {mainBotMissing
+                            ? "This will unlink all users from their Telegram accounts."
+                            : "This will disconnect Pinchy's main Telegram bot and unlink all users from their Telegram accounts."}
                         </p>
                         {agentBots.length > 0 && (
                           <div className="space-y-2">
@@ -270,15 +304,8 @@ export function TelegramLinkSettings({ isAdmin }: TelegramLinkSettingsProps) {
                   </p>
                   <Button onClick={() => setShowSetup(true)}>Set up Telegram</Button>
                 </>
-              ) : smithersId ? (
-                <AgentTelegramSettings
-                  agentId={smithersId}
-                  onConnected={fetchData}
-                  bare
-                  isSmithers
-                />
               ) : (
-                <p className="text-sm text-muted-foreground">Loading...</p>
+                smithersSetup
               )}
             </div>
           ) : (
@@ -301,13 +328,14 @@ export function TelegramLinkSettings({ isAdmin }: TelegramLinkSettingsProps) {
         <CardDescription>Link your Telegram account to chat with agents.</CardDescription>
       </CardHeader>
       <CardContent>
+        {mainBotSetup}
         {/* Step indicator */}
         <div className="flex items-center gap-2 mb-6">
           <div
-            className={`h-1.5 flex-1 rounded-full ${pairingStep >= 1 ? "bg-primary" : "bg-muted"}`}
+            className={`h-1.5 flex-1 rounded-full ${pairingStep >= 1 ? "bg-primary-accent" : "bg-muted"}`}
           />
           <div
-            className={`h-1.5 flex-1 rounded-full ${pairingStep >= 2 ? "bg-primary" : "bg-muted"}`}
+            className={`h-1.5 flex-1 rounded-full ${pairingStep >= 2 ? "bg-primary-accent" : "bg-muted"}`}
           />
         </div>
 
@@ -343,13 +371,13 @@ export function TelegramLinkSettings({ isAdmin }: TelegramLinkSettingsProps) {
               below.
             </p>
 
-            {/* Mock Telegram incoming message bubble */}
+            {/* Mock Telegram incoming message bubble: white in both themes, so fixed text colors */}
             <div className="flex select-none pointer-events-none">
-              <div className="max-w-xs rounded-2xl rounded-bl-sm bg-white border shadow px-3.5 py-2.5 text-sm text-gray-400 space-y-2">
+              <div className="max-w-xs rounded-2xl rounded-bl-sm bg-white border shadow px-3.5 py-2.5 text-sm text-gray-500 space-y-2">
                 <p>OpenClaw: access not configured.</p>
                 <p>Your Telegram user id: 1234567890</p>
                 <div className="rounded-md border-2 border-primary/30 bg-primary/5 px-2.5 py-1.5 text-gray-800">
-                  Pairing code: <span className="font-bold text-primary-accent">ABC123XY</span>
+                  Pairing code: <span className="font-bold text-amber-800">ABC123XY</span>
                 </div>
                 <p>
                   Ask the bot owner to approve with:

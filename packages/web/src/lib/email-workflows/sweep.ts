@@ -245,8 +245,9 @@ async function setWorkflowStatus(
 
 /**
  * One audit row per freed claim, all sharing `sweepId` so a single sweep is one
- * drill-down query. Deleting a ledger row is the sweep's only destructive act,
- * and the only way an email gets processed twice — the trail has to explain it.
+ * drill-down query. Freeing a stuck claim is the only way an email gets
+ * processed twice, so the trail has to explain it. A claim handed back because
+ * the agent was still starting (`releaseClaim`) never ran and writes no row.
  *
  * The workflow *name* is snapshotted beside the id (AGENTS.md): the row must
  * still read sensibly after a rename or a delete, when the id resolves to

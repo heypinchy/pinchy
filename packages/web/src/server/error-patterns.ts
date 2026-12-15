@@ -22,7 +22,7 @@ import { RETIREMENT_PATTERNS } from "@/lib/model-retirement";
  * `529` covers Anthropic's canonical "overloaded, retry" status code.
  */
 export const TRANSIENT_PATTERN =
-  /rate[_ ]?limit|too many requests|time[_ ]?d?[_ ]?out|overloaded|529/i;
+  /rate[_ -]?limit|too many requests|time[_ ]?d?[_ ]?out|overloaded|529/i;
 
 /**
  * Matches errors caused by missing/invalid provider configuration:

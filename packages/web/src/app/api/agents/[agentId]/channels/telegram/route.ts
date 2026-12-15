@@ -4,6 +4,7 @@ import {
   validateTelegramBotToken,
   hasMainTelegramBot,
   probeTelegramPollingConflict,
+  getLiveTelegramBotTokens,
 } from "@/lib/telegram";
 import { getSetting, setSetting, deleteSetting } from "@/lib/settings";
 import { appendAuditLog } from "@/lib/audit";
@@ -13,78 +14,96 @@ import {
   recalculateTelegramAllowStores,
 } from "@/lib/telegram-allow-store";
 import { db } from "@/db";
-import { channelLinks, settings } from "@/db/schema";
-import { eq, like } from "drizzle-orm";
+import { clearTelegramLinksWithoutBot } from "@/lib/telegram-links";
 import { parseRequestBody } from "@/lib/api-validation";
 import { setBotTokenSchema } from "@/lib/schemas/telegram";
 import { getAgentWithAccess } from "@/lib/agent-access";
 
-export async function GET(req: Request, { params }: { params: Promise<{ agentId: string }> }) {
-  const admin = await requireAdmin();
-  if (admin instanceof NextResponse) return admin;
-  const { agentId } = await params;
-
-  // Read gate before anything else, and it must be awaited on its own rather
-  // than folded into the Promise.all below: a refusal has to cost no lookup of
-  // this agent's token. Being an admin is not a visibility rule — see
-  // getAgentWithAccess's docblock. The role check above is not an oracle: it
-  // refuses every id alike.
-  //
-  // The personal agent that matters here is the admin's OWN Smithers, which the
-  // gate lets an owner through; telegram-link-settings.tsx finds it in the
-  // admin's own `/api/agents` list. Only somebody else's is turned away.
-  const agentOrError = await getAgentWithAccess(agentId, admin.user.id, admin.user.role);
-  if (agentOrError instanceof NextResponse) return agentOrError;
-  const agent = agentOrError;
-
-  const [botToken, globalMainBot] = await Promise.all([
-    getSetting(`telegram_bot_token:${agentId}`),
-    hasMainTelegramBot(),
-  ]);
-
-  // Personal agents (Smithers) are themselves the main bot — the prerequisite
-  // is trivially satisfied from their perspective, otherwise first-time setup
-  // would hit an unresolvable chicken-and-egg.
-  const mainBotConfigured = agent.isPersonal ? true : globalMainBot;
-
-  if (!botToken) {
-    return NextResponse.json({ configured: false, mainBotConfigured });
-  }
-
-  const hint = botToken.slice(-4);
-
-  // #477 layer 2: surface the auto-disable state so the UI can show a
-  // persistent, actionable banner instead of silently looking "connected"
-  // while config regeneration is actually skipping this account.
-  const disabledRaw = await getSetting(`telegram_conflict_disabled:${agentId}`);
-  let conflictDisabled = false;
-  let conflictDisabledAt: string | undefined;
-  let lastError: string | undefined;
-  if (disabledRaw) {
-    try {
-      const parsed = JSON.parse(disabledRaw) as {
-        reason?: string;
-        lastError?: string;
-        disabledAt?: string;
-      };
-      conflictDisabled = true;
-      conflictDisabledAt = parsed.disabledAt;
-      lastError = parsed.lastError;
-    } catch {
-      // Malformed marker — treat as disabled (fail safe) without the extra detail.
-      conflictDisabled = true;
-    }
-  }
-
-  return NextResponse.json({
-    configured: true,
-    hint,
-    mainBotConfigured,
-    conflictDisabled,
-    ...(conflictDisabledAt ? { conflictDisabledAt } : {}),
-    ...(lastError ? { lastError } : {}),
-  });
+/**
+ * Who may see whether an agent has a bot, and disconnect it: an admin, or a
+ * personal agent's owner. The org-wide "Remove Telegram for everyone" is too
+ * blunt for a single user's Smithers (#476 gap 2). Connecting stays admin-only.
+ *
+ * Only ever asked AFTER `getAgentWithAccess`, which already answered 404 for
+ * anything the caller cannot see, so a 403 from here discloses nothing.
+ */
+function mayManageBot(
+  agent: { isPersonal: boolean; ownerId: string | null },
+  user: { id?: string; role?: string | null }
+): boolean {
+  return user.role === "admin" || (agent.isPersonal && agent.ownerId === user.id);
 }
+
+export const GET = withAuth<{ params: Promise<{ agentId: string }> }>(
+  async (_req, { params }, session) => {
+    const { agentId } = await params;
+
+    // Both gates before anything else, and the read gate must be awaited on its
+    // own rather than folded into the Promise.all below: a refusal has to cost
+    // no lookup of this agent's token. Being an admin is not a visibility rule —
+    // see getAgentWithAccess's docblock.
+    //
+    // The personal agent that matters here is the caller's OWN Smithers, which
+    // the gate lets an owner through; telegram-link-settings.tsx finds it in the
+    // admin's own `/api/agents` list. Only somebody else's is turned away.
+    const agentOrError = await getAgentWithAccess(agentId, session.user.id!, session.user.role);
+    if (agentOrError instanceof NextResponse) return agentOrError;
+    const agent = agentOrError;
+
+    if (!mayManageBot(agent, session.user)) {
+      return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+    }
+    const isAdmin = session.user.role === "admin";
+
+    const [botToken, globalMainBot] = await Promise.all([
+      getSetting(`telegram_bot_token:${agentId}`),
+      hasMainTelegramBot(),
+    ]);
+
+    // Personal agents (Smithers) are themselves the main bot — the prerequisite
+    // is trivially satisfied from their perspective, otherwise first-time setup
+    // would hit an unresolvable chicken-and-egg.
+    const mainBotConfigured = agent.isPersonal ? true : globalMainBot;
+
+    if (!botToken) {
+      return NextResponse.json({ configured: false, mainBotConfigured });
+    }
+
+    // #477 layer 2: surface the auto-disable state so the UI can show a
+    // persistent, actionable banner instead of silently looking "connected"
+    // while config regeneration is actually skipping this account.
+    const disabledRaw = await getSetting(`telegram_conflict_disabled:${agentId}`);
+    let conflictDisabled = false;
+    let conflictDisabledAt: string | undefined;
+    let lastError: string | undefined;
+    if (disabledRaw) {
+      try {
+        const parsed = JSON.parse(disabledRaw) as {
+          reason?: string;
+          lastError?: string;
+          disabledAt?: string;
+        };
+        conflictDisabled = true;
+        conflictDisabledAt = parsed.disabledAt;
+        lastError = parsed.lastError;
+      } catch {
+        // Malformed marker — treat as disabled (fail safe) without the extra detail.
+        conflictDisabled = true;
+      }
+    }
+
+    return NextResponse.json({
+      configured: true,
+      mainBotConfigured,
+      conflictDisabled,
+      ...(conflictDisabledAt ? { conflictDisabledAt } : {}),
+      // The token's last characters and the poller's raw error text serve the
+      // connect path, which is admin-only.
+      ...(isAdmin ? { hint: botToken.slice(-4) } : {}),
+      ...(isAdmin && lastError ? { lastError } : {}),
+    });
+  }
+);
 
 export async function POST(req: NextRequest, { params }: { params: Promise<{ agentId: string }> }) {
   const admin = await requireAdmin();
@@ -118,17 +137,13 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ age
   }
 
   // Check for duplicate bot token — Telegram only allows one getUpdates consumer per token.
-  // Compare bot IDs (first part of token: "<botId>:<secret>") across all configured agents.
-  const existingTokenSettings = await db
-    .select()
-    .from(settings)
-    .where(like(settings.key, "telegram_bot_token:%"));
+  // Compare bot IDs (first part of token: "<botId>:<secret>") across all live agents.
+  const liveBotTokens = await getLiveTelegramBotTokens();
 
   const newBotId = botToken.split(":")[0];
-  for (const row of existingTokenSettings) {
-    if (row.key === `telegram_bot_token:${agentId}`) continue; // same agent, allow re-connect
-    const existingToken = await getSetting(row.key);
-    if (existingToken && existingToken.split(":")[0] === newBotId) {
+  for (const [otherAgentId, existingToken] of liveBotTokens) {
+    if (otherAgentId === agentId) continue; // same agent, allow re-connect
+    if (existingToken.split(":")[0] === newBotId) {
       return NextResponse.json(
         { error: "This bot token is already in use by another agent" },
         { status: 409 }
@@ -170,18 +185,30 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ age
   // [Reconnect] path referenced in the disabled-state UI.
   await deleteSetting(`telegram_conflict_disabled:${agentId}`);
 
-  // Update only Telegram channel config (targeted write — preserves OpenClaw-enriched
+  // A personal agent's bot (the main bot) hands each linked user their own
+  // agent through per-peer bindings, and the allow store lets a user in only
+  // once OpenClaw routes them there. The targeted write carries only the
+  // account-wide binding, so after a reconnect or a token change every linked
+  // member would stay locked out until some unrelated change regenerated the
+  // config. The full regeneration writes the account and its peer bindings
+  // together.
+  //
+  // A shared agent's bot needs just the one account-wide binding: update only
+  // the Telegram channel config (targeted write — preserves OpenClaw-enriched
   // fields like agents.defaults to avoid hot-reloads that break polling).
   // updateTelegramChannelConfig() also notifies restart-state on actual write so
   // /api/health/openclaw reflects the pending OC restart.
-  const targetedResult = updateTelegramChannelConfig(agentId, { botToken });
-  if (targetedResult === "agent-not-in-config") {
-    // The on-disk agents.list predates this agent (its create-regen is still
-    // in flight). OpenClaw ≥2026.7.1 rejects a config whose bindings
-    // reference an agent missing from agents.list, so the targeted patch was
-    // not written — regenerate the full config instead, which emits
-    // agents.list, the account, and the binding consistently from the DB
-    // (the token is already stored above).
+  //
+  // The targeted write also falls back to the full one when the on-disk
+  // roster predates this agent (its create-regen is still in flight):
+  // OpenClaw ≥2026.7.1 rejects a config whose bindings reference an agent
+  // missing from the roster, so the targeted patch was not written. The full
+  // regeneration emits the roster, the account and its bindings consistently
+  // from the DB (the token is already stored above).
+  const needsFullConfig =
+    agent.isPersonal ||
+    updateTelegramChannelConfig(agentId, { botToken }) === "agent-not-in-config";
+  if (needsFullConfig) {
     await regenerateOpenClawConfig();
   }
 
@@ -207,6 +234,10 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ age
   });
 }
 
+// The audit row is immutable, so it gets a fixed message rather than the
+// error's, which can carry a file system path.
+const CONFIG_WRITE_FAILED = "Could not remove the bot from the OpenClaw config";
+
 export const DELETE = withAuth<{ params: Promise<{ agentId: string }> }>(
   async (_req, { params }, session) => {
     const { agentId } = await params;
@@ -220,15 +251,7 @@ export const DELETE = withAuth<{ params: Promise<{ agentId: string }> }>(
     if (agentOrError instanceof NextResponse) return agentOrError;
     const agent = agentOrError;
 
-    // Gap 2 (#476): a personal agent's owner may disconnect its own bot without
-    // an admin — the org-wide "Remove Telegram for everyone" was the only prior
-    // path and is too blunt for a single user's Smithers. Admins can disconnect
-    // any agent (shared or personal). The connect path stays admin-only.
-    const isOwner = agent.isPersonal && agent.ownerId === session.user.id;
-    if (session.user.role !== "admin" && !isOwner) {
-      // Still 403, and for the reason the helper's docblock gives: the gate above
-      // already answered 404 for anything this caller cannot see, so reaching
-      // here means they can — "not yours to disconnect" reveals nothing further.
+    if (!mayManageBot(agent, session.user)) {
       return NextResponse.json({ error: "Forbidden" }, { status: 403 });
     }
 
@@ -238,29 +261,34 @@ export const DELETE = withAuth<{ params: Promise<{ agentId: string }> }>(
     // been fully disconnected and may later be reconnected with a fresh token.
     await deleteSetting(`telegram_conflict_disabled:${agentId}`);
 
-    // Clear only this account's allow-from store (other agents' bots are unaffected)
-    clearAllowStoreForAccount(agentId);
-    // Remove this account from config (other accounts preserved).
-    // updateTelegramChannelConfig() notifies restart-state on actual write.
-    updateTelegramChannelConfig(agentId, null);
+    // Take this account out of the config (other accounts stay) and empty its
+    // allow list (other bots are unaffected), each whichever way the other
+    // goes. The config reaches OpenClaw in the background, up to a minute
+    // later, and until then the empty list is what keeps the bot from
+    // answering anyone. A failing clear must not undo the removal: once the
+    // config lands the bot no longer runs, and the next recalculation drops
+    // its list. updateTelegramChannelConfig() notifies restart-state on actual
+    // write. A config write that fails doesn't stop the rest: the token is
+    // already gone from the database, so the disconnect is audited, marked
+    // failed, and the error reaches the caller afterwards.
+    let configError: unknown = null;
+    try {
+      updateTelegramChannelConfig(agentId, null);
+    } catch (err) {
+      configError = err;
+    }
+    try {
+      await clearAllowStoreForAccount(agentId);
+    } catch (err) {
+      console.error("[telegram] could not clear the allow list of a removed bot:", err);
+    }
 
     // Gap 3 (#476): if this was the last Telegram bot, clear the user↔telegram-user
     // channel_links so a later re-registered bot can't re-grant access to stale
     // pairings without re-pairing. The org-wide "Remove Telegram for everyone"
     // already clears channel_links; this closes the per-agent-removal path where
     // every bot is gone individually but the links persisted.
-    const remainingBotTokens = await db
-      .select()
-      .from(settings)
-      .where(like(settings.key, "telegram_bot_token:%"));
-    let channelLinksCleared = 0;
-    if (remainingBotTokens.length === 0) {
-      const clearedLinks = await db
-        .delete(channelLinks)
-        .where(eq(channelLinks.channel, "telegram"))
-        .returning({ id: channelLinks.id });
-      channelLinksCleared = clearedLinks.length;
-    }
+    const channelLinksCleared = await clearTelegramLinksWithoutBot(db);
 
     await appendAuditLog({
       actorType: "user",
@@ -277,8 +305,11 @@ export const DELETE = withAuth<{ params: Promise<{ agentId: string }> }>(
         // attributable, not silent — 0 when other bots remain.
         channelLinksCleared,
       },
-      outcome: "success",
+      ...(configError
+        ? { outcome: "failure" as const, error: { message: CONFIG_WRITE_FAILED } }
+        : { outcome: "success" as const }),
     });
+    if (configError) throw configError;
 
     return NextResponse.json({ success: true });
   }

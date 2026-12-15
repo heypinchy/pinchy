@@ -1,13 +1,19 @@
 import { eq } from "drizzle-orm";
-import { notFound } from "next/navigation";
+import { notFound, redirect } from "next/navigation";
 
 import { db } from "@/db";
 import { activeAgents } from "@/db/schema";
 import { requireAuth } from "@/lib/require-auth";
-import { assertAgentAccess, canWriteAgent, effectiveVisibility } from "@/lib/agent-access";
+import {
+  assertAgentAccess,
+  canWriteAgent,
+  effectiveVisibility,
+  isPersonalAgentPausedFor,
+} from "@/lib/agent-access";
 import { getUserGroupIds, getAgentGroupIds } from "@/lib/groups";
 import { getLicenseState } from "@/lib/enterprise";
 import { getAgentAvatarSvg } from "@/lib/avatar";
+import { grantedKnowledgePaths } from "@/lib/knowledge/index-schedule";
 
 /**
  * The agent name a chat route's `generateMetadata` puts in the tab title.
@@ -79,10 +85,21 @@ export async function loadChatPageAgent(agentId: string) {
     notFound();
   }
 
+  // The owner of a personal agent members may not use right now. Not a 404:
+  // it is their own agent and they know it exists. `/agents` says why it is
+  // gone from their sidebar.
+  if (await isPersonalAgentPausedFor(agent, userRole)) redirect("/agents");
+
   const avatarUrl = getAgentAvatarSvg({ avatarSeed: agent.avatarSeed, name: agent.name });
   // The same predicate the write routes enforce, not a second spelling of it:
   // the UI must never offer an edit the API refuses, nor withhold one it allows.
   const canEdit = canWriteAgent(agent, userId, userRole);
 
-  return { agent, userId, userRole, avatarUrl, canEdit };
+  // Whether the chat offers "What can this agent search?" (#1386). The same
+  // test the nightly sweep uses to decide an agent's folders are worth indexing.
+  const searchesKnowledge =
+    agent.allowedTools.includes("knowledge_search") &&
+    grantedKnowledgePaths(agent.pluginConfig).length > 0;
+
+  return { agent, userId, userRole, avatarUrl, canEdit, searchesKnowledge };
 }

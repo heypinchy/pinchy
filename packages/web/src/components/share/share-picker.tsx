@@ -104,7 +104,7 @@ function EmptyState({ reason }: { reason?: "retry" }) {
       <p className="max-w-sm text-sm text-muted-foreground">{body}</p>
       <Link
         href="/agents"
-        className="text-sm font-medium text-primary underline-offset-4 hover:underline"
+        className="text-sm font-medium text-primary-accent underline-offset-4 hover:underline"
       >
         Back to your agents
       </Link>

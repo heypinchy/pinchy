@@ -19,6 +19,7 @@
 
 import { test, expect } from "@playwright/test";
 import { ADMIN_USER } from "../helpers";
+import { e2eDbUrl } from "../shared/e2e-db";
 import {
   FAKE_OLLAMA_WORKSPACE_LS_TOOL_TRIGGER,
   FAKE_OLLAMA_WORKSPACE_READ_TOOL_TRIGGER,
@@ -36,8 +37,7 @@ import {
 } from "../shared/dispatch-probe";
 
 const PINCHY_URL = process.env.PINCHY_URL || "http://localhost:7778";
-const DB_URL =
-  process.env.DATABASE_URL || "postgresql://pinchy:pinchy_dev@localhost:5433/pinchy_test";
+const DB_URL = e2eDbUrl();
 
 function mutatingHeaders(cookie: string): Record<string, string> {
   return {

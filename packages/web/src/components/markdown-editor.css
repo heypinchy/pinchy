@@ -16,6 +16,13 @@
  * existing layout box without changing it.
  */
 
+/* react-simple-code-editor hides the textarea's own text with
+ * -webkit-text-fill-color: transparent, which the placeholder inherits. */
+.markdown-editor textarea::placeholder {
+  color: var(--color-muted-foreground);
+  -webkit-text-fill-color: var(--color-muted-foreground);
+}
+
 /* Headings: # ## ### etc. — title and important are on the SAME element. */
 .markdown-editor .token.title.important {
   color: var(--color-primary);

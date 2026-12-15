@@ -6,9 +6,9 @@
 // creator. Its output (`WorkflowForDispatch` + the connection's `sinceTs`) is
 // exactly what the mail lister (Brick C) and the dispatcher consume.
 //
-// The suite runs against the ephemeral integration Postgres; there is no global
-// truncate between tests, and the loader reads ALL enabled workflows, so every
-// assertion is scoped to the workflow ids the test itself seeded.
+// The suite runs against the ephemeral integration Postgres (emptied between
+// tests by the integration reset), and the loader reads ALL enabled workflows,
+// so every assertion is scoped to the workflow ids the test itself seeded.
 import { describe, it, expect } from "vitest";
 import { eq } from "drizzle-orm";
 
@@ -19,15 +19,19 @@ import {
   emailWorkflows,
   emailWorkflowConnections,
   integrationConnections,
+  usageRecords,
+  costBudgets,
 } from "@/db/schema";
 import type { EmailWorkflowStatus } from "@/db/enums";
 import { loadDispatchableWorkflows } from "@/lib/email-workflows/loader";
+import { loadAgentModel } from "@/server/inbox-sweep-deps";
+import { setInstancePolicy } from "@/lib/instance-policy";
 
 let userCounter = 0;
-async function seedUser() {
+async function seedUser(role: "member" | "admin" = "member") {
   const [row] = await db
     .insert(users)
-    .values({ email: `loader-${userCounter++}@test.local`, name: "Owner" })
+    .values({ email: `loader-${userCounter++}@test.local`, name: "Owner", role })
     .returning();
   return row;
 }
@@ -358,5 +362,154 @@ describe("email workflow loader — loadDispatchableWorkflows", () => {
     const mine = onlyWorkflow(await loadDispatchableWorkflows(), wf.id);
 
     expect(mine).toHaveLength(1);
+  });
+
+  describe("paused by Settings → Organization → Member access", () => {
+    async function enabledWorkflowOn(agentId: string, createdBy: string | null) {
+      const wf = await seedWorkflow({ agentId, enabled: true, createdBy });
+      const conn = await seedConnection();
+      await linkConnection(wf.id, conn.id, new Date());
+      return wf;
+    }
+
+    it("skips a member's personal-agent automation while member automations are off — paused, not broken", async () => {
+      await setInstancePolicy({ memberPersonalAgents: true, memberAutomations: false });
+      const member = await seedUser();
+      const agent = await seedAgent({ isPersonal: true, ownerId: member.id });
+      const wf = await enabledWorkflowOn(agent.id, member.id);
+
+      const result = await loadDispatchableWorkflows();
+
+      expect(onlyWorkflow(result, wf.id)).toHaveLength(0);
+      // Not `unrunnable`: the sweep turns that into the `error` status, and
+      // nothing is wrong with this automation. It resumes when the switch does.
+      expect(onlyUnrunnable(result, wf.id)).toHaveLength(0);
+    });
+
+    it("skips it too while members' personal agents are off — an automation runs as its agent", async () => {
+      await setInstancePolicy({ memberPersonalAgents: false, memberAutomations: true });
+      const member = await seedUser();
+      const agent = await seedAgent({ isPersonal: true, ownerId: member.id });
+      const wf = await enabledWorkflowOn(agent.id, member.id);
+
+      const result = await loadDispatchableWorkflows();
+
+      expect(onlyWorkflow(result, wf.id)).toHaveLength(0);
+      expect(onlyUnrunnable(result, wf.id)).toHaveLength(0);
+    });
+
+    it("still reports a paused automation that is broken anyway — the pause must not hide a fault", async () => {
+      await setInstancePolicy({ memberPersonalAgents: true, memberAutomations: false });
+      const member = await seedUser();
+      const agent = await seedAgent({ isPersonal: true, ownerId: member.id });
+      // Enabled, but watching no mailbox: it could not run even with the
+      // switch on, and the operator should hear about it now, not after.
+      const wf = await seedWorkflow({ agentId: agent.id, enabled: true, createdBy: member.id });
+
+      const result = await loadDispatchableWorkflows();
+
+      expect(onlyUnrunnable(result, wf.id)).toEqual([
+        expect.objectContaining({ reason: "watches-no-mailbox" }),
+      ]);
+    });
+
+    it("keeps running an admin's personal-agent automation and a shared agent's", async () => {
+      await setInstancePolicy({ memberPersonalAgents: false, memberAutomations: false });
+      const admin = await seedUser("admin");
+      const adminSmithers = await seedAgent({ isPersonal: true, ownerId: admin.id });
+      const adminWf = await enabledWorkflowOn(adminSmithers.id, admin.id);
+      const shared = await seedAgent({ isPersonal: false });
+      const sharedWf = await enabledWorkflowOn(shared.id, admin.id);
+
+      const result = await loadDispatchableWorkflows();
+
+      expect(onlyWorkflow(result, adminWf.id)).toHaveLength(1);
+      expect(onlyWorkflow(result, sharedWf.id)).toHaveLength(1);
+    });
+  });
+
+  describe("paused by a blocking cost budget used up this month", () => {
+    async function spendNow(agentId: string, usd: string) {
+      await db.insert(usageRecords).values({
+        userId: "system",
+        agentId,
+        agentName: "Penny",
+        sessionKey: `agent:${agentId}:inbox:x`,
+        inputTokens: 1,
+        outputTokens: 1,
+        estimatedCostUsd: usd,
+      });
+    }
+
+    async function enabledWorkflowOn(agentId: string, createdBy: string | null) {
+      const wf = await seedWorkflow({ agentId, enabled: true, createdBy });
+      const conn = await seedConnection();
+      await linkConnection(wf.id, conn.id, new Date());
+      return wf;
+    }
+
+    it("skips the agent's automations, without reporting them broken", async () => {
+      const admin = await seedUser("admin");
+      const agent = await seedAgent();
+      const wf = await enabledWorkflowOn(agent.id, admin.id);
+      await spendNow(agent.id, "6.000000");
+      await db
+        .insert(costBudgets)
+        .values({ agentId: agent.id, monthlyLimitUsd: "5.00", onExceeded: "block" });
+
+      const result = await loadDispatchableWorkflows();
+
+      expect(onlyWorkflow(result, wf.id)).toHaveLength(0);
+      expect(onlyUnrunnable(result, wf.id)).toHaveLength(0);
+    });
+
+    it("keeps running them when the used-up budget only notifies", async () => {
+      const admin = await seedUser("admin");
+      const agent = await seedAgent();
+      const wf = await enabledWorkflowOn(agent.id, admin.id);
+      await spendNow(agent.id, "6.000000");
+      await db
+        .insert(costBudgets)
+        .values({ agentId: agent.id, monthlyLimitUsd: "5.00", onExceeded: "notify" });
+
+      expect(onlyWorkflow(await loadDispatchableWorkflows(), wf.id)).toHaveLength(1);
+    });
+
+    it("skips every agent's automations when the instance budget blocks", async () => {
+      const admin = await seedUser("admin");
+      const spender = await seedAgent();
+      const other = await seedAgent();
+      const wf = await enabledWorkflowOn(other.id, admin.id);
+      await spendNow(spender.id, "11.000000");
+      await db
+        .insert(costBudgets)
+        .values({ agentId: null, monthlyLimitUsd: "10.00", onExceeded: "block" });
+
+      expect(onlyWorkflow(await loadDispatchableWorkflows(), wf.id)).toHaveLength(0);
+    });
+  });
+});
+
+describe("a soft-deleted agent's leftovers", () => {
+  it("does not load an enabled workflow of a soft-deleted agent", async () => {
+    const agent = await seedAgent();
+    const wf = await seedWorkflow({ agentId: agent.id, enabled: true });
+    const conn = await seedConnection();
+    await linkConnection(wf.id, conn.id, new Date("2026-07-01T00:00:00.000Z"));
+    await db.update(agents).set({ deletedAt: new Date() }).where(eq(agents.id, agent.id));
+
+    const result = await loadDispatchableWorkflows();
+
+    expect(onlyWorkflow(result, wf.id)).toHaveLength(0);
+    expect(onlyUnrunnable(result, wf.id)).toHaveLength(0);
+  });
+
+  it("answers no model for a soft-deleted agent, so the run adapter's guard fires", async () => {
+    const agent = await seedAgent();
+    await expect(loadAgentModel(agent.id)).resolves.toBe("ollama-cloud/gemini-3-flash");
+
+    await db.update(agents).set({ deletedAt: new Date() }).where(eq(agents.id, agent.id));
+
+    await expect(loadAgentModel(agent.id)).resolves.toBeNull();
   });
 });

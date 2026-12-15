@@ -6,12 +6,11 @@ set -e
 # to update openclaw.json when providers or agents change.
 #
 # Extracted to config/fix-volume-ownership.sh (same pattern as
-# config/sync-plugins.sh) so the one path it must NOT repair is unit-testable:
-# /openclaw-config/npm is OpenClaw's plugin store, and a plugin candidate that
-# is not root-owned is blocked as "suspicious ownership" — which is how the
-# blanket `chown -R pinchy:pinchy /openclaw-config` that used to live here took
-# the bundled embedding provider down on production (#1196). See the reasoning
-# in that file.
+# config/sync-plugins.sh) so it is unit-testable. It takes only the paths Pinchy
+# writes: OpenClaw refuses much of the rest under a foreign owner, which is how
+# the blanket `chown -R pinchy:pinchy /openclaw-config` that used to live here
+# took the bundled embedding provider down on production (#1196). See the
+# reasoning in that file.
 sh /fix-volume-ownership.sh
 
 # Seed a minimal openclaw.json if the volume doesn't have one yet.
@@ -35,6 +34,23 @@ chown pinchy:pinchy /openclaw-secrets 2>/dev/null || true
 # and every Office document would fail conversion with EACCES, which reads like
 # a broken corpus rather than a permissions problem.
 chown -R pinchy:pinchy /var/cache/pinchy-kb-artifacts 2>/dev/null || true
+
+# Spool shared with the office-converter sidecar, which runs as its own user
+# (pinchy-office) in the pinchy group. Owned by pinchy, group-writable so the
+# converter can create its socket, and sticky so it cannot rename or remove
+# what it did not create — the batches pinchy stages here. Docker seeds a new
+# volume with the image's ownership and mode; this repairs one that already
+# existed (it was 755 before the converter had a user of its own) or came from
+# somewhere else, on every start. The converter
+# has no capabilities and cannot fix any of it itself. Only the top level:
+# batches inside are short-lived and pinchy's.
+chown pinchy:pinchy /var/spool/pinchy-office 2>/dev/null || true
+chmod 1770 /var/spool/pinchy-office 2>/dev/null || true
+# A socket from a converter that ran as another user (builds before it had a
+# user of its own) is one the converter can no longer replace in a sticky
+# directory, so it would fail to start. Removing it costs nothing: the
+# converter creates a new one when it starts.
+find /var/spool/pinchy-office -maxdepth 1 -name converter.sock -type s ! -user pinchy-office -delete 2>/dev/null || true
 
 # Refresh plugin SOURCE in the shared openclaw-extensions volume on every
 # startup (the named volume is only seeded from the image on first creation;

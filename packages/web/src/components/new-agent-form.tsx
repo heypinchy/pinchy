@@ -28,12 +28,14 @@ import { Alert, AlertDescription } from "@/components/ui/alert";
 import { TemplateSelector } from "@/components/template-selector";
 import { DirectoryPicker } from "@/components/directory-picker";
 import { DocsLink } from "@/components/docs-link";
+import { WebSearchNotSetUpNotice } from "@/components/web-search-not-set-up-notice";
 import { ArrowLeft, Check, ExternalLink, Info, AlertTriangle, X } from "lucide-react";
 import { useRestart } from "@/components/restart-provider";
 import {
   validateOdooTemplate,
   type ValidationResult,
 } from "@/lib/integrations/odoo-template-validation";
+import { getMcpPreset, type McpPresetId } from "@/lib/integrations/mcp-presets";
 import { getTemplate, pickSuggestedName, type OdooTemplateConfig } from "@/lib/agent-templates";
 import { autoSelectConnection, type OdooConnection } from "@/lib/odoo-connection-selection";
 import { EMAIL_CONNECTION_TYPES } from "@/lib/integrations/oauth-providers";
@@ -50,7 +52,12 @@ interface Template {
   requiresDirectories: boolean;
   requiresOdooConnection: boolean;
   requiresEmailConnection?: boolean;
+  /** MCP preset this template needs connected — see TemplateItem. */
+  requiresMcpConnection?: McpPresetId | null;
+  /** Tool names the server auto-grants for this template at creation time. */
+  mcpRecommendedTools?: string[];
   requiresWeb?: boolean;
+  webSearchConfigured?: boolean;
   odooAccessLevel?: string;
   defaultTagline: string | null;
 }
@@ -61,7 +68,7 @@ interface Directory {
 }
 
 import { AGENT_NAME_MAX_LENGTH } from "@/lib/agent-constants";
-import { apiPost, errorMessage } from "@/lib/api-client";
+import { apiGet, apiPost, errorMessage } from "@/lib/api-client";
 import type { CreateAgentInput } from "@/lib/schemas/agents";
 
 const agentFormSchema = z.object({
@@ -86,7 +93,7 @@ function PermissionPreview({ template }: { template?: Template }) {
         {items.map((item) => (
           <li key={item.text} className="flex items-center gap-2 text-sm text-muted-foreground">
             {item.icon === "check" && <Check className="size-4 text-green-600 shrink-0" />}
-            {item.icon === "cross" && <X className="size-4 text-muted-foreground/50 shrink-0" />}
+            {item.icon === "cross" && <X className="size-4 text-muted-foreground shrink-0" />}
             {item.icon === "warning" && (
               <AlertTriangle className="size-4 text-yellow-600 shrink-0" />
             )}
@@ -97,6 +104,46 @@ function PermissionPreview({ template }: { template?: Template }) {
       <p className="text-xs text-muted-foreground">You can adjust permissions after creation.</p>
     </div>
   );
+}
+
+/**
+ * Report a background load that failed — unless it was merely cancelled.
+ *
+ * Nothing awaits the promises the effects below start, so an uncaught rejection
+ * has nowhere to land: in the browser it is a silent dead end, and in a test run
+ * it surfaces as a suite-level unhandled rejection that ends `pnpm test` with
+ * `Errors 1 error` and exit 1 while every test passes. Catching it is the fix.
+ *
+ * Catching it BLINDLY would be the next bug. An aborted request is the expected
+ * outcome of every unmount and every template switch, not something to tell the
+ * user about. The signal is the whole test: `controller.abort()` sets `aborted`
+ * synchronously before the request rejects, and that controller is the only
+ * abort source these requests have, so a real cancellation always arrives with
+ * it already true. Matching on `err.name === "AbortError"` as well reads like
+ * defence in depth and is not: it is unreachable for our own aborts, and the
+ * only errors it can actually catch are AbortError-named failures from some
+ * other layer — precisely the ones the user needs to hear about. Same reading
+ * as `attachment-preview.tsx` and `knowledge/embeddings.ts`.
+ */
+function reportLoadFailure(err: unknown, signal: AbortSignal, fallback: string): void {
+  if (signal.aborted) return;
+  toast.error(errorMessage(err, fallback));
+}
+
+/**
+ * Load the integrations list and hand back the rows a picker can actually use.
+ *
+ * Shared by the Odoo and the mailbox effect, which differ only in which `type`
+ * they accept and what they call the result. Unreadable rows are dropped from
+ * the agent-creation flow in both: they can't be selected and would render as
+ * "undefined URL". Admins clean them up in Settings.
+ */
+async function loadUsableConnections(
+  signal: AbortSignal,
+  accepts: (type: string) => boolean
+): Promise<OdooConnection[]> {
+  const rows = await apiGet<OdooConnection[]>("/api/integrations", { signal });
+  return (rows ?? []).filter((c) => accepts(c.type) && !c.cannotDecrypt);
 }
 
 export function NewAgentForm() {
@@ -133,6 +180,20 @@ export function NewAgentForm() {
     },
     [router, searchParams]
   );
+  // Picking a template (or going back to the list) changes only a search
+  // param, so Next leaves the AppShell scroller where it was — and a template
+  // picked far down the list rendered the form with its heading scrolled up
+  // under whatever sits above the scroller, the trial banner (#1280). Every
+  // switch between list and form starts at the top. Layout effect, so the
+  // shifted frame is never painted.
+  const rootRef = useRef<HTMLDivElement>(null);
+  const shownTemplate = useRef(selectedTemplate);
+  useLayoutEffect(() => {
+    if (shownTemplate.current === selectedTemplate) return;
+    shownTemplate.current = selectedTemplate;
+    rootRef.current?.scrollIntoView?.({ block: "start" });
+  }, [selectedTemplate]);
+
   const [directories, setDirectories] = useState<Directory[]>([]);
   const [selectedPaths, setSelectedPaths] = useState<string[]>([]);
   const [error, setError] = useState<string | null>(null);
@@ -169,22 +230,25 @@ export function NewAgentForm() {
     }
   });
 
-  const fetchData = useCallback(async () => {
-    const templatesRes = await fetch("/api/templates");
-    if (templatesRes.ok) {
-      const data = await templatesRes.json();
-      setTemplates(data.templates);
+  const fetchData = useCallback(async (signal: AbortSignal) => {
+    try {
+      const data = await apiGet<{ templates?: Template[] }>("/api/templates", { signal });
+      // The signal doubles as the cancellation flag: a response that lost the
+      // race against an unmount must not write itself into the new state.
+      if (!signal.aborted) setTemplates(data?.templates ?? []);
+    } catch (err) {
+      reportLoadFailure(err, signal, "Couldn't load the agent templates. Try refreshing the page.");
     }
   }, []);
 
   useEffect(() => {
-    let cancelled = false;
+    const controller = new AbortController();
     void Promise.resolve().then(() => {
-      if (!cancelled) void fetchData();
+      // The signal is the only cancellation flag here — a separate boolean
+      // would be a second mechanism answering the same question.
+      if (!controller.signal.aborted) void fetchData(controller.signal);
     });
-    return () => {
-      cancelled = true;
-    };
+    return () => controller.abort();
   }, [fetchData]);
 
   const selectedTemplateObj = templates.find((t) => t.id === selectedTemplate);
@@ -195,16 +259,26 @@ export function NewAgentForm() {
   // Fetch directories when a template requiring them is selected
   useEffect(() => {
     if (!requiresDirectories) return;
+    const controller = new AbortController();
+    const { signal } = controller;
 
     async function fetchDirectories() {
-      const res = await fetch("/api/data-directories");
-      if (res.ok) {
-        const data = await res.json();
-        setDirectories(data.directories || []);
+      try {
+        const data = await apiGet<{ directories?: Directory[] }>("/api/data-directories", {
+          signal,
+        });
+        // The signal doubles as the cancellation flag: a response that lost
+        // the race against an unmount or a template switch must not write
+        // itself into the new state.
+        if (!signal.aborted) setDirectories(data?.directories ?? []);
+      } catch (err) {
+        reportLoadFailure(err, signal, "Couldn't load the directories. Try refreshing the page.");
       }
     }
 
-    fetchDirectories();
+    void fetchDirectories();
+
+    return () => controller.abort();
   }, [requiresDirectories]);
 
   // Reset Odoo state immediately when leaving an Odoo template — uses
@@ -234,68 +308,69 @@ export function NewAgentForm() {
   // Fetch Odoo connections when an Odoo template is selected
   useEffect(() => {
     if (!requiresOdooConnection) return;
-    let cancelled = false;
-    (async () => {
+    const controller = new AbortController();
+    const { signal } = controller;
+    void (async () => {
       setLoadingConnections(true);
       try {
-        const res = await fetch("/api/integrations");
-        if (cancelled) return;
-        if (res.ok) {
-          const data = await res.json();
-          // Hide unreadable rows from the agent-creation flow — they can't be used
-          // and would show as "undefined URL". Admins clean them up in Settings.
-          const odoo = (data as OdooConnection[]).filter(
-            (c: OdooConnection) => c.type === "odoo" && !c.cannotDecrypt
-          );
-          if (!cancelled) {
-            setOdooConnections(odoo);
-            // Auto-select if only one connection
-            const autoSelected = autoSelectConnection(odoo);
-            if (autoSelected) {
-              setSelectedConnectionId(autoSelected);
-            }
-          }
+        const odoo = await loadUsableConnections(signal, (type) => type === "odoo");
+        if (signal.aborted) return;
+        setOdooConnections(odoo);
+        // Auto-select if only one connection
+        const autoSelected = autoSelectConnection(odoo);
+        if (autoSelected) {
+          setSelectedConnectionId(autoSelected);
         }
+      } catch (err) {
+        reportLoadFailure(
+          err,
+          signal,
+          "Couldn't load the Odoo connections. Try refreshing the page."
+        );
       } finally {
-        if (!cancelled) setLoadingConnections(false);
+        if (!signal.aborted) setLoadingConnections(false);
       }
     })();
+    // `loadingConnections` is one flag shared by this effect and the mailbox
+    // one, so clearing it here — rather than only in the `finally`, which an
+    // abort deliberately skips — is what keeps it owned by whichever effect is
+    // currently mounted. React runs every cleanup before any setup, so the
+    // successor's `true` always lands after this `false`.
     return () => {
-      cancelled = true;
+      controller.abort();
+      setLoadingConnections(false);
     };
   }, [requiresOdooConnection]);
 
   // Fetch email connections when an email template is selected
   useEffect(() => {
     if (!requiresEmailConnection) return;
-    let cancelled = false;
-    (async () => {
+    const controller = new AbortController();
+    const { signal } = controller;
+    void (async () => {
       setLoadingConnections(true);
       try {
-        const res = await fetch("/api/integrations");
-        if (cancelled) return;
-        if (res.ok) {
-          const data = await res.json();
-          // Count every email provider (Google and Microsoft alike) and hide
-          // unreadable rows — same reasoning as the Odoo filter above.
-          const email = (data as OdooConnection[]).filter(
-            (c: OdooConnection) => EMAIL_CONNECTION_TYPE_SET.has(c.type) && !c.cannotDecrypt
-          );
-          if (!cancelled) {
-            setEmailConnections(email);
-            // Auto-select if only one mailbox
-            const autoSelected = autoSelectConnection(email);
-            if (autoSelected) {
-              setSelectedConnectionId(autoSelected);
-            }
-          }
+        // Every email provider counts, Google and Microsoft alike.
+        const email = await loadUsableConnections(signal, (type) =>
+          EMAIL_CONNECTION_TYPE_SET.has(type)
+        );
+        if (signal.aborted) return;
+        setEmailConnections(email);
+        // Auto-select if only one mailbox
+        const autoSelected = autoSelectConnection(email);
+        if (autoSelected) {
+          setSelectedConnectionId(autoSelected);
         }
+      } catch (err) {
+        reportLoadFailure(err, signal, "Couldn't load the mailboxes. Try refreshing the page.");
       } finally {
-        if (!cancelled) setLoadingConnections(false);
+        if (!signal.aborted) setLoadingConnections(false);
       }
     })();
+    // Same shared-flag reasoning as the Odoo effect above.
     return () => {
-      cancelled = true;
+      controller.abort();
+      setLoadingConnections(false);
     };
   }, [requiresEmailConnection]);
 
@@ -323,9 +398,13 @@ export function NewAgentForm() {
 
   // Reset directory selection and pre-fill tagline/name when switching templates
   useEffect(() => {
-    let cancelled = false;
+    // One cancellation mechanism for the whole effect: the microtasks below read
+    // the same signal the request is given, so there is no boolean answering the
+    // question a second time and no way for the two to disagree.
+    const controller = new AbortController();
+    const { signal } = controller;
     void Promise.resolve().then(() => {
-      if (cancelled) return;
+      if (signal.aborted) return;
       setSelectedPaths([]);
       setDirectories([]);
       setOdooConnections([]);
@@ -340,33 +419,34 @@ export function NewAgentForm() {
 
     // Pre-fill name with a suggested name (except for custom template)
     if (selectedTemplate && selectedTemplate !== "custom") {
-      (async () => {
+      void (async () => {
+        // The one load here that stays silent when it fails, and deliberately:
+        // the worst an unreadable agent list costs is a suggestion that repeats
+        // a name, which the user is about to overtype anyway. Silence is not a
+        // reason to skip the cancellation — this result lands in the form
+        // itself, so a late one would overwrite a name already being typed.
+        let existingNames: string[] = [];
         try {
-          const res = await fetch("/api/agents");
-          if (cancelled) return;
-          const existingNames: string[] = res.ok
-            ? ((await res.json()) as Array<{ name: string }>).map((a) => a.name)
-            : [];
-          if (cancelled) return;
-          const suggested = pickSuggestedName(selectedTemplate, existingNames);
-          if (suggested && !cancelled) {
-            form.setValue("name", suggested);
-            // Select all text so users can overtype immediately. The layout
-            // effect performs the selection after the value is committed.
-            selectNameAfterCommitRef.current = true;
-          }
+          const agents = await apiGet<Array<{ name: string }>>("/api/agents", { signal });
+          existingNames = (agents ?? []).map((a) => a.name);
         } catch {
-          // Ignore — user can still type a name manually
+          // Suggest from an empty list — see above.
+        }
+        if (signal.aborted) return;
+        const suggested = pickSuggestedName(selectedTemplate, existingNames);
+        if (suggested) {
+          form.setValue("name", suggested);
+          // Select all text so users can overtype immediately. The layout
+          // effect performs the selection after the value is committed.
+          selectNameAfterCommitRef.current = true;
         }
       })();
     } else if (selectedTemplate === "custom") {
       void Promise.resolve().then(() => {
-        if (!cancelled) form.setValue("name", "");
+        if (!signal.aborted) form.setValue("name", "");
       });
     }
-    return () => {
-      cancelled = true;
-    };
+    return () => controller.abort();
   }, [selectedTemplate]); // eslint-disable-line react-hooks/exhaustive-deps
 
   async function onSubmit(values: AgentFormValues) {
@@ -402,10 +482,10 @@ export function NewAgentForm() {
         body.connectionId = selectedConnectionId;
       }
 
-      const agent = await apiPost<{ id: string; warning?: string }, CreateAgentInput>(
-        "/api/agents",
-        body
-      );
+      const agent = await apiPost<
+        { id: string; warning?: string; skippedMcpTools?: string[] },
+        CreateAgentInput
+      >("/api/agents", body);
       // #880 — the route creates the agent even when applying it to the OC
       // runtime fails, returning a non-blocking `warning` instead of a 500.
       // Surface it as a warning toast (sonner persists across the navigation
@@ -413,6 +493,27 @@ export function NewAgentForm() {
       if (typeof agent?.warning === "string" && agent.warning.length > 0) {
         toast.warning(agent.warning);
       }
+
+      // The agent exists — a missing tool must never look like a failed
+      // create. But it must not be silent either: without this the user gets
+      // an agent quietly short of the tools its template promised and only
+      // finds out mid-conversation. Completed action + caveat → toast, not an
+      // inline error (AGENTS.md error/notification policy).
+      const skipped: string[] = agent?.skippedMcpTools ?? [];
+      if (skipped.length > 0) {
+        const agentName = values.name.trim();
+        const preset = selectedTemplateObj?.requiresMcpConnection;
+        const providerName = preset ? getMcpPreset(preset).displayName : "connection";
+        const noun = skipped.length === 1 ? "tool" : "tools";
+        // Deliberately states no cause: the server reports names only, and a
+        // skip means EITHER the preset has no active connection OR the tool
+        // wasn't in that connection's synced list. Naming the wrong one would
+        // send the user to fix the wrong thing.
+        toast.warning(`${agentName} is ready, but ${skipped.length} ${noun} couldn't be granted`, {
+          description: `Couldn't grant ${providerName} ${noun}: ${skipped.join(", ")}. Check Agent Settings → Permissions to review what ${agentName} can use.`,
+        });
+      }
+
       triggerRestart();
       router.push(`/chat/${agent.id}`);
       router.refresh();
@@ -438,7 +539,7 @@ export function NewAgentForm() {
     hasMissingModels;
 
   return (
-    <div className={"p-4 md:p-8 " + (selectedTemplate ? "max-w-lg" : "max-w-3xl")}>
+    <div ref={rootRef} className={"p-4 md:p-8 " + (selectedTemplate ? "max-w-lg" : "max-w-3xl")}>
       <h1 className="text-2xl font-bold mb-2">Create New Agent</h1>
 
       {!selectedTemplate ? (
@@ -630,11 +731,16 @@ export function NewAgentForm() {
                   {requiresDirectories && (
                     <div className="space-y-3">
                       <h4 className="text-sm font-medium">Data Directories</h4>
-                      <DirectoryPicker
-                        directories={directories}
-                        selected={selectedPaths}
-                        onChange={setSelectedPaths}
-                      />
+                      {/* One empty state, not two: the picker has its own, but
+                          this form's richer box replaces it here. */}
+                      {directories.length > 0 && (
+                        <DirectoryPicker
+                          directories={directories}
+                          selected={selectedPaths}
+                          onChange={setSelectedPaths}
+                          label="Data Directories"
+                        />
+                      )}
 
                       {directories.length === 0 && (
                         <div className="flex items-start gap-2 rounded-md border border-blue-200 bg-blue-50 p-3 dark:border-blue-800 dark:bg-blue-950">
@@ -661,6 +767,13 @@ export function NewAgentForm() {
                       </DocsLink>
                     </div>
                   )}
+
+                  {/* Not a blocker: page fetch works without a search
+                      provider, and search turns on once one is added (#1297). */}
+                  {selectedTemplateObj?.requiresWeb &&
+                    selectedTemplateObj.webSearchConfigured === false && (
+                      <WebSearchNotSetUpNotice />
+                    )}
 
                   <PermissionPreview template={selectedTemplateObj} />
 

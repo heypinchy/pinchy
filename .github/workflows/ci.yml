@@ -104,7 +104,7 @@ jobs:
 
   # The two images are built by a MATRIX (one runner each), not as two steps of
   # one job. They are genuinely independent — both start `FROM
-  # mirror.gcr.io/library/node:22-slim` and neither `COPY --from`s the other —
+  # mirror.gcr.io/library/node:24-slim` and neither `COPY --from`s the other —
   # and building them serially put their two ~10 min builds end-to-end on the
   # critical path of all 11 downstream Docker/E2E jobs (measured: 20m06 on a
   # cold cache, run 29559529435). Two runners build them in true parallel, which
@@ -148,7 +148,10 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
+      # Registry fallback for the FROM lines — see the file.
       - uses: docker/setup-buildx-action@v4
+        with:
+          buildkitd-config: .github/buildkitd.toml
 
       - uses: docker/login-action@v4
         with:
@@ -267,7 +270,7 @@ jobs:
       # formats. `quality` is ungated (it is required), so this runs on every PR,
       # including docs-only ones — which is why the old dedicated
       # `docs-format.yml` workflow is gone rather than duplicated here.
-      # See AGENTS.md § "One Format Gate, Whole-Tree, From The Root".
+      # See agent-rules/tooling.md § "One Format Gate, Whole-Tree, From The Root".
       - name: Format check (repo)
         run: pnpm format:check
 
@@ -276,8 +279,8 @@ jobs:
       #
       # PR #1063 landed a ci.yml GitHub could not parse. Nothing failed —
       # the required checks reported "Expected — Waiting for status" instead,
-      # which is the unmergeable-with-nothing-broken shape AGENTS.md already
-      # documents twice (§ "CI Path Filtering Is Job-Level" and § "Never Put
+      # which is the unmergeable-with-nothing-broken shape agent-rules/ci.md
+      # already documents twice (§ "CI Path Filtering Is Job-Level" and § "Never Put
       # A Required Check In A Matrix"), arriving here from a third direction.
       #
       # And release.yml / pre-release.yml both passed `config-inline:` to
@@ -314,7 +317,7 @@ jobs:
       # its verdict when somebody edits this file. shellcheck and pyflakes are
       # NOT: actionlint shells out to whatever the `ubuntu-latest` image
       # happens to ship, so a runner-image bump that adds one rule turns main
-      # red with no commit behind it. AGENTS.md makes exactly this call for
+      # red with no commit behind it. agent-rules/docs.md makes exactly this call for
       # the docs-freshness sweep ("a check that can go red between two
       # identical commits does not belong in front of a merge button"), and it
       # applies with more force here, because this check gates every merge.
@@ -423,7 +426,7 @@ jobs:
         # docs/dist/, so it MUST follow the build step. It lives here, in the
         # ungated `quality` job, rather than in a job of its own: a docs check
         # gated on `changes` would skip on exactly the docs-only PRs it guards —
-        # see AGENTS.md § "CI Path Filtering Is Job-Level, Never Workflow-Level".
+        # see agent-rules/ci.md § "CI Path Filtering Is Job-Level, Never Workflow-Level".
         run: cd docs && pnpm check:anchors
 
       - name: Docs rendered-table check (built output)
@@ -437,6 +440,12 @@ jobs:
         # generated index and the built site still describe the same set of
         # pages — in both directions. Reads docs/dist/, so same ordering rule.
         run: cd docs && pnpm check:llms
+
+      - name: Docs Mermaid diagram check (built output)
+        # A ```mermaid block must ship as a diagram, not as its own source in a
+        # code block — which is what the astro 7 upgrade first produced, with
+        # every other check green (#851). Reads docs/dist/, same ordering rule.
+        run: cd docs && pnpm check:diagrams
 
       - name: Squawk migration lint (changed files only)
         if: github.event_name == 'pull_request'
@@ -471,7 +480,7 @@ jobs:
           # Fail if the PR removes test cases on net — deleted test files or
           # removed it()/test() blocks — without an explicit, tracked override.
           # Closes the gap left by no-untracked-skips (which only catches
-          # .skip/.todo). See AGENTS.md § "No Untracked Test Removal".
+          # .skip/.todo). See agent-rules/testing.md § "No Untracked Test Removal".
           #
           # Fetch base + deepen HEAD so a merge-base resolves (correct PR-diff
           # semantics). The guard falls back to a tip-to-tip diff if it can't,
@@ -491,7 +500,7 @@ jobs:
           # registry, an agent template, the audit event catalogue, the settings
           # navigation, a plugin's declared tools) without touching docs/.
           # The docs-coverage guard catches a drifted LIST; this catches prose
-          # that quietly became untrue. See AGENTS.md § "A User-Visible Change
+          # that quietly became untrue. See agent-rules/docs.md § "A User-Visible Change
           # Needs A Docs Change".
           #
           # The fetches above already deepened base and HEAD for the
@@ -572,7 +581,7 @@ jobs:
 
       - uses: actions/setup-node@v7
         with:
-          node-version: 22
+          node-version-file: .nvmrc
 
       - name: Verify private key matches public key
         env:
@@ -660,7 +669,11 @@ jobs:
   e2e:
     name: E2E Tests
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    # ≥2× the slowest green run: up to 16.8 min on 2026-11-05 before the
+    # accessibility sweep (e2e/23-accessibility.spec.ts) joined; its first
+    # green run with the sweep took 9.6 min (run 42106485600). Room for the
+    # slow end of that spread plus the sweep, doubled.
+    timeout-minutes: 40
 
     services:
       postgres:
@@ -745,7 +758,9 @@ jobs:
       (needs.build-image.result == 'success' ||
        needs.build-image.result == 'skipped')
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    # 2x the slowest green run (11m52 on #1293, including ~70s for
+    # reclaim-docker-disk), plus room for the fork path's two local builds.
+    timeout-minutes: 30
     permissions:
       contents: read
       packages: read
@@ -760,13 +775,15 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
-      - uses: ./.github/actions/docker-mirror
-
+      # Log in first: docker-mirror's docker.io fallback is authenticated
+      # only if the credentials are already in ~/.docker/config.json.
       - name: Log in to Docker Hub
         uses: docker/login-action@v4
         with:
           username: ${{ secrets.DOCKERHUB_USERNAME }}
           password: ${{ secrets.DOCKERHUB_TOKEN }}
+
+      - uses: ./.github/actions/docker-mirror
 
       - name: Log in to GHCR (skip on fork PRs)
         if: needs.build-image.result == 'success'
@@ -815,8 +832,8 @@ jobs:
         run: |
           # Guarantee the full local-embedding chain works in the shipped image:
           # the llama-cpp provider loads from plugins.allow, the bundled
-          # EmbeddingGemma GGUF is present, boot-staging + registry refresh make
-          # it discoverable, `openclaw memory index` builds the vector index, and
+          # EmbeddingGemma GGUF is present, boot-staging makes it
+          # discoverable, `openclaw memory index` builds the vector index, and
           # memory_search semantically recalls a stored fact. `--network none`
           # means a regression that needs a remote model or API key (e.g. a
           # revert to memory-core's `openai` default) fails LOUD here instead of
@@ -826,6 +843,20 @@ jobs:
             -v "$PWD/config/verify-memory-search.sh:/verify-memory-search.sh:ro" \
             --entrypoint bash \
             ghcr.io/heypinchy/pinchy-openclaw:latest /verify-memory-search.sh
+
+      - uses: ./.github/actions/setup-pnpm
+
+      - name: Office converter boundary canary (no network, no secrets)
+        # LibreOffice opens files anyone with write access to a mounted share
+        # can plant. The office-converter service is what takes its network
+        # and its secrets away; this drives the image under test through the
+        # service exactly as docker-compose.yml declares it, with every profile
+        # and preflight hardening switched OFF, and asserts a host listener
+        # hears nothing — next to a CONTROL run on a bridge network that does
+        # fetch. Needs only the image, not the stack.
+        run: pnpm -C packages/web exec vitest run src/__tests__/lib/knowledge/office-convert.sidecar.canary.test.ts
+        env:
+          KB_SIDECAR_CANARY_VERSION: latest
 
       - name: Start production stack
         run: docker compose up -d
@@ -863,7 +894,7 @@ jobs:
 
       - name: Verify infrastructure ready (production)
         run: |
-          for i in $(seq 1 15); do
+          for i in $(seq 1 60); do
             BODY=$(curl -sf http://localhost:7777/api/setup/status 2>/dev/null || echo '{}')
             DB=$(echo "$BODY" | jq -r '.infrastructure.database // "unknown"')
             OC=$(echo "$BODY" | jq -r '.infrastructure.openclaw // "unknown"')
@@ -946,8 +977,8 @@ jobs:
         run: |
           # OpenClaw creates openclaw.json with root-only permissions (600).
           # Pinchy runs as non-root and needs write access for provider/agent config.
-          # start-openclaw.sh chmods the file to 666 via a 50ms background tick
-          # after each OpenClaw startup, including the SIGUSR1-driven internal
+          # start-openclaw.sh's permission watcher chmods the file to 666 on the
+          # inotify event of every OpenClaw write, including the SIGUSR1-driven internal
           # restarts triggered when setup writes the Smithers config.
           #
           # The state we're asserting is "eventually 666" — OpenClaw can write
@@ -967,23 +998,67 @@ jobs:
           docker compose exec -T openclaw ls -la /root/.openclaw/openclaw.json
           exit 1
 
-      - name: Verify Pinchy can write per-agent auth-profiles (#934)
+      - name: Verify the OpenClaw container does not poll while idle
         run: |
-          # agents/<id>/agent is shared: Pinchy (uid 999) writes auth-profiles.json
-          # there, OpenClaw (root) derives models.json in the same directory —
-          # creating it at mode 0700 and re-asserting that mode on every write.
-          # Root ignores mode bits, so the ONLY thing keeping Pinchy able to write
-          # is OWNERSHIP, repaired by start-openclaw.sh's fix_config_permissions
-          # tick. Without that repair the next provider save fails with EACCES,
-          # regenerateOpenClawConfig never pushes openclaw.json, and every dispatch
-          # dies with `Unknown model: …` — what the user sees is the agent going
-          # silent (setup-wizard E2E, CI run 30554860337).
+          # The permission repair used to be a 50 ms tick that forked seven
+          # `find`s per pass: ~140 processes a second per container, idle or
+          # not. At the TEDAI workshop (~130 instances on one host) that tick
+          # alone held the host at a load of 60–88. It is event-driven now
+          # (watch_config_permissions, config/fix-config-permissions.sh), with a
+          # pass every 5 s as a safety net.
+          #
+          # /proc/loadavg's last field is the last PID allocated in the
+          # container's PID namespace, so its growth over a quiet window counts
+          # every process (and thread) the container started. Measured on the
+          # OpenClaw image with the old tick: ~1,400 in 10 s; with the watcher:
+          # ~60 in CI. The ceiling sits well between the two. A gateway restart
+          # can start a burst of processes, so up to three windows are measured
+          # and one quiet window passes: a polling loop is loud in every window.
+          # A negative count means the PID counter wrapped inside the window,
+          # which says nothing either way, so that window does not pass.
+          LAST_PID() {
+            local pid
+            pid=$(docker compose exec -T openclaw awk '{print $5}' /proc/loadavg | tr -d '\r\n')
+            case "$pid" in
+              ''|*[!0-9]*)
+                echo "::error::could not read the last PID from the OpenClaw container's /proc/loadavg (got: '$pid')" >&2
+                return 1
+                ;;
+            esac
+            echo "$pid"
+          }
+          for window in 1 2 3; do
+            BEFORE=$(LAST_PID)
+            sleep 10
+            AFTER=$(LAST_PID)
+            STARTED=$((AFTER - BEFORE))
+            echo "window $window: processes started in the OpenClaw container in 10 s: $STARTED"
+            if [ "$STARTED" -ge 0 ] && [ "$STARTED" -le 400 ]; then
+              exit 0
+            fi
+          done
+          echo "::error::the OpenClaw container started over 400 processes in each of three 10 s windows — something in start-openclaw.sh is polling again"
+          docker compose exec -T openclaw ps -eo pid,ppid,etime,args | head -50
+          exit 1
+
+      - name: Verify the per-agent directory ownership repair (#934)
+        run: |
+          # agents/<id>/agent is shared: OpenClaw (root) derives models.json there,
+          # creating the directory at mode 0700 and re-asserting that mode on every
+          # write. Up to OpenClaw 2026.7 Pinchy (uid 999) wrote auth-profiles.json
+          # into it, and a root-owned directory made that write fail with EACCES,
+          # so regenerateOpenClawConfig never pushed openclaw.json and every
+          # dispatch died with `Unknown model: …` (setup-wizard E2E, CI run
+          # 30554860337). OpenClaw 2026.9 retired that file and Pinchy no longer
+          # writes there; start-openclaw.sh's config permissions watcher keeps
+          # repairing the ownership until that is confirmed on a released install,
+          # and this step keeps the repair honest while it exists.
           #
           # This reproduces the condition rather than waiting for it. Observing
           # the live directories is not a check: the smoke wizard configures no
-          # provider, so Pinchy writes no auth-profiles.json and OpenClaw has no
-          # catalog to derive — the first version of this step found nothing to
-          # probe on every run and warned instead of verifying. So create exactly
+          # provider, so OpenClaw has no catalog to derive — the first version
+          # of this step found nothing to probe on every run and warned instead
+          # of verifying. So create exactly
           # what OpenClaw creates (root-owned, mode 0700) and assert the tick
           # hands it back.
           # Use the REAL Smithers id, never an invented one: OpenClaw's
@@ -1000,7 +1075,7 @@ jobs:
           # The fixture is root-owned BY CONSTRUCTION: root runs chmod 700 and an
           # explicit chown, both under `set -e`, so a fixture that didn't take
           # fails the exec. A post-hoc `stat` from a second exec cannot be the
-          # guard — the repair is a 50 ms tick and a docker exec round-trip is
+          # guard — the repair fires within milliseconds and a docker exec round-trip is
           # slower, so it reports uid 999 and fails on the fix working (first run
           # of this step did exactly that). The uid is logged for diagnostics;
           # either value is expected, and the write below is the assertion.
@@ -1011,10 +1086,10 @@ jobs:
             chown root:root /root/.openclaw/agents/$AGENT_ID/agent
             stat -c '%u' /root/.openclaw/agents/$AGENT_ID/agent
           " | tr -d '\r\n')
-          echo "fixture created root-owned 0700; uid observed right after chown: $OWNER (999 = the tick already won)"
+          echo "fixture created root-owned 0700; uid observed right after chown: $OWNER (999 = the watcher already won)"
 
-          # 20 s: the repair is a 50 ms tick, so this only has to ride out a
-          # gateway restart that has the loop paused.
+          # 20 s: the repair is event-driven (with a 5 s safety pass), so this
+          # only has to ride out a gateway restart.
           OK=0
           for i in $(seq 1 20); do
             if OUT=$(docker compose exec -T --user pinchy pinchy sh -c \
@@ -1026,7 +1101,7 @@ jobs:
             sleep 1
           done
           if [ "$OK" != 1 ]; then
-            echo "::error::Pinchy (uid 999) cannot write /openclaw-config/agents/<id>/agent — auth-profiles.json writes will fail with EACCES: $OUT"
+            echo "::error::Pinchy (uid 999) cannot write /openclaw-config/agents/<id>/agent — the #934 ownership repair did not run: $OUT"
             docker compose exec -T openclaw sh -c 'ls -lan /root/.openclaw/agents; ls -lan /root/.openclaw/agents/*/' || true
           fi
           [ "$OK" = 1 ]
@@ -1047,6 +1122,40 @@ jobs:
             echo "::warning::Pinchy logged $ERROR_COUNT OpenClaw connection errors (expected at most 1)"
           fi
           echo "Clean startup verified (restarts=$RESTART_COUNT, connection_errors=$ERROR_COUNT)"
+
+      - name: Verify Office conversion goes through the sidecar, and only the sidecar
+        run: |
+          # The canary above proves the converter service has no network. This
+          # proves the shipped stack actually USES it: the web container stages
+          # a document in the shared spool and the sidecar converts it. Then,
+          # with the sidecar stopped, the same conversion must come back
+          # `infrastructure` — if the web container quietly converted on its
+          # own, LibreOffice would be back next to the secrets and nothing else
+          # would notice. Run as the pinchy user, like the web process: the
+          # converter (its own uid, pinchy's group) writes into the batch
+          # through the modes that user's batches carry.
+          wait_converter() {
+            for i in $(seq 1 30); do
+              [ "$(docker compose ps office-converter --format '{{.Health}}')" = "healthy" ] && return 0
+              sleep 2
+            done
+            echo "::error::office-converter did not become healthy"
+            docker compose ps
+            docker compose logs office-converter
+            return 1
+          }
+          check() {
+            docker compose exec -T --user pinchy pinchy \
+              node --import tsx scripts/check-office-converter.ts --expect "$1"
+          }
+          wait_converter
+          check converted || { docker compose logs office-converter; exit 1; }
+          docker compose stop office-converter
+          # The stopped converter leaves its socket, so the web side waits
+          # ~20 s for a restart before it books the batch.
+          check infrastructure
+          docker compose start office-converter
+          wait_converter
 
       - name: Verify plugins load + deps survive a pinchy-only restart (PR #275 regression)
         run: |
@@ -1185,6 +1294,15 @@ jobs:
         if: always()
         run: docker compose down -v
 
+      # The dev stack rebuilds both images from scratch (~16G); the production
+      # ones above are not inputs to that build and must not share the disk
+      # with it. AWS-hosted runners ran out of space here. On a fork PR
+      # the prod images were built here and their cache stays, so the dev
+      # OpenClaw build reuses it and only the dev Pinchy build adds new data.
+      - uses: ./.github/actions/reclaim-docker-disk
+        with:
+          min-free-gb: ${{ needs.build-image.result == 'skipped' && '12' || '22' }}
+
       - name: Start dev stack
         run: docker compose -f docker-compose.yml -f docker-compose.dev.yml up --build -d
         env:
@@ -1212,7 +1330,7 @@ jobs:
 
       - name: Verify infrastructure ready (dev)
         run: |
-          for i in $(seq 1 15); do
+          for i in $(seq 1 60); do
             BODY=$(curl -sf http://localhost:7777/api/setup/status 2>/dev/null || echo '{}')
             DB=$(echo "$BODY" | jq -r '.infrastructure.database // "unknown"')
             OC=$(echo "$BODY" | jq -r '.infrastructure.openclaw // "unknown"')
@@ -1288,13 +1406,15 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
-      - uses: ./.github/actions/docker-mirror
-
+      # Log in first: docker-mirror's docker.io fallback is authenticated
+      # only if the credentials are already in ~/.docker/config.json.
       - name: Log in to Docker Hub
         uses: docker/login-action@v4
         with:
           username: ${{ secrets.DOCKERHUB_USERNAME }}
           password: ${{ secrets.DOCKERHUB_TOKEN }}
+
+      - uses: ./.github/actions/docker-mirror
 
       - name: Log in to GHCR (skip on fork PRs)
         if: needs.build-image.result == 'success'
@@ -1383,8 +1503,8 @@ jobs:
         run: |
           RUNNING=$(docker compose ps --format json | jq -rs '[.[] | select(.State == "running")] | length')
           echo "Running services: $RUNNING"
-          if [ "$RUNNING" -ne 3 ]; then
-            echo "::error::Expected 3 running services (pinchy, openclaw, db), got $RUNNING"
+          if [ "$RUNNING" -ne 4 ]; then
+            echo "::error::Expected 4 running services (pinchy, office-converter, openclaw, db), got $RUNNING"
             docker compose ps
             exit 1
           fi
@@ -1421,7 +1541,9 @@ jobs:
 
   end-user-upgrade:
     name: End-user upgrade simulation
-    timeout-minutes: 15
+    # ~4 min before the OpenClaw state step; that step adds ~4-5 min (two
+    # gateway boots on the old image's state, one doctor import, one restart).
+    timeout-minutes: 25
     needs: [changes, build-image]
     # See docker-smoke: build-image is skipped both on fork PRs (fall back to a
     # local build) and on docs-only PRs (build nothing) — only the changes gate
@@ -1439,13 +1561,15 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
-      - uses: ./.github/actions/docker-mirror
-
+      # Log in first: docker-mirror's docker.io fallback is authenticated
+      # only if the credentials are already in ~/.docker/config.json.
       - name: Log in to Docker Hub
         uses: docker/login-action@v4
         with:
           username: ${{ secrets.DOCKERHUB_USERNAME }}
           password: ${{ secrets.DOCKERHUB_TOKEN }}
+
+      - uses: ./.github/actions/docker-mirror
 
       - name: Log in to GHCR (skip on fork PRs)
         if: needs.build-image.result == 'success'
@@ -1658,6 +1782,27 @@ jobs:
             exit 1
           fi
 
+      # The steps above prove Pinchy comes up; they never had an agent or a
+      # chat, and Pinchy's /api/health stays green while the OpenClaw container
+      # crash-loops. That is how v0.11.0-rc shipped a gateway that refused to
+      # start on state written by OpenClaw 2026.7 until `doctor --fix` ran.
+      # This step writes real state with the previous release's OpenClaw image
+      # (two agents, one chat each), boots this build's image on it, and checks
+      # the gateway starts, the chats read back, openclaw.json is untouched and
+      # no background job that calls the model is switched on. One agent is
+      # deleted from the config in between: its chat is checked after it is
+      # configured again, because OpenClaw serves no sessions of an agent it
+      # has no config for.
+      - name: OpenClaw state from the previous release starts and stays readable
+        if: steps.prev.outputs.skip == 'false' && steps.pull-prev.outputs.skip == 'false'
+        env:
+          PREV_TAG: ${{ steps.prev.outputs.tag }}
+        run: |
+          SHORT_SHA=$(echo "${GITHUB_SHA}" | cut -c1-12)
+          scripts/openclaw-state-upgrade/run.sh \
+            "ghcr.io/heypinchy/pinchy-openclaw:${PREV_TAG}" \
+            "ghcr.io/heypinchy/pinchy-openclaw:test-${SHORT_SHA}"
+
       - name: Tear down
         if: always() && steps.prev.outputs.skip == 'false' && steps.pull-prev.outputs.skip == 'false'
         working-directory: ${{ steps.install-dir.outputs.path }}
@@ -1697,13 +1842,15 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
-      - uses: ./.github/actions/docker-mirror
-
+      # Log in first: docker-mirror's docker.io fallback is authenticated
+      # only if the credentials are already in ~/.docker/config.json.
       - name: Log in to Docker Hub
         uses: docker/login-action@v4
         with:
           username: ${{ secrets.DOCKERHUB_USERNAME }}
           password: ${{ secrets.DOCKERHUB_TOKEN }}
+
+      - uses: ./.github/actions/docker-mirror
 
       - name: Log in to GHCR (skip on fork PRs)
         if: needs.build-image.result == 'success'
@@ -1724,7 +1871,7 @@ jobs:
 
       - name: Start test stack with mock Odoo (CI — pre-built images)
         if: needs.build-image.result == 'success'
-        run: docker compose -f docker-compose.yml -f docker-compose.e2e.yml -f docker-compose.odoo-test.yml up -d
+        run: bash scripts/ci-compose-up.sh -f docker-compose.yml -f docker-compose.e2e.yml -f docker-compose.odoo-test.yml
         env:
           PINCHY_IMAGE: ${{ needs.build-image.outputs.pinchy-image }}
           OPENCLAW_IMAGE: ${{ needs.build-image.outputs.openclaw-image }}
@@ -1733,7 +1880,7 @@ jobs:
 
       - name: Start test stack with mock Odoo (fork PR fallback — local build)
         if: needs.build-image.result == 'skipped'
-        run: docker compose -f docker-compose.yml -f docker-compose.e2e.yml -f docker-compose.odoo-test.yml up --build -d
+        run: bash scripts/ci-compose-up.sh --build -f docker-compose.yml -f docker-compose.e2e.yml -f docker-compose.odoo-test.yml
         env:
           BETTER_AUTH_SECRET: ci-test-secret-not-for-production
           ENCRYPTION_KEY: 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
@@ -1822,13 +1969,15 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
-      - uses: ./.github/actions/docker-mirror
-
+      # Log in first: docker-mirror's docker.io fallback is authenticated
+      # only if the credentials are already in ~/.docker/config.json.
       - name: Log in to Docker Hub
         uses: docker/login-action@v4
         with:
           username: ${{ secrets.DOCKERHUB_USERNAME }}
           password: ${{ secrets.DOCKERHUB_TOKEN }}
+
+      - uses: ./.github/actions/docker-mirror
 
       - name: Log in to GHCR (skip on fork PRs)
         if: needs.build-image.result == 'success'
@@ -1849,7 +1998,7 @@ jobs:
 
       - name: Start test stack with mock Brave (CI — pre-built images)
         if: needs.build-image.result == 'success'
-        run: docker compose -f docker-compose.yml -f docker-compose.e2e.yml -f docker-compose.web-test.yml up -d
+        run: bash scripts/ci-compose-up.sh -f docker-compose.yml -f docker-compose.e2e.yml -f docker-compose.web-test.yml
         env:
           PINCHY_IMAGE: ${{ needs.build-image.outputs.pinchy-image }}
           OPENCLAW_IMAGE: ${{ needs.build-image.outputs.openclaw-image }}
@@ -1858,7 +2007,7 @@ jobs:
 
       - name: Start test stack with mock Brave (fork PR fallback — local build)
         if: needs.build-image.result == 'skipped'
-        run: docker compose -f docker-compose.yml -f docker-compose.e2e.yml -f docker-compose.web-test.yml up --build -d
+        run: bash scripts/ci-compose-up.sh --build -f docker-compose.yml -f docker-compose.e2e.yml -f docker-compose.web-test.yml
         env:
           BETTER_AUTH_SECRET: ci-test-secret-not-for-production
           ENCRYPTION_KEY: 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
@@ -1949,13 +2098,15 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
-      - uses: ./.github/actions/docker-mirror
-
+      # Log in first: docker-mirror's docker.io fallback is authenticated
+      # only if the credentials are already in ~/.docker/config.json.
       - name: Log in to Docker Hub
         uses: docker/login-action@v4
         with:
           username: ${{ secrets.DOCKERHUB_USERNAME }}
           password: ${{ secrets.DOCKERHUB_TOKEN }}
+
+      - uses: ./.github/actions/docker-mirror
 
       - name: Log in to GHCR (skip on fork PRs)
         if: needs.build-image.result == 'success'
@@ -1976,7 +2127,7 @@ jobs:
 
       - name: Start test stack with mock Gmail (CI — pre-built images)
         if: needs.build-image.result == 'success'
-        run: docker compose -f docker-compose.yml -f docker-compose.e2e.yml -f docker-compose.email-test.yml up -d
+        run: bash scripts/ci-compose-up.sh -f docker-compose.yml -f docker-compose.e2e.yml -f docker-compose.email-test.yml
         env:
           PINCHY_IMAGE: ${{ needs.build-image.outputs.pinchy-image }}
           OPENCLAW_IMAGE: ${{ needs.build-image.outputs.openclaw-image }}
@@ -1985,7 +2136,7 @@ jobs:
 
       - name: Start test stack with mock Gmail (fork PR fallback — local build)
         if: needs.build-image.result == 'skipped'
-        run: docker compose -f docker-compose.yml -f docker-compose.e2e.yml -f docker-compose.email-test.yml up --build -d
+        run: bash scripts/ci-compose-up.sh --build -f docker-compose.yml -f docker-compose.e2e.yml -f docker-compose.email-test.yml
         env:
           BETTER_AUTH_SECRET: ci-test-secret-not-for-production
           ENCRYPTION_KEY: 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
@@ -2081,13 +2232,15 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
-      - uses: ./.github/actions/docker-mirror
-
+      # Log in first: docker-mirror's docker.io fallback is authenticated
+      # only if the credentials are already in ~/.docker/config.json.
       - name: Log in to Docker Hub
         uses: docker/login-action@v4
         with:
           username: ${{ secrets.DOCKERHUB_USERNAME }}
           password: ${{ secrets.DOCKERHUB_TOKEN }}
+
+      - uses: ./.github/actions/docker-mirror
 
       - name: Log in to GHCR (skip on fork PRs)
         if: needs.build-image.result == 'success'
@@ -2108,7 +2261,7 @@ jobs:
 
       - name: Start test stack with GreenMail (CI — pre-built images)
         if: needs.build-image.result == 'success'
-        run: docker compose -f docker-compose.yml -f docker-compose.e2e.yml -f docker-compose.imap-test.yml up -d
+        run: bash scripts/ci-compose-up.sh -f docker-compose.yml -f docker-compose.e2e.yml -f docker-compose.imap-test.yml
         env:
           PINCHY_IMAGE: ${{ needs.build-image.outputs.pinchy-image }}
           OPENCLAW_IMAGE: ${{ needs.build-image.outputs.openclaw-image }}
@@ -2117,7 +2270,7 @@ jobs:
 
       - name: Start test stack with GreenMail (fork PR fallback — local build)
         if: needs.build-image.result == 'skipped'
-        run: docker compose -f docker-compose.yml -f docker-compose.e2e.yml -f docker-compose.imap-test.yml up --build -d
+        run: bash scripts/ci-compose-up.sh --build -f docker-compose.yml -f docker-compose.e2e.yml -f docker-compose.imap-test.yml
         env:
           BETTER_AUTH_SECRET: ci-test-secret-not-for-production
           ENCRYPTION_KEY: 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
@@ -2186,6 +2339,133 @@ jobs:
         if: always()
         run: docker compose -f docker-compose.yml -f docker-compose.e2e.yml -f docker-compose.imap-test.yml down -v
 
+  mcp-e2e:
+    name: MCP E2E Tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    needs: [changes, build-image]
+    # See docker-smoke on why the changes gate is explicit rather than inferred
+    # from build-image being skipped.
+    if: >-
+      always() &&
+      needs.changes.outputs.code == 'true' &&
+      (needs.build-image.result == 'success' ||
+       needs.build-image.result == 'skipped')
+    permissions:
+      contents: read
+      packages: read
+
+    env:
+      PINCHY_VERSION: latest
+      DB_PASSWORD: pinchy-ci-smoke-pass
+
+    steps:
+      - uses: actions/checkout@v7
+
+      # Log in first: docker-mirror's docker.io fallback is authenticated
+      # only if the credentials are already in ~/.docker/config.json.
+      - name: Log in to Docker Hub
+        uses: docker/login-action@v4
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+
+      - uses: ./.github/actions/docker-mirror
+
+      - name: Log in to GHCR (skip on fork PRs)
+        if: needs.build-image.result == 'success'
+        uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - uses: ./.github/actions/setup-pnpm
+
+      - name: Pull pre-built CI images (skip on fork PRs)
+        if: needs.build-image.result == 'success'
+        uses: ./.github/actions/pull-ci-images
+        with:
+          pinchy-image: ${{ needs.build-image.outputs.pinchy-image }}
+          openclaw-image: ${{ needs.build-image.outputs.openclaw-image }}
+
+      - name: Start test stack with mock MCP server (CI — pre-built images)
+        if: needs.build-image.result == 'success'
+        run: bash scripts/ci-compose-up.sh -f docker-compose.yml -f docker-compose.e2e.yml -f docker-compose.mcp-test.yml
+        env:
+          PINCHY_IMAGE: ${{ needs.build-image.outputs.pinchy-image }}
+          OPENCLAW_IMAGE: ${{ needs.build-image.outputs.openclaw-image }}
+          BETTER_AUTH_SECRET: ci-test-secret-not-for-production
+          ENCRYPTION_KEY: 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+
+      - name: Start test stack with mock MCP server (fork PR fallback — local build)
+        if: needs.build-image.result == 'skipped'
+        run: bash scripts/ci-compose-up.sh --build -f docker-compose.yml -f docker-compose.e2e.yml -f docker-compose.mcp-test.yml
+        env:
+          BETTER_AUTH_SECRET: ci-test-secret-not-for-production
+          ENCRYPTION_KEY: 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+
+      - name: Wait for services
+        run: |
+          echo "Waiting for Pinchy..."
+          for i in $(seq 1 60); do
+            if curl -sf http://localhost:7777/api/health >/dev/null 2>&1; then
+              echo "Pinchy healthy (attempt $i)"
+              break
+            fi
+            if [ "$i" -eq 60 ]; then
+              echo "::error::Pinchy not healthy after 120s"
+              docker compose -f docker-compose.yml -f docker-compose.e2e.yml -f docker-compose.mcp-test.yml logs pinchy
+              exit 1
+            fi
+            sleep 2
+          done
+          echo "Waiting for mcp-mock..."
+          for i in $(seq 1 15); do
+            if curl -sf http://localhost:9007/control/health >/dev/null 2>&1; then
+              echo "mcp-mock healthy (attempt $i)"
+              break
+            fi
+            if [ "$i" -eq 15 ]; then
+              echo "::error::mcp-mock not healthy after 30s"
+              docker compose -f docker-compose.yml -f docker-compose.e2e.yml -f docker-compose.mcp-test.yml logs mcp-mock
+              exit 1
+            fi
+            sleep 2
+          done
+          echo "Waiting for OpenClaw connection..."
+          for i in $(seq 1 60); do
+            if docker compose -f docker-compose.yml -f docker-compose.e2e.yml -f docker-compose.mcp-test.yml logs pinchy 2>&1 | grep -q "Connected to OpenClaw Gateway"; then
+              echo "OpenClaw connected (attempt $i)"
+              break
+            fi
+            if [ "$i" -eq 60 ]; then
+              echo "::error::Pinchy never connected to OpenClaw"
+              docker compose -f docker-compose.yml -f docker-compose.e2e.yml -f docker-compose.mcp-test.yml logs pinchy openclaw
+              exit 1
+            fi
+            sleep 2
+          done
+
+      - uses: ./.github/actions/setup-playwright
+
+      - name: Run MCP E2E tests
+        run: pnpm -C packages/web test:e2e:mcp
+        env:
+          CI: true
+
+      - name: Capture diagnostics on failure
+        if: failure()
+        uses: ./.github/actions/capture-e2e-diagnostics
+        with:
+          compose-files: "-f docker-compose.yml -f docker-compose.e2e.yml -f docker-compose.mcp-test.yml"
+          mock-service: "mcp-mock"
+          artifact-name: "mcp-e2e"
+
+      - name: Tear down
+        if: always()
+        run: docker compose -f docker-compose.yml -f docker-compose.e2e.yml -f docker-compose.mcp-test.yml down -v
+
   # Sharded across two runners: at 8m22 of test time this was the longest job in
   # the matrix, and the matrix tail IS the run's wall-clock. The cost is real but
   # bounded — each shard pays the ~4m30 fixed overhead (image pull, stack boot)
@@ -2236,13 +2516,15 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
-      - uses: ./.github/actions/docker-mirror
-
+      # Log in first: docker-mirror's docker.io fallback is authenticated
+      # only if the credentials are already in ~/.docker/config.json.
       - name: Log in to Docker Hub
         uses: docker/login-action@v4
         with:
           username: ${{ secrets.DOCKERHUB_USERNAME }}
           password: ${{ secrets.DOCKERHUB_TOKEN }}
+
+      - uses: ./.github/actions/docker-mirror
 
       - name: Log in to GHCR (skip on fork PRs)
         if: needs.build-image.result == 'success'
@@ -2263,7 +2545,7 @@ jobs:
 
       - name: Start test stack with mock LLM providers (CI — pre-built images)
         if: needs.build-image.result == 'success'
-        run: docker compose $COMPOSE_FILES up -d
+        run: bash scripts/ci-compose-up.sh $COMPOSE_FILES
         env:
           PINCHY_IMAGE: ${{ needs.build-image.outputs.pinchy-image }}
           OPENCLAW_IMAGE: ${{ needs.build-image.outputs.openclaw-image }}
@@ -2272,7 +2554,7 @@ jobs:
 
       - name: Start test stack with mock LLM providers (fork PR fallback — local build)
         if: needs.build-image.result == 'skipped'
-        run: docker compose $COMPOSE_FILES up --build -d
+        run: bash scripts/ci-compose-up.sh --build $COMPOSE_FILES
         env:
           BETTER_AUTH_SECRET: ci-test-secret-not-for-production
           ENCRYPTION_KEY: 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
@@ -2365,8 +2647,8 @@ jobs:
     # docker-compose.e2e.yml using the production Dockerfile.pinchy
     # (uid 999 demotion via entrypoint.sh), matching what end users
     # actually run. Catches uid/permission mismatches between Pinchy
-    # (uid 999) and OpenClaw (root) — see e.g. PR #195's regression for
-    # the telegram-pairing.json mode 0600 case.
+    # (uid 999) and OpenClaw (root), e.g. a bootstrap file OpenClaw creates
+    # as root that Pinchy must rewrite (#1095).
     #
     # ${PINCHY_VERSION:?} on docker-compose.yml's `image:` line is
     # satisfied by any non-empty string; the build directive in
@@ -2378,13 +2660,15 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
-      - uses: ./.github/actions/docker-mirror
-
+      # Log in first: docker-mirror's docker.io fallback is authenticated
+      # only if the credentials are already in ~/.docker/config.json.
       - name: Log in to Docker Hub
         uses: docker/login-action@v4
         with:
           username: ${{ secrets.DOCKERHUB_USERNAME }}
           password: ${{ secrets.DOCKERHUB_TOKEN }}
+
+      - uses: ./.github/actions/docker-mirror
 
       - name: Log in to GHCR (skip on fork PRs)
         if: needs.build-image.result == 'success'
@@ -2410,7 +2694,7 @@ jobs:
 
       - name: Start test stack with mock Telegram (CI — pre-built images)
         if: needs.build-image.result == 'success'
-        run: docker compose -f docker-compose.yml -f docker-compose.e2e.yml -f docker-compose.test.yml up -d
+        run: bash scripts/ci-compose-up.sh -f docker-compose.yml -f docker-compose.e2e.yml -f docker-compose.test.yml
         env:
           PINCHY_IMAGE: ${{ needs.build-image.outputs.pinchy-image }}
           OPENCLAW_IMAGE: ${{ needs.build-image.outputs.openclaw-image }}
@@ -2419,7 +2703,7 @@ jobs:
 
       - name: Start test stack with mock Telegram (fork PR fallback — local build)
         if: needs.build-image.result == 'skipped'
-        run: docker compose -f docker-compose.yml -f docker-compose.e2e.yml -f docker-compose.test.yml up --build -d
+        run: bash scripts/ci-compose-up.sh --build -f docker-compose.yml -f docker-compose.e2e.yml -f docker-compose.test.yml
         env:
           BETTER_AUTH_SECRET: ci-test-secret-not-for-production
           ENCRYPTION_KEY: 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
@@ -2573,13 +2857,15 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
-      - uses: ./.github/actions/docker-mirror
-
+      # Log in first: docker-mirror's docker.io fallback is authenticated
+      # only if the credentials are already in ~/.docker/config.json.
       - name: Log in to Docker Hub
         uses: docker/login-action@v4
         with:
           username: ${{ secrets.DOCKERHUB_USERNAME }}
           password: ${{ secrets.DOCKERHUB_TOKEN }}
+
+      - uses: ./.github/actions/docker-mirror
 
       - name: Log in to GHCR (skip on fork PRs)
         if: needs.build-image.result == 'success'
@@ -2742,13 +3028,15 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
-      - uses: ./.github/actions/docker-mirror
-
+      # Log in first: docker-mirror's docker.io fallback is authenticated
+      # only if the credentials are already in ~/.docker/config.json.
       - name: Log in to Docker Hub
         uses: docker/login-action@v4
         with:
           username: ${{ secrets.DOCKERHUB_USERNAME }}
           password: ${{ secrets.DOCKERHUB_TOKEN }}
+
+      - uses: ./.github/actions/docker-mirror
 
       - name: Log in to GHCR (skip on fork PRs)
         if: needs.build-image.result == 'success'
@@ -2769,14 +3057,14 @@ jobs:
 
       - name: Start eval stack (CI — pre-built images)
         if: needs.build-image.result == 'success'
-        run: docker compose -f docker-compose.yml -f docker-compose.e2e.yml -f docker-compose.eval.yml up -d
+        run: bash scripts/ci-compose-up.sh -f docker-compose.yml -f docker-compose.e2e.yml -f docker-compose.eval.yml
         env:
           PINCHY_IMAGE: ${{ needs.build-image.outputs.pinchy-image }}
           OPENCLAW_IMAGE: ${{ needs.build-image.outputs.openclaw-image }}
 
       - name: Start eval stack (fork PR fallback — local build)
         if: needs.build-image.result == 'skipped'
-        run: docker compose -f docker-compose.yml -f docker-compose.e2e.yml -f docker-compose.eval.yml up --build -d
+        run: bash scripts/ci-compose-up.sh --build -f docker-compose.yml -f docker-compose.e2e.yml -f docker-compose.eval.yml
 
       - name: Wait for services
         run: |
@@ -2850,6 +3138,78 @@ jobs:
         if: always()
         run: docker compose -f docker-compose.yml -f docker-compose.e2e.yml -f docker-compose.eval.yml down -v
 
+  # The LibreOffice suites (`pnpm test:libreoffice`): the conversion adapter
+  # against a real binary, and the canaries proving an Office file on a share
+  # cannot make the converter fetch or draw a local file into the PDF. They
+  # need a real `soffice`, which no runner has — before this job they skipped
+  # in CI and had never run there at all. So they run INSIDE the Pinchy image
+  # this pipeline built, i.e. against the LibreOffice that ships (Debian's),
+  # with `--network none` (the canaries' listener is on loopback) and
+  # KB_REQUIRE_SOFFICE=1, so a missing binary fails instead of skipping.
+  # A 24 MiB tmpfs (KB_SMALL_VOLUME) is a staging volume too small for the
+  # scratch LibreOffice unpacks a large package into while loading it: a test
+  # cannot shrink a filesystem, and that case needs a real one.
+  #
+  # The runtime image carries production dependencies only, so vitest comes
+  # from the runner: dependencies are installed there and the checkout is
+  # mounted. Not a required check, and gated like every other non-required job
+  # (scripts/lib/ci-path-filter.mjs); scripts/lib/libreoffice-suite.test.mjs
+  # pins this wiring.
+  libreoffice:
+    name: LibreOffice conversion canaries
+    needs: [changes, build-image]
+    # See docker-smoke on why the changes gate is explicit rather than inferred
+    # from build-image being skipped.
+    if: >-
+      always() &&
+      needs.changes.outputs.code == 'true' &&
+      (needs.build-image.result == 'success' ||
+       needs.build-image.result == 'skipped')
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      packages: read
+
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: ./.github/actions/setup-pnpm
+
+      - name: Log in to GHCR (skip on fork PRs)
+        if: needs.build-image.result == 'success'
+        uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Pull pre-built CI images (skip on fork PRs)
+        if: needs.build-image.result == 'success'
+        uses: ./.github/actions/pull-ci-images
+        with:
+          pinchy-image: ${{ needs.build-image.outputs.pinchy-image }}
+          openclaw-image: ${{ needs.build-image.outputs.openclaw-image }}
+
+      - name: Name the pulled image
+        if: needs.build-image.result == 'success'
+        env:
+          PINCHY_IMAGE: ${{ needs.build-image.outputs.pinchy-image }}
+        run: docker tag "$PINCHY_IMAGE" pinchy-libreoffice
+
+      - name: Build the Pinchy image locally (fork PR fallback)
+        if: needs.build-image.result == 'skipped'
+        run: docker build -t pinchy-libreoffice -f Dockerfile.pinchy .
+
+      - name: pnpm test:libreoffice inside the image
+        run: |
+          docker run --rm --network none \
+            -e CI=true -e KB_REQUIRE_SOFFICE=1 \
+            --tmpfs /kb-small-volume:size=24m -e KB_SMALL_VOLUME=/kb-small-volume \
+            -v "$GITHUB_WORKSPACE:/repo" -w /repo \
+            --entrypoint sh pinchy-libreoffice \
+            -c 'soffice --version && pnpm test:libreoffice'
+
   ollama-integration:
     name: Ollama integration tests
     needs: changes
@@ -2863,12 +3223,22 @@ jobs:
       - uses: ./.github/actions/setup-pnpm
 
       - name: Install Ollama
-        # Retry the whole install: ollama's installer downloads a binary from a
-        # CDN that intermittently returns a transient 504, which then feeds a
-        # partial body into zstd/tar and fails the step — not a real error.
+        # Retry the whole install: ollama.com and the CDN behind its installer
+        # intermittently return a transient 504 — not a real error.
+        #
+        # Download to a file, never `curl … | sh`: without pipefail a failed
+        # download feeds sh an empty script, sh exits 0, and the loop declares
+        # success (run 42473085435). `command -v` then checks the installer
+        # really left a binary behind, so a half-finished install retries too
+        # instead of failing in the next step under the wrong name.
         run: |
+          installer="$RUNNER_TEMP/ollama-install.sh"
           for attempt in 1 2 3; do
-            if curl -fsSL https://ollama.com/install.sh | sh; then exit 0; fi
+            if curl -fsSL -o "$installer" https://ollama.com/install.sh \
+              && sh "$installer" \
+              && command -v ollama >/dev/null; then
+              exit 0
+            fi
             echo "Ollama install attempt ${attempt} failed; retrying in 10s..."
             sleep 10
           done
@@ -2934,17 +3304,17 @@ jobs:
           # site, not a file on disk, so lychee can only produce noise there.
           # Internal docs links and their #anchors are checked instead against
           # the BUILT site by the `quality` job's `pnpm check:anchors` step
-          # (#769; see AGENTS.md § "In-Page Anchors Are Checked By The Docs
+          # (#769; see agent-rules/docs.md § "In-Page Anchors Are Checked By The Docs
           # Build"). External links out of docs/ remain unchecked.
           args: "--no-progress --max-retries 3 --retry-wait-time 5 --accept '200..=299,429,500..=599' '**/*.md' '**/*.mdx' --exclude-path node_modules --exclude-path .git --exclude-path docs --exclude 'localhost' --exclude 'github\\.com/heypinchy/website' --exclude 'github\\.com/heypinchy/pinchy/stargazers' --exclude 'linkedin\\.com' --exclude 'sonner\\.emilkowal\\.dev' --exclude 'squawkhq\\.com' --exclude 'contributor-covenant\\.org' --exclude 'star-history\\.com'"
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
-  # Vulnerability scan via osv-scanner — replaces the old `pnpm audit` step
-  # that broke when npm retired the /security/audits/quick endpoint (returns
-  # 410 unconditionally). osv-scanner reads pnpm-lock.yaml directly and
-  # queries the OSV database, so we don't need an npm install and don't
-  # depend on npm's legacy audit API.
+  # Vulnerability scan via osv-scanner — replaced the old `pnpm audit` step
+  # when npm retired the /security/audits/quick endpoint (410 unconditionally).
+  # osv-scanner reads pnpm-lock.yaml directly and queries the OSV database, so
+  # it needs no npm install. pnpm 10's audit works again; it runs alongside in
+  # `prod-audit` below, because the two read different acceptance files.
   # No `timeout-minutes` here, deliberately: a job that calls a reusable
   # workflow accepts only name/uses/with/secrets/needs/if/permissions, and
   # GitHub rejects the whole FILE — no job runs, no required check reports —
@@ -2965,6 +3335,32 @@ jobs:
       actions: read
       security-events: write
       contents: read
+
+  # The release gate's own audit, run where a PR can see it (#993). osv-scanner
+  # reads osv-scanner.toml; `pnpm audit` reads only pnpm.auditConfig in
+  # package.json. An acceptance written to the first alone keeps vuln-scan green
+  # and fails `pnpm release` on the day of the cut — which is how v0.9.0 was
+  # blocked. The command must stay byte-identical to scripts/release.mjs's;
+  # scripts/lib/audit-ignore-parity.test.mjs reads both and fails if they
+  # drift. Not a required check: a freshly published advisory turns it red
+  # with no commit behind it, and that should inform a PR, not block it.
+  prod-audit:
+    name: Release audit (pnpm audit --prod)
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+
+      # `pnpm audit` reads the lockfile and asks the registry; it needs no
+      # node_modules.
+      - uses: ./.github/actions/setup-pnpm
+        with:
+          install: "false"
+
+      - name: Audit production dependencies (high/critical)
+        run: pnpm audit --audit-level=high --prod
 
   repo-hygiene:
     name: Repo hygiene

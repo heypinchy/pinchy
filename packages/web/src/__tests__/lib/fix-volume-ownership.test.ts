@@ -132,15 +132,87 @@ describe("fix-volume-ownership.sh", () => {
     expect(chownedPaths()).not.toContain(join(configDir, "npm"));
   });
 
-  // The prune must not swallow the traversal: everything BESIDE npm/ still has
-  // to be repaired, or the entrypoint stops doing the job it was written for.
-  it("prunes only the plugin store, not its siblings", () => {
-    mkdirSync(join(configDir, "credentials"), { recursive: true });
-    writeFileSync(join(configDir, "credentials", "telegram-pairing.json"), "{}\n");
+  // OpenClaw 2026.9 keeps its gateway lock directory in the state dir
+  // (`tmp/openclaw-<uid>`, mode 0700) and refuses to start when that directory
+  // is not owned by its own uid: "device identity coordinator directory belongs
+  // to another user". Handing it to uid 999 with the rest of the volume took the
+  // gateway down on every restart after the first boot. Pinchy never reads or
+  // writes anything under tmp/.
+  it("never chowns OpenClaw's gateway lock directory", () => {
+    const lockDir = join(configDir, "tmp", "openclaw-0");
+    mkdirSync(lockDir, { recursive: true });
+    writeFileSync(join(lockDir, "device-identity.0123abcd.lock.sqlite"), "");
 
     run();
 
-    expect(chownedPaths()).toContain(join(configDir, "credentials", "telegram-pairing.json"));
+    expect(chownedPaths()).not.toContain(join(configDir, "tmp"));
+  });
+
+  // credentials/ is OpenClaw's: since 2026.9 Pinchy reads nothing there (pairing
+  // and allow lists moved into OpenClaw's state database), and OpenClaw's
+  // browser relay ignores its secret there unless the file belongs to its own
+  // uid. Handing the tree to uid 999 would cost a relay pairing on every pinchy
+  // restart.
+  it("never chowns OpenClaw's credentials directory", () => {
+    mkdirSync(join(configDir, "credentials"), { recursive: true });
+    writeFileSync(join(configDir, "credentials", "browser-extension-relay.secret"), "secret\n");
+
+    run();
+
+    expect(chownedPaths()).not.toContain(join(configDir, "credentials"));
+  });
+
+  // OpenClaw 2026.12 keeps its client credential store in client/ and refuses to
+  // use it unless the directory belongs to its own uid and is private: "Client
+  // credential directory is unsafe." That failed the state migration, and with
+  // it the gateway, on the first restart after the store was created.
+  it("never chowns OpenClaw's client credential store", () => {
+    mkdirSync(join(configDir, "client"), { recursive: true });
+    writeFileSync(join(configDir, "client", "credentials.sqlite"), "");
+
+    run();
+
+    expect(chownedPaths()).not.toContain(join(configDir, "client"));
+  });
+
+  // Listing what to leave alone lost every time OpenClaw added a private
+  // directory (npm, tmp, credentials, then 2026.12's client store and runtime
+  // pin store, each refusing a foreign owner and failing the gateway start). So
+  // the script names what Pinchy needs and leaves everything else to OpenClaw.
+  it("leaves every directory Pinchy does not use to OpenClaw, including new ones", () => {
+    const theirs = ["state", "client", "identity", "a-directory-openclaw-adds-next"];
+    for (const name of theirs) {
+      mkdirSync(join(configDir, name), { recursive: true });
+      writeFileSync(join(configDir, name, "file"), "");
+    }
+    writeFileSync(join(configDir, "config-journal-fingerprint.key"), "");
+
+    run();
+
+    for (const name of theirs) expect(chownedPaths()).not.toContain(join(configDir, name));
+    expect(chownedPaths()).not.toContain("config-journal-fingerprint.key");
+  });
+
+  it("hands over the files Pinchy writes beside openclaw.json", () => {
+    const own = ["openclaw.json.bak", "pinchy-last-good-bound.json", ".secret-ref-migrated-v1"];
+    for (const name of own) writeFileSync(join(configDir, name), "");
+
+    run();
+
+    for (const name of own) expect(chownedPaths()).toContain(join(configDir, name));
+    // The volume root too: Pinchy writes openclaw.json atomically into it.
+    expect(chownedPaths().split(/\s+/)).toContain(configDir);
+  });
+
+  // The prune must not swallow the traversal: everything BESIDE npm/ still has
+  // to be repaired, or the entrypoint stops doing the job it was written for.
+  it("prunes only OpenClaw's own directories, not their siblings", () => {
+    mkdirSync(join(configDir, "workspaces", "a1"), { recursive: true });
+    writeFileSync(join(configDir, "workspaces", "a1", "AGENTS.md"), "# a1\n");
+
+    run();
+
+    expect(chownedPaths()).toContain(join(configDir, "workspaces", "a1", "AGENTS.md"));
   });
 
   // `! -uid` gate: this volume carries agents/<id>/sessions and workspaces with

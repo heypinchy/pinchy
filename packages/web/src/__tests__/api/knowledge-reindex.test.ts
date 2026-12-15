@@ -43,6 +43,25 @@ vi.mock("@/lib/knowledge/index-jobs", () => ({
   getLatestIndexJobForAgent: (...args: unknown[]) => mockGetLatestIndexJobForAgent(...args),
 }));
 
+const mockGetIndexScheduleStatus = vi.fn();
+vi.mock("@/lib/knowledge/index-schedule-store", () => ({
+  getIndexScheduleStatus: () => mockGetIndexScheduleStatus(),
+}));
+
+const scheduleStatus = {
+  enabled: true,
+  time: "02:00",
+  timezone: "Europe/Vienna",
+  nextRun: { date: "2026-10-17", time: "02:00", day: "tomorrow", at: "2026-10-17T00:00:00.000Z" },
+  currentSweep: null,
+  lastSweep: null,
+};
+
+const mockCountUnsupportedFilesByKind = vi.fn();
+vi.mock("@/lib/knowledge/unsupported-files", () => ({
+  countUnsupportedFilesByKind: (...args: unknown[]) => mockCountUnsupportedFilesByKind(...args),
+}));
+
 const mockDeferAuditLog = vi.fn();
 vi.mock("@/lib/audit-deferred", () => ({
   deferAuditLog: (...args: unknown[]) => mockDeferAuditLog(...args),
@@ -76,12 +95,17 @@ function makeJob(overrides: Partial<KbIndexJob> = {}): KbIndexJob {
     requestedBy: "admin-1",
     paths: ["/data/hr", "/data/legal"],
     status: "pending",
+    trigger: "manual",
+    sweepId: null,
+    unavailableFolders: 0,
     total: null,
     processed: 0,
     totalBytes: null,
     processedBytes: 0,
     counts: null,
+    folderPlan: null,
     error: null,
+    artifactFormatVersion: null,
     createdAt: new Date("2026-07-17T10:00:00Z"),
     startedAt: null,
     finishedAt: null,
@@ -95,6 +119,9 @@ const agentRow = {
   id: "agent-1",
   name: "Smithers",
   pluginConfig: { "pinchy-files": { allowed_paths: ["/data/hr", "/data/legal"] } },
+  allowedTools: ["knowledge_search"],
+  isPersonal: false,
+  deletedAt: null,
 };
 
 describe("POST /api/agents/[agentId]/knowledge/reindex", () => {
@@ -291,6 +318,39 @@ describe("POST /api/agents/[agentId]/knowledge/reindex", () => {
     expect(serialized).not.toContain("/data/legal");
     expect(serialized).not.toMatch(/[^\s@]+@[^\s@]+\.[^\s@]+/); // no email-shaped strings
   });
+
+  // The nightly schedule writes `knowledge.reindex` rows too. Every row this
+  // route writes is an admin's request — accepted, refused or failed — and has
+  // to say so, or the trail could not tell the two kinds of run apart.
+  it("marks every row it writes, on every path, as a manual run", async () => {
+    // 202
+    await POST(makeRequest(), ctx as never);
+    // 409
+    mockEnqueueIndexJob.mockResolvedValueOnce({
+      status: "busy",
+      job: makeJob({ id: "job-running", status: "running" }),
+    });
+    await POST(makeRequest(), ctx as never);
+    // 503
+    mockKbEmbedderAvailable.mockReturnValueOnce(false);
+    await POST(makeRequest(), ctx as never);
+    // 500
+    mockEnqueueIndexJob.mockRejectedValueOnce(new Error("db exploded"));
+    await POST(makeRequest(), ctx as never);
+    // no-op
+    mockGetAgentWithAccess.mockResolvedValueOnce({
+      id: "agent-1",
+      name: "Smithers",
+      pluginConfig: null,
+    });
+    await POST(makeRequest(), ctx as never);
+
+    const triggers = mockDeferAuditLog.mock.calls.map(([entry]) => entry.detail.trigger);
+    expect(triggers).toEqual(["manual", "manual", "manual", "manual", "manual"]);
+    for (const [entry] of mockDeferAuditLog.mock.calls) {
+      expect(entry.detail).not.toHaveProperty("sweepId");
+    }
+  });
 });
 
 describe("GET /api/agents/[agentId]/knowledge/reindex", () => {
@@ -300,6 +360,7 @@ describe("GET /api/agents/[agentId]/knowledge/reindex", () => {
     vi.clearAllMocks();
     mockGetSession.mockResolvedValue({ user: { id: "admin-1", role: "admin" } });
     mockGetAgentWithAccess.mockResolvedValue(agentRow);
+    mockGetIndexScheduleStatus.mockResolvedValue(scheduleStatus);
     GET = (await import("@/app/api/agents/[agentId]/knowledge/reindex/route")).GET;
   });
 
@@ -338,7 +399,103 @@ describe("GET /api/agents/[agentId]/knowledge/reindex", () => {
     mockGetLatestIndexJobForAgent.mockResolvedValueOnce(null);
     const res = await GET(makeGetRequest(), ctx as never);
     expect(res.status).toBe(200);
-    expect(await res.json()).toEqual({ job: null });
+    expect(await res.json()).toMatchObject({ job: null });
+  });
+
+  // "Do I still have to press the button?" is the question an admin brings to
+  // this section. The answer depends on the instance-wide setting AND on this
+  // agent: only agents that search the index are swept.
+  it("says the nightly run covers this agent, and when it runs next", async () => {
+    mockGetLatestIndexJobForAgent.mockResolvedValueOnce(null);
+
+    const body = await (await GET(makeGetRequest(), ctx as never)).json();
+
+    expect(body.schedule).toEqual({
+      enabled: true,
+      time: "02:00",
+      timezone: "Europe/Vienna",
+      nextRun: {
+        date: "2026-10-17",
+        time: "02:00",
+        day: "tomorrow",
+        at: "2026-10-17T00:00:00.000Z",
+      },
+      included: true,
+    });
+  });
+
+  it("says the nightly run leaves out an agent that never searches the index", async () => {
+    mockGetAgentWithAccess.mockResolvedValueOnce({ ...agentRow, allowedTools: ["pinchy_read"] });
+    mockGetLatestIndexJobForAgent.mockResolvedValueOnce(null);
+
+    const body = await (await GET(makeGetRequest(), ctx as never)).json();
+
+    expect(body.schedule).toMatchObject({ enabled: true, included: false });
+  });
+
+  // Personal or shared makes no difference to whether the night covers it.
+  it("says the nightly run covers a personal knowledge-base agent too", async () => {
+    mockGetAgentWithAccess.mockResolvedValueOnce({ ...agentRow, isPersonal: true });
+    mockGetLatestIndexJobForAgent.mockResolvedValueOnce(null);
+
+    const body = await (await GET(makeGetRequest(), ctx as never)).json();
+
+    expect(body.schedule).toMatchObject({ included: true });
+  });
+
+  // The schedule is a footnote to this route; the job is what it is for. A
+  // run in flight must keep showing its progress even when the schedule half
+  // cannot be computed (a settings read failing, a stored timezone the
+  // runtime rejects).
+  it("still reports the job when the schedule cannot be read", async () => {
+    mockGetIndexScheduleStatus.mockRejectedValueOnce(new RangeError("Invalid time zone"));
+    mockGetLatestIndexJobForAgent.mockResolvedValueOnce(
+      makeJob({ status: "running", processed: 3, total: 10 })
+    );
+    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+
+    const res = await GET(makeGetRequest(), ctx as never);
+
+    expect(res.status).toBe(200);
+    const body = await res.json();
+    expect(body.job).toMatchObject({ status: "running", processed: 3 });
+    expect(body.schedule).toBeNull();
+    errorSpy.mockRestore();
+  });
+
+  // A success with a hole in it: one share indexed, another could not be read.
+  // The Index section says so, which it can only do if the route passes it on.
+  it("says how many folders the last run had to leave as they were", async () => {
+    mockGetLatestIndexJobForAgent.mockResolvedValueOnce(
+      makeJob({
+        status: "succeeded",
+        unavailableFolders: 1,
+        counts: ingestResult({ indexed: 3 }),
+        finishedAt: new Date("2026-10-17T00:14:00Z"),
+      })
+    );
+
+    const body = await (await GET(makeGetRequest(), ctx as never)).json();
+
+    expect(body.job.unavailableFolders).toBe(1);
+  });
+
+  it("says whether the last run was the nightly one or an admin's", async () => {
+    mockGetLatestIndexJobForAgent.mockResolvedValueOnce(
+      makeJob({
+        status: "succeeded",
+        trigger: "scheduled",
+        sweepId: "sweep-1",
+        counts: ingestResult({ indexed: 1, skipped: 40 }),
+        finishedAt: new Date("2026-10-17T00:14:00Z"),
+      })
+    );
+
+    const body = await (await GET(makeGetRequest(), ctx as never)).json();
+
+    expect(body.job.trigger).toBe("scheduled");
+    // The sweep id is bookkeeping for the audit trail, not something to show.
+    expect(body.job).not.toHaveProperty("sweepId");
   });
 
   it("reports progress while a run is in flight", async () => {
@@ -418,6 +575,60 @@ describe("GET /api/agents/[agentId]/knowledge/reindex", () => {
     expect(body.job.counts).toEqual(
       ingestResult({ indexed: 5, skipped: 1, unsearchable: 2, failed: 1 })
     );
+  });
+
+  // #1410: a run that finished before the split stored one `unsupported`
+  // number for documents and non-documents alike. Shown as is, a share of
+  // drivers reads as hundreds of documents Pinchy cannot read. The
+  // rows behind the number carry each file's type, so the split is read back
+  // from them — scoped to the folders that run walked.
+  it("splits a run's unsupported count recorded before #1410 into documents and ignored files", async () => {
+    mockCountUnsupportedFilesByKind.mockResolvedValueOnce({ unsupported: 1, ignored: 4 });
+    mockGetLatestIndexJobForAgent.mockResolvedValueOnce(
+      makeJob({
+        status: "succeeded",
+        paths: ["/data/hr"],
+        counts: ingestResult({ indexed: 3, unsupported: 5 }),
+        finishedAt: new Date("2026-07-17T11:00:00Z"),
+      })
+    );
+
+    const body = await (await GET(makeGetRequest(), ctx as never)).json();
+
+    expect(mockCountUnsupportedFilesByKind).toHaveBeenCalledWith(DEFAULT_ORG_ID, ["/data/hr"]);
+    expect(body.job.counts).toEqual(ingestResult({ indexed: 3, unsupported: 1, ignored: 4 }));
+  });
+
+  it("returns a run's split counts as recorded, without reading the file list", async () => {
+    mockGetLatestIndexJobForAgent.mockResolvedValueOnce(
+      makeJob({
+        status: "succeeded",
+        counts: ingestResult({ indexed: 3, unsupported: 1, ignored: 4 }),
+        finishedAt: new Date("2026-07-17T11:00:00Z"),
+      })
+    );
+
+    const body = await (await GET(makeGetRequest(), ctx as never)).json();
+
+    expect(mockCountUnsupportedFilesByKind).not.toHaveBeenCalled();
+    expect(body.job.counts).toEqual(ingestResult({ indexed: 3, unsupported: 1, ignored: 4 }));
+  });
+
+  // A run that predates unsupported files being counted at all did not look;
+  // the route must not invent a number for it.
+  it("leaves a run that never counted unsupported files without either count", async () => {
+    mockGetLatestIndexJobForAgent.mockResolvedValueOnce(
+      makeJob({
+        status: "succeeded",
+        counts: ingestResult({ indexed: 3 }),
+        finishedAt: new Date("2026-07-17T11:00:00Z"),
+      })
+    );
+
+    const body = await (await GET(makeGetRequest(), ctx as never)).json();
+
+    expect(mockCountUnsupportedFilesByKind).not.toHaveBeenCalled();
+    expect(body.job.counts).toEqual(ingestResult({ indexed: 3 }));
   });
 
   it("reports why a failed run failed", async () => {

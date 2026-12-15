@@ -5,10 +5,15 @@ import { getAgentWithAccess } from "@/lib/agent-access";
 import { parseRequestBody } from "@/lib/api-validation";
 import { knowledgeReindexSchema } from "@/lib/schemas/knowledge-base";
 import { type AgentPluginConfig } from "@/db/schema";
+import { grantedDataPaths } from "@/lib/agent-granted-paths";
 import { enqueueIndexJob, getLatestIndexJobForAgent } from "@/lib/knowledge/index-jobs";
+import { isScheduledIndexAgent } from "@/lib/knowledge/index-schedule";
+import { getIndexScheduleStatus } from "@/lib/knowledge/index-schedule-store";
 import { reindexAuditEntry } from "@/lib/knowledge/reindex-audit";
 import { DEFAULT_ORG_ID } from "@/lib/knowledge/constants";
 import { kbEmbedderAvailable } from "@/lib/knowledge/kb-embedder";
+import { countUnsupportedFilesByKind } from "@/lib/knowledge/unsupported-files";
+import type { IngestResult } from "@/lib/knowledge/types";
 import { deferAuditLog } from "@/lib/audit-deferred";
 import { safeProviderError, type EntityRef } from "@/lib/audit";
 
@@ -21,8 +26,7 @@ type RouteContext = { params: Promise<{ agentId: string }> };
  * arbitrary host directory.
  */
 function resolveTargetPaths(agent: { pluginConfig: unknown }, requested?: string[]): string[] {
-  const granted =
-    (agent.pluginConfig as AgentPluginConfig | null)?.["pinchy-files"]?.allowed_paths ?? [];
+  const granted = grantedDataPaths(agent.pluginConfig as AgentPluginConfig | null);
   return requested ? requested.filter((p) => granted.includes(p)) : granted;
 }
 
@@ -79,6 +83,7 @@ export const POST = withAdmin<RouteContext>(async (request, { params }, session)
         actorType: "user",
         actorId,
         agent: agentRef,
+        trigger: "manual",
         outcome: "success",
         pathCount: 0,
       })
@@ -97,6 +102,7 @@ export const POST = withAdmin<RouteContext>(async (request, { params }, session)
         actorType: "user",
         actorId,
         agent: agentRef,
+        trigger: "manual",
         outcome: "failure",
         pathCount: targetPaths.length,
         reason: "embedding_model_missing",
@@ -125,6 +131,7 @@ export const POST = withAdmin<RouteContext>(async (request, { params }, session)
         actorType: "user",
         actorId,
         agent: agentRef,
+        trigger: "manual",
         outcome: "failure",
         pathCount: targetPaths.length,
         reason: safeProviderError(err instanceof Error ? err.message : "enqueue_failed"),
@@ -152,6 +159,7 @@ export const POST = withAdmin<RouteContext>(async (request, { params }, session)
         actorType: "user",
         actorId,
         agent: agentRef,
+        trigger: "manual",
         outcome: "failure",
         pathCount: targetPaths.length,
         jobId: enqueued.job.id,
@@ -177,6 +185,7 @@ export const POST = withAdmin<RouteContext>(async (request, { params }, session)
       actorType: "user",
       actorId,
       agent: agentRef,
+      trigger: "manual",
       outcome: "success",
       pathCount: targetPaths.length,
       jobId: enqueued.job.id,
@@ -213,13 +222,45 @@ export const GET = withAdmin<RouteContext>(async (_request, { params }, session)
   const agentOrError = await getAgentWithAccess(agentId, session.user.id!, session.user.role);
   if (agentOrError instanceof NextResponse) return agentOrError;
 
-  const job = await getLatestIndexJobForAgent(agentId);
-  if (!job) return NextResponse.json({ job: null });
+  const [job, status] = await Promise.all([
+    getLatestIndexJobForAgent(agentId),
+    // Best effort: the schedule is a footnote to this route, the job is what
+    // it is for. A run in flight keeps showing its progress even when the
+    // schedule half cannot be computed.
+    getIndexScheduleStatus().catch((err: unknown) => {
+      console.error("[knowledge-reindex] could not read the nightly schedule:", err);
+      return null;
+    }),
+  ]);
+
+  /**
+   * Whether the nightly reindex keeps THIS agent current, and when it next
+   * runs. The setting is instance-wide; `included` is the per-agent half —
+   * only agents that search the index are swept, so an agent that merely
+   * reads files is reindexed on demand only. The answer to "do I still have
+   * to press the button?".
+   */
+  const schedule = status && {
+    enabled: status.enabled,
+    time: status.time,
+    timezone: status.timezone,
+    nextRun: status.nextRun,
+    included: isScheduledIndexAgent(agentOrError),
+  };
+
+  if (!job) return NextResponse.json({ job: null, schedule });
+
+  const counts = await splitLegacyUnsupported(job.counts, job.orgId, job.paths);
 
   return NextResponse.json({
+    schedule,
     job: {
       id: job.id,
       status: job.status,
+      /** `manual` for an admin's request, `scheduled` for the nightly run. */
+      trigger: job.trigger,
+      /** Folders the run had to leave as they were — unreadable, or empty while the index still held their documents. Counted, never named. */
+      unavailableFolders: job.unavailableFolders,
       /** Documents behind the run, and how many discovery found. `total` is null until discovery has walked every root. */
       processed: job.processed,
       total: job.total,
@@ -236,7 +277,7 @@ export const GET = withAdmin<RouteContext>(async (_request, { params }, session)
       processedBytes: job.processedBytes,
       totalBytes: job.totalBytes,
       /** The run's findings; null until it finishes. `unsearchable` and `failed` are the counters that say a document will never answer a question. */
-      counts: job.counts,
+      counts,
       /** Scrubbed failure summary; null unless the run failed systemically. */
       error: job.error,
       createdAt: job.createdAt,
@@ -245,3 +286,23 @@ export const GET = withAdmin<RouteContext>(async (_request, { params }, session)
     },
   });
 });
+
+/**
+ * A run that finished before #1410 stored one `unsupported` number for
+ * documents Pinchy cannot read yet and for files that are not documents at
+ * all. Shown as is, a share of drivers reads as hundreds of documents Pinchy
+ * cannot read until its next run. The rows behind that number (kb_unsupported_files) carry
+ * each file's type, so the split is read back from them, scoped to the folders
+ * that run walked. The rows are current state, so this is the share as the
+ * latest run under those folders found it — the same list the CSV download
+ * serves. Counts that already carry `ignored`, or never counted unsupported
+ * files at all, are returned untouched.
+ */
+async function splitLegacyUnsupported(
+  counts: IngestResult | null,
+  orgId: string,
+  paths: readonly string[]
+): Promise<IngestResult | null> {
+  if (!counts || counts.unsupported === undefined || counts.ignored !== undefined) return counts;
+  return { ...counts, ...(await countUnsupportedFilesByKind(orgId, paths)) };
+}

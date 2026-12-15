@@ -2,6 +2,7 @@
 
 import { useState, useEffect, useCallback, useRef } from "react";
 import { useParams, useRouter } from "next/navigation";
+import { useScrollEdgeFade } from "@/hooks/use-scroll-edge-fade";
 import { useTabParam, AGENT_SETTINGS_TABS, type AgentSettingsTab } from "@/hooks/use-tab-param";
 import { authClient } from "@/lib/auth-client";
 import { toast } from "sonner";
@@ -28,7 +29,7 @@ import { AgentTelegramSettings } from "@/components/agent-telegram-settings";
 import { AgentSettingsAutomations } from "@/components/agent-settings-automations";
 import { useRestart } from "@/components/restart-provider";
 import { normalizeStarterPrompts } from "@/lib/schemas/starter-prompts";
-import { apiPatch, apiPut, apiDelete, ApiError, errorMessage } from "@/lib/api-client";
+import { apiGet, apiPatch, apiPut, apiDelete, ApiError, errorMessage } from "@/lib/api-client";
 import type { UpdateAgentInput, WriteAgentFileInput } from "@/lib/schemas/agents";
 import type { SetAgentIntegrationsInput } from "@/lib/schemas/agent-integrations";
 import { takeInstructionDraft } from "@/lib/instruction-handoff";
@@ -93,6 +94,7 @@ interface PermissionsValues {
   }>;
   webSearchConfig?: AgentPluginConfig["pinchy-web"];
   confirm?: Record<string, "confirm" | "allow">;
+  integrationsLoaded: boolean;
 }
 
 interface AccessValues {
@@ -100,7 +102,8 @@ interface AccessValues {
   groupIds: string[];
 }
 
-type DirtyTabs = Set<"general" | "personality" | "instructions" | "permissions" | "access">;
+type DirtyTab = "general" | "personality" | "instructions" | "permissions" | "access";
+type DirtyTabs = Set<DirtyTab>;
 
 // Single source of truth for which agent-settings tabs require admin (or
 // personal-agent-owner) access. Non-admin visibility is derived from this
@@ -150,7 +153,17 @@ function describeSaveFailure(reason: unknown): string {
   return "Failed to save settings";
 }
 
-export function AgentSettingsPageContent({ initialTab }: { initialTab?: string }) {
+export function AgentSettingsPageContent({
+  mcpEnabled = false,
+}: {
+  /**
+   * Server-gated MCP feature flag (PINCHY_MCP_ENABLED), read by the settings
+   * route's server component via `isMcpEnabled()` and passed down here as a
+   * plain prop — see app/(app)/chat/[agentId]/settings/page.tsx. Defaults to
+   * false (fail closed) so this remains a purely additive prop.
+   */
+  mcpEnabled?: boolean;
+} = {}) {
   const params = useParams();
   const router = useRouter();
   const agentId = params.agentId as string;
@@ -162,19 +175,28 @@ export function AgentSettingsPageContent({ initialTab }: { initialTab?: string }
   // being an admin. The page is only viewable by the owner or an admin (see
   // `canEdit`), so `isPersonal` here implies the viewer owns it. (#476 gap 2)
   const canManageTelegram = isAdmin || agent?.isPersonal === true;
-  // Same scope as Telegram: a personal agent's owner (non-admin) manages its own
-  // automations; a shared agent's are admin-only. That mirrors the scope gate the
-  // management API applies (canManageAgentWorkflows), so for a member the tab and
-  // the routes agree on every agent this page will load.
+  // Deliberately NOT the Telegram gate above, though it used to be.
   //
-  // For an admin on a COLLEAGUE'S personal agent they no longer do, and the whole
-  // page is already in that state rather than this tab alone: since #880 the
-  // agentId-keyed Automations routes run the visibility gate first, and a personal
-  // agent stays private to its owner — admins included. The agent fetch above
-  // (`GET /api/agents/[agentId]`) has answered 404 for that case since #1148, so
-  // `agent` stays null and every tab renders empty. Listing the tab grants
-  // nothing; the routes behind it answer 404 too.
-  const canManageAutomations = isAdmin || agent?.isPersonal === true;
+  // Automations are email-only, and an agent's email access is granted on the
+  // Permissions tab — which exists for SHARED agents and admins alone. A
+  // personal agent has no way to hold an email connection at all, so an
+  // Automations tab there could only ever offer an empty mailbox picker and a
+  // create form that cannot be completed: a dead tab on every personal agent,
+  // Smithers included. Telegram earns its broader gate because a personal
+  // agent's owner really can manage a bot; there is no equivalent here.
+  //
+  // So the gate is the condition under which the agent can hold an email
+  // connection in the first place — one value feeding both tabs (see
+  // `showPermissions`), so the surface that configures email workflows cannot
+  // drift away from the surface that grants the access they need.
+  //
+  // The management API stays deliberately broader (`canManageAgentWorkflows`
+  // still admits a personal agent's owner) and that is not a disagreement: this
+  // is UI reachability, not an authorization boundary. The write routes refuse
+  // any workflow pointed at a mailbox the agent cannot read, so nothing here is
+  // load-bearing for security.
+  const canManageAgentConnections = isAdmin && agent?.isPersonal === false;
+  const canManageAutomations = canManageAgentConnections;
   const visibleTabs: AgentSettingsTab[] =
     isPending || isAdmin
       ? [...AGENT_SETTINGS_TABS]
@@ -184,14 +206,23 @@ export function AgentSettingsPageContent({ initialTab }: { initialTab?: string }
             (tab === "telegram" && canManageTelegram) ||
             (tab === "automations" && canManageAutomations)
         );
-  const [activeTab, setActiveTab] = useTabParam("general", visibleTabs, initialTab);
+  const [activeTab, setActiveTab] = useTabParam("general", visibleTabs);
+  const {
+    ref: tabListRef,
+    element: tabListElement,
+    style: tabListStyle,
+  } = useScrollEdgeFade<HTMLDivElement>();
 
   const [providers, setProviders] = useState<Provider[]>([]);
   const [soulContent, setSoulContent] = useState("");
   const [agentsContent, setAgentsContent] = useState("");
   const [directories, setDirectories] = useState<Directory[]>([]);
-  const [connections, setConnections] = useState<Connection[]>([]);
+  // `null` until the list loads, and for as long as it fails to: unknown is
+  // not "no integrations", and the permissions tab must not save it as such.
+  const [connections, setConnections] = useState<Connection[] | null>(null);
   const [loading, setLoading] = useState(true);
+  // Why the page has nothing to show, when its first load failed.
+  const [loadError, setLoadError] = useState<string | null>(null);
 
   // Accumulated draft values from each tab
   const generalDraft = useRef<GeneralValues | null>(null);
@@ -215,45 +246,76 @@ export function AgentSettingsPageContent({ initialTab }: { initialTab?: string }
   const [showNavWarning, setShowNavWarning] = useState(false);
   const [saving, setSaving] = useState(false);
 
-  const fetchData = useCallback(async () => {
-    try {
-      const [agentRes, modelsRes, soulRes, agentsRes, dirRes, connRes] = await Promise.all([
-        fetch(`/api/agents/${agentId}`),
-        fetch("/api/providers/models"),
-        fetch(`/api/agents/${agentId}/files/SOUL.md`),
-        fetch(`/api/agents/${agentId}/files/AGENTS.md`),
-        fetch("/api/data-directories"),
-        fetch("/api/integrations"),
-      ]);
-
-      if (agentRes.ok) setAgent(await agentRes.json());
-      if (modelsRes.ok) {
-        const data = await modelsRes.json();
-        setProviders(data.providers || []);
+  // The mount effect passes its signal and aborts it on cleanup. A failure
+  // there replaces the page: every tab edits something these loads supply, and
+  // an editor opened empty for a SOUL.md that failed to load would save the
+  // emptiness over the real file. The refresh after a save passes no signal;
+  // its failure leaves the page as it was and says so in a toast.
+  const fetchData = useCallback(
+    async (signal?: AbortSignal) => {
+      try {
+        const [agentData, modelsData, soulData, agentsData, dirData, connData] = await Promise.all([
+          apiGet<Agent>(`/api/agents/${agentId}`, { signal }),
+          apiGet<{ providers?: Provider[] }>("/api/providers/models", { signal }),
+          apiGet<{ content?: string }>(`/api/agents/${agentId}/files/SOUL.md`, { signal }),
+          apiGet<{ content?: string }>(`/api/agents/${agentId}/files/AGENTS.md`, { signal }),
+          apiGet<{ directories?: Directory[] }>("/api/data-directories", { signal }),
+          // Admin-only: a member's own personal agent gets a 403 here, which
+          // means "no integrations to grant". Any other failure leaves the list
+          // unknown (`null`), which the permissions tab must not save as "none";
+          // it does not fail the page.
+          apiGet<unknown>("/api/integrations", { signal }).catch((err: unknown) =>
+            err instanceof ApiError && err.status === 403 ? [] : null
+          ),
+        ]);
+        if (signal?.aborted) return;
+        setAgent(agentData);
+        setProviders(modelsData.providers || []);
+        setSoulContent(soulData.content || "");
+        setAgentsContent(agentsData.content || "");
+        setDirectories(dirData.directories || []);
+        // A refresh that loses the list keeps the one already loaded: it has
+        // not become "unknown" because a second GET failed.
+        setConnections((previous) =>
+          Array.isArray(connData) ? (connData as Connection[]) : signal ? null : previous
+        );
+        setLoadError(null);
+      } catch (err) {
+        // Classify on the signal alone: an abort's error is not reliably an
+        // AbortError (see audit-log-table.tsx).
+        if (signal?.aborted) return;
+        if (!signal) {
+          toast.error(errorMessage(err, "Failed to reload agent settings"));
+        } else if (err instanceof ApiError && err.status === 404) {
+          // Rendered as "Agent not found." below.
+          setAgent(null);
+        } else {
+          // A refusal the route explains (a 4xx such as personal agents being
+          // switched off) is not fixed by reloading: show its own reason. A
+          // 401 is: reloading is what sends an expired session to login.
+          const reload = "We couldn't load this agent's settings. Reload the page to try again.";
+          setLoadError(
+            err instanceof ApiError && err.status > 401 && err.status < 500
+              ? errorMessage(err, reload)
+              : reload
+          );
+        }
+      } finally {
+        if (!signal?.aborted) setLoading(false);
       }
-      if (soulRes.ok) {
-        const data = await soulRes.json();
-        setSoulContent(data.content || "");
-      }
-      if (agentsRes.ok) {
-        const data = await agentsRes.json();
-        setAgentsContent(data.content || "");
-      }
-      if (dirRes.ok) {
-        const data = await dirRes.json();
-        setDirectories(data.directories || []);
-      }
-      if (connRes.ok) {
-        const data = await connRes.json();
-        setConnections(Array.isArray(data) ? data : []);
-      }
-    } finally {
-      setLoading(false);
-    }
-  }, [agentId]);
+    },
+    [agentId]
+  );
 
   useEffect(() => {
-    fetchData();
+    // Deferred past the effect body (react-hooks/set-state-in-effect), same
+    // pattern as settings-groups.tsx.
+    const controller = new AbortController();
+    const { signal } = controller;
+    void Promise.resolve().then(() => {
+      if (!signal.aborted) void fetchData(signal);
+    });
+    return () => controller.abort();
   }, [fetchData]);
 
   // Non-admins cannot edit shared agents — redirect to chat
@@ -263,6 +325,14 @@ export function AgentSettingsPageContent({ initialTab }: { initialTab?: string }
       router.replace(`/chat/${agentId}`);
     }
   }, [isPending, agent, canEdit, router, agentId]);
+
+  // Keep the active tab visible in the scrolling tab list (#1400), e.g. after a
+  // deep link to ?tab=diagnostics on a phone. "nearest" only scrolls what is
+  // needed, so the page does not jump vertically.
+  useEffect(() => {
+    const active = tabListElement?.querySelector<HTMLElement>('[role="tab"][data-state="active"]');
+    active?.scrollIntoView({ block: "nearest", inline: "nearest" });
+  }, [activeTab, tabListElement]);
 
   const handleGeneralChange = useCallback((values: GeneralValues, isDirty: boolean) => {
     generalDraft.current = values;
@@ -333,6 +403,20 @@ export function AgentSettingsPageContent({ initialTab }: { initialTab?: string }
     setSaving(true);
     setShowConfirmDialog(false);
 
+    // What each tab had when its save was sent. Anything edited after that has
+    // not been saved, and has to stay marked.
+    const draftOf = (tab: DirtyTab) =>
+      JSON.stringify(
+        {
+          general: generalDraft,
+          personality: personalityDraft,
+          instructions: instructionsDraft,
+          permissions: permissionsDraft,
+          access: accessDraft,
+        }[tab].current
+      );
+    const sent = new Map([...dirtyTabs].map((tab) => [tab, draftOf(tab)]));
+
     try {
       // Integration saves must complete before the agent PATCH: the PATCH triggers
       // regenerateOpenClawConfig() which reads integration permissions from the DB.
@@ -368,7 +452,10 @@ export function AgentSettingsPageContent({ initialTab }: { initialTab?: string }
           "pinchy-approvals": { confirm: permissionsDraft.current.confirm ?? {} },
         };
 
-        // Save each active integration separately, or clear all if none
+        // Save each active integration separately, or clear all if none.
+        // An empty list only means "none" once every integration section has
+        // loaded: one that has not (or whose load failed) never reported the
+        // agent's grants, and clearing them would delete what nobody saw (#1216).
         if (permissionsDraft.current.integrations.length > 0) {
           for (const integration of permissionsDraft.current.integrations) {
             integrationPromises.push(
@@ -378,8 +465,7 @@ export function AgentSettingsPageContent({ initialTab }: { initialTab?: string }
               )
             );
           }
-        } else {
-          // Clear all integration permissions when no connections are configured
+        } else if (permissionsDraft.current.integrationsLoaded) {
           integrationPromises.push(apiDelete(`/api/agents/${agentId}/integrations`));
         }
       }
@@ -429,7 +515,12 @@ export function AgentSettingsPageContent({ initialTab }: { initialTab?: string }
       }
 
       toast.success("Settings saved");
-      setDirtyTabs(new Set());
+      const unchanged = [...sent].filter(([tab, draft]) => draftOf(tab) === draft);
+      setDirtyTabs((prev) => {
+        const next = new Set(prev);
+        for (const [tab] of unchanged) next.delete(tab);
+        return next;
+      });
 
       if (needsRestart) {
         triggerRestart();
@@ -456,12 +547,25 @@ export function AgentSettingsPageContent({ initialTab }: { initialTab?: string }
     return <div className="p-8 text-muted-foreground">Loading...</div>;
   }
 
+  if (loadError) {
+    return (
+      <div role="alert" className="p-8 text-red-600">
+        {loadError}
+      </div>
+    );
+  }
+
   if (!agent) {
     return <div className="p-8 text-muted-foreground">Agent not found.</div>;
   }
 
   const canDelete = isAdmin && !agent.isPersonal;
-  const showPermissions = isAdmin && !agent.isPersonal;
+  // Same value as the Automations gate, on purpose and by reference rather than
+  // by a second copy of the expression: this tab is where an agent's email
+  // access is granted, so the tab that configures email workflows must appear
+  // exactly where that grant is possible. Two hand-maintained copies are what
+  // let them drift apart in the first place.
+  const showPermissions = canManageAgentConnections;
 
   // Non-admins cannot edit shared agents — redirect handled by effect above
   if (!canEdit) {
@@ -488,7 +592,15 @@ export function AgentSettingsPageContent({ initialTab }: { initialTab?: string }
         </div>
 
         <Tabs value={activeTab} onValueChange={setActiveTab}>
-          <TabsList>
+          {/* The tabs are wider than a phone screen (#1400). The list scrolls on
+              its own so the page never scrolls sideways; justify-start because a
+              centred row that overflows clips its first tabs out of reach. The
+              scrollbar is hidden; an edge fade marks the side with more tabs. */}
+          <TabsList
+            ref={tabListRef}
+            style={tabListStyle}
+            className="max-w-full justify-start overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
+          >
             <TabsTrigger value="general">
               General {dirtyTabs.has("general") && <DirtyDot />}
             </TabsTrigger>
@@ -552,6 +664,7 @@ export function AgentSettingsPageContent({ initialTab }: { initialTab?: string }
                 directories={directories}
                 connections={connections}
                 isAdmin={isAdmin}
+                mcpEnabled={mcpEnabled}
                 onChange={handlePermissionsChange}
               />
             </TabsContent>
@@ -584,7 +697,10 @@ export function AgentSettingsPageContent({ initialTab }: { initialTab?: string }
               and its list fetch only fires when the tab is actually opened. */}
           {canManageAutomations && (
             <TabsContent value="automations">
-              <AgentSettingsAutomations agentId={agentId} />
+              <AgentSettingsAutomations
+                agentId={agentId}
+                memberPolicyApplies={!isAdmin && agent?.isPersonal === true}
+              />
             </TabsContent>
           )}
 

@@ -57,8 +57,8 @@ vi.mock("@/server/openclaw-client", () => ({
 }));
 
 const mockWaitForAgentInRuntime = vi.fn().mockResolvedValue(true);
-vi.mock("@/lib/wait-for-agent-in-runtime", () => ({
-  waitForAgentInRuntime: (...args: unknown[]) => mockWaitForAgentInRuntime(...args),
+vi.mock("@/server/agent-readiness", () => ({
+  waitForAgentInRuntimeOnClient: (...args: unknown[]) => mockWaitForAgentInRuntime(...args),
 }));
 
 vi.mock("@/lib/path-validation", () => ({
@@ -108,12 +108,23 @@ vi.mock("@/lib/integrations/odoo-template-validation", () => ({
   validateOdooTemplate: vi.fn(),
 }));
 
+// A custom default provider is checked against the SSRF guard before a
+// template resolves onto it (usable-default-provider.ts). The fixtures use
+// address literals, which the guard classifies without DNS.
+vi.mock("@/lib/openai-compatible-providers", () => ({
+  listOpenAiCompatibleProviders: vi.fn().mockResolvedValue([]),
+}));
+
 import { createAgent } from "@/lib/agents";
+import { listOpenAiCompatibleProviders } from "@/lib/openai-compatible-providers";
+import { getDefaultModel } from "@/lib/provider-models";
 import { appendAuditLog } from "@/lib/audit";
 import { db } from "@/db";
 import { validateOdooTemplate } from "@/lib/integrations/odoo-template-validation";
 import { regenerateOpenClawConfig } from "@/lib/openclaw-config";
 import { TemplateCapabilityUnavailableError } from "@/lib/model-resolver";
+import { getSetting } from "@/lib/settings";
+import { BALANCED_ANCHORS } from "@/lib/provider-model-constants";
 
 describe("createAgent() service", () => {
   beforeEach(() => {
@@ -497,6 +508,126 @@ describe("createAgent() service", () => {
   it("works without any hooks (they're optional)", async () => {
     const result = await createAgent({ name: "Test Agent", templateId: "custom" }, "user-1");
     expect(result.ok).toBe(true);
+  });
+
+  // Before the setup wizard has stored a provider there is nothing to resolve
+  // against, so the agent gets Anthropic's default — which has to be a model
+  // the curated catalog declares, or OpenClaw is handed an id it has no
+  // definition for.
+  it("falls back to Anthropic's balanced model when no default provider is configured", async () => {
+    vi.mocked(getSetting).mockImplementation(async (key: string) =>
+      key === "default_provider" ? null : "anthropic"
+    );
+    try {
+      const result = await createAgent({ name: "Test Agent", templateId: "custom" }, "user-1");
+
+      expect(result.ok).toBe(true);
+      expect(insertValuesMock).toHaveBeenCalledWith(
+        expect.objectContaining({ model: BALANCED_ANCHORS.anthropic })
+      );
+    } finally {
+      vi.mocked(getSetting).mockResolvedValue("anthropic");
+    }
+  });
+
+  // Config emission points such a provider at a reserved address and drops it
+  // as the runtime default, so an agent built on it would fail every run. With
+  // no other usable provider configured, a template treats it like no default
+  // at all — the fallback above.
+  it("treats a default provider whose saved base URL is now refused like no default provider when nothing else is usable", async () => {
+    vi.mocked(getSetting).mockImplementation(async (key: string) =>
+      key === "default_provider" ? "imds" : null
+    );
+    vi.mocked(listOpenAiCompatibleProviders).mockResolvedValue([
+      {
+        id: "row-imds",
+        slug: "imds",
+        displayName: "Rebound",
+        baseUrl: "http://100.100.100.200/v1",
+        models: [],
+        createdAt: new Date("2026-01-01T00:00:00Z"),
+        updatedAt: new Date("2026-01-01T00:00:00Z"),
+      },
+    ]);
+    try {
+      const custom = await createAgent({ name: "Plain", templateId: "custom" }, "user-1");
+      expect(custom.ok).toBe(true);
+      expect(getDefaultModel).not.toHaveBeenCalledWith("imds");
+      expect(insertValuesMock).toHaveBeenLastCalledWith(
+        expect.objectContaining({ model: BALANCED_ANCHORS.anthropic })
+      );
+
+      // knowledge-base carries a modelHint, so the template resolver is
+      // reached on this path — and must not be asked about the refused slug.
+      const hinted = await createAgent(
+        {
+          name: "Contract Bot",
+          templateId: "knowledge-base",
+          pluginConfig: { "pinchy-files": { allowed_paths: ["/data/contracts/"] } },
+        },
+        "user-1"
+      );
+      expect(hinted.ok).toBe(true);
+      expect(mockResolveAvailableModelForTemplate).not.toHaveBeenCalledWith(
+        expect.objectContaining({ provider: "imds" })
+      );
+    } finally {
+      vi.mocked(getSetting).mockResolvedValue("anthropic");
+      vi.mocked(listOpenAiCompatibleProviders).mockResolvedValue([]);
+    }
+  });
+
+  // The anchor fallback above names Anthropic whether or not it is configured.
+  // When the refused default leaves another usable provider behind, a new agent
+  // should land on that one — the same first usable provider a removal would
+  // migrate agents onto (built-ins first) — rather than on a model it can't run.
+  it("uses the first usable provider when the default provider's saved base URL is now refused", async () => {
+    vi.mocked(getSetting).mockImplementation(async (key: string) => {
+      if (key === "default_provider") return "imds";
+      if (key === "openai_api_key") return "sk-openai";
+      return null;
+    });
+    vi.mocked(listOpenAiCompatibleProviders).mockResolvedValue([
+      {
+        id: "row-imds",
+        slug: "imds",
+        displayName: "Rebound",
+        baseUrl: "http://100.100.100.200/v1",
+        models: [],
+        createdAt: new Date("2026-01-01T00:00:00Z"),
+        updatedAt: new Date("2026-01-01T00:00:00Z"),
+      },
+    ]);
+    vi.mocked(getDefaultModel).mockImplementation(async (provider: string) => `${provider}/pick`);
+    try {
+      const custom = await createAgent({ name: "Plain", templateId: "custom" }, "user-1");
+      expect(custom.ok).toBe(true);
+      expect(getDefaultModel).toHaveBeenCalledWith("openai");
+      expect(getDefaultModel).not.toHaveBeenCalledWith("imds");
+      expect(insertValuesMock).toHaveBeenLastCalledWith(
+        expect.objectContaining({ model: "openai/pick" })
+      );
+
+      const hinted = await createAgent(
+        {
+          name: "Contract Bot",
+          templateId: "knowledge-base",
+          pluginConfig: { "pinchy-files": { allowed_paths: ["/data/contracts/"] } },
+        },
+        "user-1"
+      );
+      expect(hinted.ok).toBe(true);
+      expect(mockResolveAvailableModelForTemplate).toHaveBeenCalledWith(
+        expect.objectContaining({ provider: "openai" })
+      );
+      expect(mockResolveAvailableModelForTemplate).not.toHaveBeenCalledWith(
+        expect.objectContaining({ provider: "imds" })
+      );
+    } finally {
+      vi.mocked(getSetting).mockResolvedValue("anthropic");
+      vi.mocked(listOpenAiCompatibleProviders).mockResolvedValue([]);
+      vi.mocked(getDefaultModel).mockResolvedValue("anthropic/claude-haiku-4-5-20251001");
+    }
   });
 
   it("accepts a null ownerId, for agents created by an org-owned API key", async () => {

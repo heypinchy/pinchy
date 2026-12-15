@@ -12,14 +12,15 @@
  * worker itself adds on top of them.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
-import { tmpdir } from "node:os";
+import { mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { basename, dirname, join } from "node:path";
+import { makeKbSourceRoot } from "@/test-helpers/kb-source-root";
 import { and, eq, like } from "drizzle-orm";
 
 import { db } from "@/db";
 import { agents, auditLog, kbIndexJobs, usageRecords } from "@/db/schema";
 import { enqueueIndexJob } from "@/lib/knowledge/index-jobs";
+import { setSetting } from "@/lib/settings";
 import { runNextIndexJob, _resetKbIndexWorkerForTest } from "@/server/kb-index-worker";
 
 vi.mock("@/lib/knowledge/kb-embedder", () => ({
@@ -31,12 +32,36 @@ vi.mock("@/lib/knowledge/embeddings", async (importOriginal) => ({
   embedTexts: vi.fn(async (texts: string[]) => texts.map(() => Array(768).fill(0.01))),
 }));
 vi.mock("@/lib/knowledge/kb-ocr", () => ({ resolveKbOcr: vi.fn() }));
+// The production deps stage their source copies on the artifact volume, which
+// exists only in the container. Here it is a directory of the test's own.
+const artifactVolume = vi.hoisted(() => ({ staging: "" }));
+vi.mock("@/lib/knowledge/office-artifacts", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/knowledge/office-artifacts")>()),
+  stagingDirOf: () => artifactVolume.staging,
+}));
 vi.mock("@/lib/knowledge/pdf-extract", () => ({ extractPdfPages: vi.fn() }));
+// The spreadsheet reader the worker wires in: the isolated one, whose child
+// process is what keeps a heavy workbook from OOM-killing the web container.
+// Its own behaviour is xlsx-isolated.test.ts.
+vi.mock("@/lib/knowledge/xlsx-isolated", () => ({
+  extractXlsxIsolated: vi.fn(async () => ({
+    chunks: [{ text: "Sheet: S\nName: Alice", sheet: "S", startRow: 2, endRow: 2 }],
+    sheets: ["S"],
+    hiddenSheets: [],
+    hiddenRows: 0,
+  })),
+}));
+// Only reached by the case that runs the REAL resolveKbOcr: a vision model is
+// available, so the operator's switch is the only thing that can stop OCR.
+vi.mock("@/lib/openclaw-config/default-media-models", () => ({
+  resolveDefaultVisionModelChain: vi.fn(async () => ["anthropic/claude-haiku-4-5-20251001"]),
+}));
 
 const { resolveKbOcr } = await import("@/lib/knowledge/kb-ocr");
 const { extractPdfPages } = await import("@/lib/knowledge/pdf-extract");
 const mockResolveKbOcr = vi.mocked(resolveKbOcr);
 const mockExtractPdfPages = vi.mocked(extractPdfPages);
+const { extractXlsxIsolated } = await import("@/lib/knowledge/xlsx-isolated");
 
 const ORG_ID = "org-kb-worker-ocr-test";
 const OCR_MODEL = "anthropic/claude-haiku-4-5-20251001";
@@ -44,7 +69,8 @@ const OCR_MODEL = "anthropic/claude-haiku-4-5-20251001";
 let tmpRoot: string;
 
 beforeEach(async () => {
-  tmpRoot = mkdtempSync(join(tmpdir(), "pinchy-kb-worker-ocr-test-"));
+  tmpRoot = makeKbSourceRoot("pinchy-kb-worker-ocr-test-");
+  artifactVolume.staging = join(tmpRoot, ".kb-artifacts", "staging");
   await db.delete(kbIndexJobs);
   await db.delete(usageRecords).where(like(usageRecords.sessionKey, "kb-index:%"));
   _resetKbIndexWorkerForTest();
@@ -158,6 +184,40 @@ describe("with a vision model resolved", () => {
   });
 });
 
+describe("a scan the vision model reads as empty", () => {
+  it("is sent once, and again only once a different model is resolved", async () => {
+    // The ingest skips an unchanged blank scan by comparing the model that
+    // read it with the one this run reads with. That second name comes from
+    // the worker; were it to pass the wrong one, every ingest test would stay
+    // green while production re-sent, or never re-read, every blank scan.
+    let model = OCR_MODEL;
+    const ocrPage = vi.fn(async () => "");
+    mockResolveKbOcr.mockImplementation(async () => ({ model, ocrPage }));
+
+    const agent = await makeAgent();
+    const dir = join(tmpRoot, "docs");
+    seedScanPdf(dir);
+    const run = async () => {
+      await enqueueIndexJob({
+        orgId: ORG_ID,
+        agentId: agent.id,
+        agentName: agent.name,
+        requestedBy: "admin-1",
+        paths: [dir],
+      });
+      expect(await runNextIndexJob()).not.toBeNull();
+    };
+
+    await run();
+    await run();
+    expect(ocrPage).toHaveBeenCalledTimes(1);
+
+    model = "openai/gpt-5.5-mini";
+    await run();
+    expect(ocrPage).toHaveBeenCalledTimes(2);
+  });
+});
+
 describe("without a vision model", () => {
   beforeEach(() => {
     mockResolveKbOcr.mockResolvedValue(null);
@@ -175,5 +235,125 @@ describe("without a vision model", () => {
     // Absent, not zeroed: a missing field reads as "nothing was sent".
     const detail = await outcomeAuditDetail(job.id);
     expect(detail).not.toHaveProperty("ocr");
+  });
+
+  it("hands the extractor a copy staged on the artifact volume, never one in os.tmpdir()", async () => {
+    // A run killed mid-read never removes its copy. In the container's /tmp
+    // that copy — a full plaintext document — would survive every restart on
+    // the writable layer; on the volume, the next worker start clears it.
+    let handed = "";
+    mockExtractPdfPages.mockImplementation(async (absPath) => {
+      handed = absPath;
+      return [{ page: 1, text: "a certificate" }];
+    });
+
+    await enqueueAndRun();
+
+    expect(dirname(dirname(handed))).toBe(artifactVolume.staging);
+  });
+});
+
+// The nightly schedule queues ordinary jobs and this worker runs them; there is
+// no scheduled indexing path of its own. These two cases pin that for the one
+// step that sends document content off the machine: a night OCRs new scans
+// exactly as an admin's run would — and an operator's "off" stops it exactly
+// as it stops an admin's run.
+describe("a scheduled run", () => {
+  async function enqueueScheduledAndRun() {
+    const agent = await makeAgent();
+    const dir = join(tmpRoot, "docs");
+    seedScanPdf(dir);
+    const { job } = await enqueueIndexJob({
+      orgId: ORG_ID,
+      agentId: agent.id,
+      agentName: agent.name,
+      requestedBy: "kb-index-scheduler",
+      paths: [dir],
+      trigger: "scheduled",
+      sweepId: "4b0c8a52-1f5e-4f7e-9d0e-6a2b8f3c1d77",
+    });
+    const ran = await runNextIndexJob();
+    expect(ran).not.toBeNull();
+    return { job };
+  }
+
+  afterEach(() => {
+    vi.unstubAllEnvs();
+  });
+
+  it("honours PINCHY_KB_OCR=off exactly as an admin's run does", async () => {
+    // The real resolver, not a stand-in: the switch lives inside it, and the
+    // claim is that a scheduled run reaches it like any other.
+    const actual =
+      await vi.importActual<typeof import("@/lib/knowledge/kb-ocr")>("@/lib/knowledge/kb-ocr");
+    mockResolveKbOcr.mockImplementation(actual.resolveKbOcr);
+    // Everything OCR needs is in place — a vision model in the chain and its
+    // key — so the switch is the only thing left that can stop it.
+    await setSetting("anthropic_api_key", "sk-ant-test-not-a-real-key");
+    // Records what the worker asked for without ever calling the vision model:
+    // if the switch fails, the assertion below says so instead of a request
+    // leaving the test.
+    mockExtractPdfPages.mockImplementation(async () => [{ page: 1, text: "" }]);
+    vi.stubEnv("PINCHY_KB_OCR", "off");
+
+    const { job } = await enqueueScheduledAndRun();
+
+    expect(mockExtractPdfPages).toHaveBeenCalled();
+    for (const [, opts] of mockExtractPdfPages.mock.calls) {
+      expect(opts?.ocr).toBeUndefined();
+    }
+    const usage = await db
+      .select()
+      .from(usageRecords)
+      .where(eq(usageRecords.sessionKey, `kb-index:${job.id}`));
+    expect(usage).toHaveLength(0);
+    const detail = await outcomeAuditDetail(job.id);
+    expect(detail).toMatchObject({ trigger: "scheduled" });
+    expect(detail).not.toHaveProperty("ocr");
+  });
+
+  it("sends new scans to the vision model and says so on the record", async () => {
+    mockResolveKbOcr.mockImplementation(async (deps) => ({
+      model: OCR_MODEL,
+      ocrPage: async () => {
+        deps?.onUsage?.({ inputTokens: 900, outputTokens: 40 });
+        return "AFNOR VALIDATION";
+      },
+    }));
+
+    const { job } = await enqueueScheduledAndRun();
+
+    const detail = await outcomeAuditDetail(job.id);
+    expect(detail).toMatchObject({
+      trigger: "scheduled",
+      ocr: { model: OCR_MODEL, documents: 1, pages: 1, skippedPages: 2 },
+    });
+  });
+});
+
+describe("the spreadsheet reader the worker wires in", () => {
+  it("reads a workbook through the isolated child, never in the web process", async () => {
+    mockResolveKbOcr.mockResolvedValue(null);
+    const agent = await makeAgent();
+    const dir = join(tmpRoot, "sheets");
+    mkdirSync(dir, { recursive: true });
+    const workbook = join(dir, "prices.xlsx");
+    writeFileSync(workbook, "not read: the reader is mocked");
+    await enqueueIndexJob({
+      orgId: ORG_ID,
+      agentId: agent.id,
+      agentName: agent.name,
+      requestedBy: "admin-1",
+      paths: [dir],
+    });
+
+    expect(await runNextIndexJob()).not.toBeNull();
+
+    // Handed the private copy on the artifact volume's staging, under the
+    // workbook's own name — never the path on the share.
+    expect(vi.mocked(extractXlsxIsolated)).toHaveBeenCalledTimes(1);
+    const [handed] = vi.mocked(extractXlsxIsolated).mock.calls[0];
+    expect(dirname(dirname(handed))).toBe(artifactVolume.staging);
+    expect(basename(handed)).toBe("prices.xlsx");
   });
 });

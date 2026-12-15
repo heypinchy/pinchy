@@ -12,7 +12,8 @@ vi.mock("next/headers", () => ({
   headers: vi.fn().mockResolvedValue(new Headers()),
 }));
 
-vi.mock("@/lib/audit", () => ({
+vi.mock("@/lib/audit", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/audit")>()),
   appendAuditLog: vi.fn().mockResolvedValue(undefined),
 }));
 
@@ -108,6 +109,8 @@ vi.mock("@/lib/settings", () => ({
   // recalculateTelegramAllowStores (triggered as a side effect) batches
   // bot-token lookups via getSettingsByPrefix now — no bots in this test (#261).
   getSettingsByPrefix: vi.fn().mockResolvedValue(new Map()),
+  // The member-access policy reads its keys by name; nothing stored = on.
+  getSettingsByKeys: vi.fn().mockResolvedValue(new Map()),
 }));
 
 vi.mock("@/lib/provider-models", () => ({
@@ -566,6 +569,36 @@ describe("PATCH /api/agents/[agentId] audit logging", () => {
     expect(committedGroupIds).toEqual(["group-keep"]);
   });
 
+  it("audits a stored change when a follow-up step throws", async () => {
+    mockAgent({ id: "agent-1", name: "Old Name", isPersonal: false, ownerId: null });
+    vi.mocked(updateAgent).mockResolvedValueOnce({ id: "agent-1", name: "New Name" } as never);
+    vi.mocked(writeIdentityFile).mockImplementationOnce(() => {
+      throw new Error("ENOSPC: no space left on device");
+    });
+
+    const request = new NextRequest("http://localhost:7777/api/agents/agent-1", {
+      method: "PATCH",
+      body: JSON.stringify({ name: "New Name" }),
+      headers: { "Content-Type": "application/json" },
+    });
+
+    await expect(
+      PATCH(request, { params: Promise.resolve({ agentId: "agent-1" }) })
+    ).rejects.toThrow("ENOSPC");
+
+    expect(appendAuditLog).toHaveBeenCalledWith(
+      expect.objectContaining({
+        eventType: "agent.updated",
+        resource: "agent:agent-1",
+        outcome: "failure",
+        detail: {
+          changes: { name: { from: "Old Name", to: "New Name" } },
+          followUp: { error: "ENOSPC: no space left on device" },
+        },
+      })
+    );
+  });
+
   it("PATCH with model-only change writes audit entry with before/after snapshot", async () => {
     vi.mocked(auth.api.getSession).mockResolvedValueOnce({
       user: { id: "user-1", role: "admin" },
@@ -657,6 +690,126 @@ describe("PATCH /api/agents/[agentId] audit logging", () => {
       })
     );
   });
+
+  // Folder grants can name a person (`/data/hr/personnel/<name>` since
+  // subfolder grants, #1269) and the audit row is immutable and HMAC-chained,
+  // so GDPR erasure cannot reach it. The row records what changed — how many
+  // grants were added and removed — never the paths themselves.
+  it("logs folder grant changes as added/removed counts, never the paths", async () => {
+    vi.mocked(auth.api.getSession).mockResolvedValueOnce({
+      user: { id: "user-1", role: "admin" },
+      expires: "",
+    } as any);
+
+    const oldConfig = {
+      "pinchy-files": { allowed_paths: ["/data/hr", "/data/hr/personnel/Alice Example"] },
+    };
+    const newConfig = {
+      "pinchy-files": {
+        allowed_paths: [
+          "/data/hr",
+          "/data/hr/personnel/Maria Musterfrau",
+          "/data/hr/personnel/Maria Musterfrau/reviews",
+        ],
+        write_paths: ["/data/hr/personnel/Maria Musterfrau"],
+      },
+    };
+
+    mockAgent({
+      id: "agent-1",
+      name: "Test Agent",
+      model: "anthropic/claude-sonnet-4-6",
+      isPersonal: false,
+      ownerId: null,
+      pluginConfig: oldConfig,
+    });
+
+    vi.mocked(updateAgent).mockResolvedValueOnce({
+      id: "agent-1",
+      name: "Test Agent",
+      model: "anthropic/claude-sonnet-4-6",
+      pluginConfig: newConfig,
+    } as never);
+
+    const request = new NextRequest("http://localhost:7777/api/agents/agent-1", {
+      method: "PATCH",
+      body: JSON.stringify({ pluginConfig: newConfig }),
+      headers: { "Content-Type": "application/json" },
+    });
+
+    const response = await PATCH(request, {
+      params: Promise.resolve({ agentId: "agent-1" }),
+    });
+    expect(response.status).toBe(200);
+
+    expect(appendAuditLog).toHaveBeenCalledTimes(1);
+    const entry = vi.mocked(appendAuditLog).mock.calls[0][0];
+    const serialized = JSON.stringify(entry.detail);
+    expect(serialized).not.toContain("/data");
+    expect(serialized).not.toContain("Alice");
+    expect(serialized).not.toContain("Musterfrau");
+
+    expect(entry).toMatchObject({
+      eventType: "agent.updated",
+      outcome: "success",
+      detail: {
+        changes: {
+          pluginConfig: {
+            from: { "pinchy-files": { allowedPathCount: 2 } },
+            to: { "pinchy-files": { allowedPathCount: 3 } },
+          },
+        },
+        folderAccess: { added: 2, removed: 1, count: 3 },
+      },
+    });
+  });
+
+  it("audits a folder swap even though the redacted from/to look the same", async () => {
+    vi.mocked(auth.api.getSession).mockResolvedValueOnce({
+      user: { id: "user-1", role: "admin" },
+      expires: "",
+    } as any);
+
+    const oldConfig = { "pinchy-files": { allowed_paths: ["/data/hr/alice"] } };
+    const newConfig = { "pinchy-files": { allowed_paths: ["/data/hr/bob"] } };
+
+    mockAgent({
+      id: "agent-1",
+      name: "Test Agent",
+      model: "anthropic/claude-sonnet-4-6",
+      isPersonal: false,
+      ownerId: null,
+      pluginConfig: oldConfig,
+    });
+
+    vi.mocked(updateAgent).mockResolvedValueOnce({
+      id: "agent-1",
+      name: "Test Agent",
+      model: "anthropic/claude-sonnet-4-6",
+      pluginConfig: newConfig,
+    } as never);
+
+    const request = new NextRequest("http://localhost:7777/api/agents/agent-1", {
+      method: "PATCH",
+      body: JSON.stringify({ pluginConfig: newConfig }),
+      headers: { "Content-Type": "application/json" },
+    });
+
+    const response = await PATCH(request, {
+      params: Promise.resolve({ agentId: "agent-1" }),
+    });
+    expect(response.status).toBe(200);
+
+    expect(appendAuditLog).toHaveBeenCalledWith(
+      expect.objectContaining({
+        eventType: "agent.updated",
+        detail: {
+          changes: {},
+          folderAccess: { added: 1, removed: 1, count: 1 },
+        },
+      })
+    );
+  });
 });
 
 // ── DELETE /api/agents/[agentId] — agent.deleted audit ──────────────────
@@ -686,10 +839,10 @@ describe("DELETE /api/agents/[agentId] audit logging", () => {
     // moment the soft-delete commits, so a mock that skips it proves nothing.
     vi.mocked(deleteAgent).mockImplementationOnce((async (
       _id: unknown,
-      onDeleted?: (agent: unknown) => void
+      onDeleted?: (agent: unknown, removed: { channelLinksCleared: number }) => void
     ) => {
       const row = { id: "agent-1", name: "Shared Agent" };
-      onDeleted?.(row);
+      onDeleted?.(row, { channelLinksCleared: 2 });
       return row;
     }) as never);
 
@@ -708,7 +861,7 @@ describe("DELETE /api/agents/[agentId] audit logging", () => {
       eventType: "agent.deleted",
       resource: "agent:agent-1",
       outcome: "success",
-      detail: { name: "Shared Agent" },
+      detail: { name: "Shared Agent", channelLinksCleared: 2 },
     });
   });
 });
@@ -758,6 +911,30 @@ describe("PATCH /api/agents/[agentId] IDENTITY.md regeneration", () => {
       name: "New Name",
       tagline: "Some tagline",
     });
+  });
+
+  it("treats a blank tagline on an agent without one as no change", async () => {
+    vi.mocked(auth.api.getSession).mockResolvedValueOnce({
+      user: { id: "user-1", role: "admin" },
+      expires: "",
+    } as any);
+    mockAgent({ id: "agent-1", name: "Agent", tagline: null, isPersonal: false, ownerId: null });
+    vi.mocked(updateAgent).mockResolvedValueOnce({
+      id: "agent-1",
+      name: "Agent",
+      tagline: null,
+    } as never);
+
+    const request = new NextRequest("http://localhost:7777/api/agents/agent-1", {
+      method: "PATCH",
+      body: JSON.stringify({ tagline: "" }),
+      headers: { "Content-Type": "application/json" },
+    });
+    const response = await PATCH(request, { params: Promise.resolve({ agentId: "agent-1" }) });
+
+    expect(response.status).toBe(200);
+    expect(updateAgent).toHaveBeenLastCalledWith("agent-1", { tagline: null });
+    expect(JSON.stringify(vi.mocked(appendAuditLog).mock.calls)).not.toContain('"tagline"');
   });
 
   it("calls writeIdentityFile when PATCH includes tagline", async () => {
