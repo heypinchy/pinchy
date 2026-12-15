@@ -1541,35 +1541,37 @@ async function regenerateOpenClawConfigOnce(options: RegenerateOptions): Promise
     }
   }
 
-  // Clean up stale `mcp-*` skill directories (D2: "connection gone → skill
-  // gone"). Runs for every live agent regardless of whether isMcpEnabled()
-  // or any connection currently has grants — liveMcpSkillIdsByAgent is empty
-  // in both of those cases, so this naturally also cleans up left-over
-  // skill directories if the feature flag is toggled off after having been
-  // on. Verified against OpenClaw's own skill loader
-  // (node_modules/openclaw/dist/workspace-CD16JXyF.js: filterSkillEntries
-  // already excludes any skill whose frontmatter `name` is absent from
-  // agents.list[].skills, for EVERY skill source including
-  // "openclaw-workspace" — so a stale file is invisible to the model even
-  // before this runs) — this pass is defense-in-depth against workspace
-  // litter and a future regression that stops emitting the allowlist
-  // explicitly, not the sole correctness mechanism. Scoped to the `mcp-`
-  // namespace ONLY: web-search/email and anything else on disk is never
-  // touched.
+  // Remove skill directories the agent no longer holds. Two cases share one
+  // pass: a static skill an admin revoked, and an `mcp-*` skill whose
+  // connection or grant is gone (D2: "connection gone → skill gone").
+  //
+  // This is not litter collection. pinchy-files grants <workspace>/skills
+  // read-only, so a SKILL.md left on disk stays readable through pinchy_read
+  // after the revoke: the agent drops out of the index but can still open the
+  // revoked skill's instructions. Tools stay gated by allowedTools and plugin
+  // permissions, so what leaks is guidance, never a permission — but the
+  // revoke should still take the guidance with it.
+  //
+  // Runs for every live agent regardless of whether isMcpEnabled() or any
+  // connection currently has grants — liveMcpSkillIdsByAgent is empty in both
+  // of those cases, so a flag toggled off also clears the dynamic skills.
+  // Keep set = the agent's current static skills + its live MCP skills; the
+  // rest of <workspace>/skills/ goes. removeWorkspaceSkill validates the id,
+  // so a name that is not a plain skill id can never reach outside skills/.
   for (const agent of liveAgents) {
     if (agent.deletedAt) continue;
-    const liveIds = liveMcpSkillIdsByAgent.get(agent.id) ?? new Set<string>();
+    const keep = new Set<string>(liveMcpSkillIdsByAgent.get(agent.id) ?? []);
+    for (const id of (agent.skills as string[] | null) ?? []) keep.add(id);
     for (const onDiskId of listWorkspaceSkillIds(agent.id)) {
-      if (!onDiskId.startsWith("mcp-")) continue;
-      if (liveIds.has(onDiskId)) continue;
+      if (keep.has(onDiskId)) continue;
       try {
         removeWorkspaceSkill(agent.id, onDiskId);
       } catch (err) {
         // Defensive: a directory name that somehow doesn't satisfy
         // assertValidSkillId (e.g. external tampering) must not crash the
-        // whole config regenerate over one piece of litter.
+        // whole config regenerate over one stray entry.
         console.warn(
-          `[openclaw-config] Failed to remove stale MCP skill directory "${onDiskId}" for agent ${agent.id}: ${String(err)}`
+          `[openclaw-config] Failed to remove stale skill directory "${onDiskId}" for agent ${agent.id}: ${String(err)}`
         );
       }
     }

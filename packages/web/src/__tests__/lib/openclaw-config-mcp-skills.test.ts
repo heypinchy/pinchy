@@ -370,7 +370,7 @@ describe("regenerateOpenClawConfig — dynamic MCP skills (D2, T7)", () => {
   });
 
   it("CLEANUP: a connection deleted between regenerates removes its stale skill directory and drops the id from skills", async () => {
-    const agent = makeAgent({ id: "agent-deleted-conn" });
+    const agent = makeAgent({ id: "agent-deleted-conn", skills: ["web-search"] });
 
     // Simulate a stale on-disk skill directory left over from an earlier
     // regenerate whose connection no longer exists.
@@ -397,7 +397,7 @@ describe("regenerateOpenClawConfig — dynamic MCP skills (D2, T7)", () => {
       expect.stringContaining(`/workspaces/agent-deleted-conn/skills/${staleSkillId}`),
       { recursive: true, force: true }
     );
-    // web-search must never be touched — cleanup is scoped to the mcp- namespace.
+    // web-search is still assigned to the agent, so it must never be touched.
     expect(mockedRmSync).not.toHaveBeenCalledWith(
       expect.stringContaining("/workspaces/agent-deleted-conn/skills/web-search"),
       expect.anything()
@@ -461,5 +461,85 @@ describe("regenerateOpenClawConfig — dynamic MCP skills (D2, T7)", () => {
       expect.stringContaining(`/workspaces/agent-flag-toggled/skills/${staleSkillId}`),
       { recursive: true, force: true }
     );
+  });
+});
+
+describe("regenerateOpenClawConfig — revoked skills leave the workspace", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    vi.stubEnv("PINCHY_MCP_ENABLED", "0");
+    mockedExistsSync.mockReturnValue(true);
+    mockedReadFileSync.mockReturnValue(JSON.stringify(gatewayConfig));
+  });
+
+  afterEach(() => {
+    vi.unstubAllEnvs();
+  });
+
+  function diskHas(agentId: string, entries: Array<{ name: string; dir?: boolean }>) {
+    mockedReaddirSync.mockImplementation((dir: unknown) => {
+      if (typeof dir === "string" && dir.endsWith(`/workspaces/${agentId}/skills`)) {
+        return entries.map((e) => ({
+          name: e.name,
+          isDirectory: () => e.dir ?? true,
+        })) as unknown as ReturnType<typeof readdirSync>;
+      }
+      const err = new Error("ENOENT");
+      (err as NodeJS.ErrnoException).code = "ENOENT";
+      throw err;
+    });
+  }
+
+  function skillRemovals(): string[] {
+    return mockedRmSync.mock.calls
+      .map((c) => String(c[0]))
+      .filter((path) => path.includes("/skills"));
+  }
+
+  it("removes the directory of a revoked skill and keeps the ones the agent still has", async () => {
+    // pinchy-files grants <workspace>/skills read-only, so a leftover SKILL.md
+    // stays readable via pinchy_read after the admin revokes the skill.
+    diskHas("agent-revoked", [{ name: "email" }, { name: "web-search" }]);
+    mockDb([makeAgent({ id: "agent-revoked", skills: ["web-search"] })], []);
+
+    await regenerateOpenClawConfig();
+
+    expect(skillRemovals()).toEqual([
+      expect.stringMatching(/\/workspaces\/agent-revoked\/skills\/email$/),
+    ]);
+    expect(findSkillWrite("agent-revoked", "web-search")).toBeDefined();
+  });
+
+  it("removes every skill directory when the agent has no skills left", async () => {
+    diskHas("agent-none", [{ name: "email" }, { name: "web-search" }]);
+    mockDb([makeAgent({ id: "agent-none", skills: null })], []);
+
+    await regenerateOpenClawConfig();
+
+    expect(skillRemovals()).toHaveLength(2);
+  });
+
+  it("never touches anything outside <workspace>/skills/<id>, even for hostile directory names", async () => {
+    diskHas("agent-hostile", [
+      { name: "..", dir: true },
+      { name: "../../other", dir: true },
+      { name: "stray-file.md", dir: false },
+    ]);
+    mockDb([makeAgent({ id: "agent-hostile", skills: [] })], []);
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+
+    await regenerateOpenClawConfig();
+
+    expect(skillRemovals()).toEqual([]);
+    warn.mockRestore();
+  });
+
+  it("does not look at the workspace of a soft-deleted agent", async () => {
+    diskHas("agent-gone", [{ name: "email" }]);
+    mockDb([makeAgent({ id: "agent-gone", skills: [], deletedAt: new Date() })], []);
+
+    await regenerateOpenClawConfig();
+
+    expect(skillRemovals()).toEqual([]);
   });
 });
