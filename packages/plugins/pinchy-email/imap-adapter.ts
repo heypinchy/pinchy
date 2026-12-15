@@ -59,9 +59,11 @@ export interface ImapMailbox {
 // A single stored `security` field can't be simultaneously correct for IMAP
 // (implicit-TLS 993) and SMTP (STARTTLS submission 587), so encryption mode is
 // keyed off the standard port instead:
-//   security === "none"        → no encryption          (secure:false, requireTLS:false)
-//   implicit-TLS ports 993/465 → implicit TLS           (secure:true,  requireTLS:false)
-//   any other port (143/587/25)→ STARTTLS opportunistic (secure:false, requireTLS:true)
+//   security === "none"        → TLS if offered    (secure:false, requireTLS:false)
+//   implicit-TLS ports 993/465 → implicit TLS      (secure:true,  requireTLS:false)
+//   any other port (143/587/25)→ STARTTLS required (secure:false, requireTLS:true)
+// "none" only stops demanding encryption: a server that offers STARTTLS still
+// gets it, and its certificate is checked like anywhere else.
 const IMPLICIT_TLS_PORTS = new Set([993, 465]);
 export function tlsModeForPort(
   port: number,
@@ -275,10 +277,18 @@ function toSummary(m: FetchMessageObject, path: string): EmailSummary {
     from: envelope?.from?.[0]?.address ?? "",
     to: envelope?.to?.map((a) => a.address ?? "").join(", ") ?? "",
     subject: envelope?.subject ?? "",
-    date: envelope?.date ? new Date(envelope.date).toISOString() : "",
+    date: toIsoDate(envelope?.date),
     snippet: "",
     unread: !(m.flags?.has("\\Seen") ?? false),
   };
+}
+
+// imapflow passes a Date header it could not parse through as its raw string;
+// a blank date beats a RangeError that fails the whole listing.
+function toIsoDate(value: Date | string | undefined): string {
+  if (!value) return "";
+  const date = new Date(value);
+  return Number.isNaN(date.getTime()) ? "" : date.toISOString();
 }
 
 // Default IMAP/SMTP ports for the GreenMail E2E mock, used only when the

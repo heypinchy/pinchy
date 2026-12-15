@@ -76,8 +76,9 @@ vi.mock("@/lib/integrations/auth-state", () => ({
   setIntegrationAuthFailed: (...args: unknown[]) => mockSetIntegrationAuthFailed(...args),
 }));
 
+const mockDeferAuditLog = vi.fn();
 vi.mock("@/lib/audit-deferred", () => ({
-  deferAuditLog: vi.fn(),
+  deferAuditLog: (...args: unknown[]) => mockDeferAuditLog(...args),
 }));
 
 import { NextRequest } from "next/server";
@@ -139,6 +140,29 @@ describe("POST /api/integrations/[connectionId]/sync — auth state flipping", (
       actor: { type: "user", id: "user-1" },
     });
     expect(mockSetIntegrationAuthFailed).not.toHaveBeenCalled();
+  });
+
+  it("keeps an email address in the connection name out of the audit row", async () => {
+    mockSelectWhere.mockResolvedValue([{ ...mockConnection, name: "Odoo jane@example.com" }]);
+    mockFetchOdooSchema.mockResolvedValue({
+      success: true,
+      models: 5,
+      lastSyncAt: "2026-05-11T00:00:00.000Z",
+      categories: [],
+      data: { models: [], lastSyncAt: "2026-05-11T00:00:00.000Z" },
+    });
+
+    const { POST } = await import("@/app/api/integrations/[connectionId]/sync/route");
+    await POST(makeRequest("/api/integrations/conn-1/sync"), {
+      params: Promise.resolve({ connectionId: "conn-1" }),
+    });
+
+    expect(mockDeferAuditLog).toHaveBeenCalledWith(
+      expect.objectContaining({
+        eventType: "integration.synced",
+        detail: expect.objectContaining({ name: "Odoo <email-redacted>" }),
+      })
+    );
   });
 
   it("calls setIntegrationAuthFailed when fetchOdooSchema returns failure with isAuthError: true", async () => {

@@ -14,6 +14,8 @@ interface MarkdownEditorProps {
   label: string;
   value: string;
   onChange: (value: string) => void;
+  /** Guidance shown while the editor is empty. Never part of the value. */
+  placeholder?: string;
   className?: string;
 }
 
@@ -24,7 +26,13 @@ function highlightMarkdown(code: string): string {
   return Prism.highlight(code, Prism.languages.markdown, "markdown");
 }
 
-export function MarkdownEditor({ label, value, onChange, className }: MarkdownEditorProps) {
+export function MarkdownEditor({
+  label,
+  value,
+  onChange,
+  placeholder,
+  className,
+}: MarkdownEditorProps) {
   const textareaId = useId();
   return (
     <div className={`rounded-md border border-input bg-background ${className ?? ""}`}>
@@ -34,6 +42,7 @@ export function MarkdownEditor({ label, value, onChange, className }: MarkdownEd
       <Editor
         textareaId={textareaId}
         value={value}
+        placeholder={placeholder}
         onValueChange={onChange}
         highlight={highlightMarkdown}
         padding={12}

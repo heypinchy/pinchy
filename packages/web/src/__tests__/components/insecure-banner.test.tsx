@@ -66,6 +66,20 @@ describe("InsecureBanner", () => {
     expect(banner.className).toContain("text-amber-950");
   });
 
+  // The app's default focus ring is half-transparent orange, which all but
+  // vanishes on amber.
+  it("draws a dark focus ring around its settings link", async () => {
+    vi.mocked(isInsecureMode).mockResolvedValue(true);
+    const Component = await InsecureBanner({ isAdmin: true });
+    render(Component);
+    expect(screen.getByRole("alert").className.split(" ")).toEqual(
+      expect.arrayContaining([
+        "[&_:focus-visible]:outline-2",
+        "[&_:focus-visible]:outline-amber-950",
+      ])
+    );
+  });
+
   it("exposes a stable data-testid so screenshot tooling can hide it", async () => {
     // The screenshot capture pipeline hides this banner via a CSS selector on
     // [data-testid="insecure-banner"]. Keep the hook stable so a refactor can't

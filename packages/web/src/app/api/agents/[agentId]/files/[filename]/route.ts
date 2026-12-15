@@ -8,6 +8,7 @@ import { recordAuditFailure } from "@/lib/audit-deferred";
 import { computeLineDiff } from "@/lib/memory-audit-watcher/compute-diff";
 
 import { writeAgentFileSchema } from "@/lib/schemas/agents";
+import { withoutLegacySeed } from "@/lib/workspace-file-guidance";
 
 type Params = { params: Promise<{ agentId: string; filename: string }> };
 
@@ -18,7 +19,7 @@ export const GET = withAuth<Params>(async (_req, { params }, session) => {
   if (agentOrError instanceof NextResponse) return agentOrError;
 
   try {
-    const content = readWorkspaceFile(agentId, filename);
+    const content = withoutLegacySeed(readWorkspaceFile(agentId, filename));
     return NextResponse.json({ content });
   } catch (error: unknown) {
     const message = error instanceof Error ? error.message : "Invalid file";
@@ -48,7 +49,8 @@ export const PUT = withAuth<Params>(async (request, { params }, session) => {
   // and must not mint a row.
   let previous: string;
   try {
-    previous = readWorkspaceFile(agentId, filename);
+    // Compared the way GET served it, so saving over the old seed is no edit.
+    previous = withoutLegacySeed(readWorkspaceFile(agentId, filename));
   } catch (error: unknown) {
     const message = error instanceof Error ? error.message : "Invalid file";
     return NextResponse.json({ error: message }, { status: 400 });
