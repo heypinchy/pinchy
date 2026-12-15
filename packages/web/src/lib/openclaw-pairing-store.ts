@@ -40,8 +40,8 @@ export async function callPairingStore(
   }
   if (!client.isConnected) throw new OpenClawNotConnectedError();
 
-  // openclaw-node resolves an error response rather than rejecting. It does
-  // reject a call whose socket drops before the answer, e.g. on a gateway
+  // openclaw-node rejects an error response with its message alone. It also
+  // rejects a call whose socket drops before the answer, e.g. on a gateway
   // restart; that is the same situation as calling while disconnected.
   let response;
   try {
@@ -52,6 +52,7 @@ export async function callPairingStore(
     }
     throw err;
   }
+  // A backstop: reading a refused write as success would drop a revocation.
   if (!response.ok) {
     throw new Error(`${method} failed: ${response.error?.message ?? "no reason given"}`);
   }
