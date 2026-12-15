@@ -446,7 +446,7 @@ describe("planShrinkPush for a deleted agent (#1461)", () => {
     bindings?: Array<{ agentId: string }>;
   };
 
-  it("steps a deleted agent out: Telegram account and bindings first, the roster entry last", () => {
+  it("steps a deleted agent out: bot and bindings gone at once, the roster entry last", () => {
     expect(utf8Bytes(target), "precondition: the target is a size drop").toBeLessThan(
       ocBaselineBytes / 2
     );
@@ -460,7 +460,7 @@ describe("planShrinkPush for a deleted agent (#1461)", () => {
     // requires of a multi-agent roster…
     expect(Object.keys(step.agents.entries).sort()).toEqual(["sales", "smithers"]);
     expect(step.agents.ownership).toBe("explicit");
-    // …its bot and binding are gone first…
+    // …its bot and binding are gone with the first step…
     expect(step.channels?.telegram.accounts ?? {}).not.toHaveProperty("sales");
     expect(step.bindings ?? []).toEqual([]);
     // …and its plugin config is cut down, still valid for the plugin's schema.
@@ -473,8 +473,8 @@ describe("planShrinkPush for a deleted agent (#1461)", () => {
 
   it("never re-adds a binding without its agent in the roster (OpenClaw: unknown agent id)", () => {
     // After agents.delete took the agent out of the roster (and its bindings
-    // with it), what is left — plugin config, Telegram account — is stepped
-    // without a roster entry.
+    // with it), what is left — its plugin config — is stepped without a
+    // roster entry.
     const afterDelete = install(["smithers", "sales"]);
     afterDelete.agents = { entries: { smithers: { name: "smithers" } } };
     delete afterDelete.bindings;
@@ -503,6 +503,71 @@ describe("planShrinkPush for a deleted agent (#1461)", () => {
       const step = JSON.parse(plan.payload) as Step;
       const roster = Object.keys(step.agents.entries);
       for (const b of step.bindings ?? []) expect(roster).toContain(b.agentId);
+      oc = step as unknown as Json;
+      baseline = utf8Bytes(plan.payload);
+    }
+    throw new Error("8 steps did not reach the target");
+  });
+
+  it("never re-adds a deleted agent's Telegram account or routing, even when two agents go at once", () => {
+    // bravo and charlie are deleted together. A step that re-added bravo's
+    // account would become the roster bridge; agents.delete(bravo) prunes
+    // roster and bindings but not the account — bravo's bot would stay live
+    // with no binding and route its users to whichever agent is left.
+    const odoo = (n: number) => ({
+      connectionId: "conn-1",
+      permissions: Object.fromEntries(odooModels.slice(0, n).map((m) => [m, ["read", "write"]])),
+      modelNames: Object.fromEntries(odooModels.slice(0, n).map((m, i) => [m, `Line ${i}`])),
+    });
+    const withBoth = install(["smithers"], {
+      agents: {
+        ownership: "explicit",
+        entries: {
+          smithers: { name: "smithers" },
+          bravo: { name: "bravo" },
+          charlie: { name: "charlie" },
+        },
+      },
+      plugins: {
+        allow: ["telegram", "pinchy-odoo"],
+        entries: {
+          "pinchy-odoo": {
+            enabled: true,
+            config: {
+              apiBaseUrl: "http://pinchy:7777",
+              gatewayToken: "g",
+              agents: { bravo: odoo(20), charlie: odoo(60) },
+            },
+          },
+        },
+      },
+      channels: { telegram: { enabled: true, accounts: { bravo: { botToken: "1:bravo" } } } },
+      bindings: [
+        { agentId: "bravo", match: { channel: "telegram", accountId: "bravo" } },
+        // A personal bot's peer binding routes a linked user to their own agent.
+        {
+          agentId: "smithers",
+          match: { channel: "telegram", accountId: "bravo", peer: { kind: "direct", id: "42" } },
+        },
+      ],
+    });
+    let oc: Json = withBoth;
+    let baseline = utf8Bytes(serialize(withBoth));
+    expect(utf8Bytes(target)).toBeLessThan(baseline / 2);
+    for (let i = 0; i < 8; i++) {
+      const plan = planShrinkPush({ target, ocConfig: oc, ocBaselineBytes: baseline, offset: 0 })!;
+      expect(plan, `step ${String(i)}`).not.toBeNull();
+      const step = JSON.parse(plan.payload) as Omit<Step, "bindings"> & {
+        bindings?: Array<{ match: { accountId: string } }>;
+      };
+      expect(step.channels?.telegram.accounts ?? {}, `step ${String(i)}`).not.toHaveProperty(
+        "bravo"
+      );
+      expect(
+        (step.bindings ?? []).filter((b) => b.match.accountId === "bravo"),
+        `step ${String(i)}`
+      ).toEqual([]);
+      if (!plan.isStep) return;
       oc = step as unknown as Json;
       baseline = utf8Bytes(plan.payload);
     }

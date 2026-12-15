@@ -30,8 +30,9 @@
 // discounted (guard) or stepped (push); a kept provider's shrink is judged in
 // full, and a kept provider whose catalogue collapsed to nothing voids the
 // discount altogether — that payload is an empty read, whatever else it does.
-// Deleted AGENTS are discounted and stepped the same way (roster entry,
-// per-agent plugin config, Telegram account, bindings), only while a provider
+// Deleted AGENTS are discounted the same way (roster entry, per-agent plugin
+// config, Telegram account, bindings) and stepped through their roster entry
+// and plugin config — never their bot or routing — only while a provider
 // survives with its catalogue intact and at least one agent remains: an agent
 // whose odoo permissions, bot and bindings are most of a small install's file
 // is a >50% shrink with no provider deleted at all, and every later push
@@ -300,9 +301,9 @@ function recordAt(parent: Json, key: string, shell: Json = {}): Json {
 }
 
 /**
- * Everything a DELETED agent still holds in OpenClaw's file, as pieces to
- * re-add in order — a step re-adds a prefix, so the last piece is the first one
- * a delivery removes:
+ * What a DELETED agent still holds in OpenClaw's file, as pieces to re-add in
+ * order — a step re-adds a prefix, so the last piece is the first one a
+ * delivery removes:
  *
  *   1. its roster entry (explicit ownership, as OpenClaw requires of a roster
  *      of more than one agent — keepRosterEntries);
@@ -312,17 +313,21 @@ function recordAt(parent: Json, key: string, shell: Json = {}): Json {
  *      those records at a time. Every plugin schema types them as a bare
  *      object, so each prefix still validates. A plugin entry or a
  *      `plugins.allow` member the target dropped with the agent comes back
- *      with the first piece;
- *   3. its bindings — only while it is in the roster: OpenClaw refuses a
- *      binding to an agent its roster lacks (`Unknown agent id`), and
- *      agents.delete prunes them with the roster entry;
- *   4. its Telegram account, so its bot stops with the first step.
+ *      with the first piece.
+ *
+ * Its Telegram account and every binding routing that account (its own, and a
+ * personal bot's peer bindings to other agents) are never re-added: the first
+ * step already drops them, so its bot stops at once. A step can become the
+ * roster bridge, and agents.delete prunes roster entry and bindings but not
+ * the account — an account carried there would stay live with no binding, and
+ * OpenClaw would route its users to whichever agent is left. They are small;
+ * what makes the deletion a size drop is the plugin config.
  *
  * A deleted agent is one with content in OpenClaw's file that the target's
- * roster no longer lists — after agents.delete only its plugin config and
- * Telegram account remain. Nothing for an agent the target keeps (the #311
- * race), for OpenClaw's placeholder agent, or when the target holds no agent
- * or no provider at all (an empty read, never a deletion; sizeGuardBaseline).
+ * roster no longer lists — after agents.delete only its plugin config remains.
+ * Nothing for an agent the target keeps (the #311 race), for OpenClaw's
+ * placeholder agent, or when the target holds no agent or no provider at all
+ * (an empty read, never a deletion; sizeGuardBaseline).
  */
 function deletedAgentPieces(target: Json, ocConfig: Json): AgentPiece[] {
   const keptIds = agentIdsOf(target) ?? [];
@@ -331,10 +336,6 @@ function deletedAgentPieces(target: Json, ocConfig: Json): AgentPiece[] {
   const ocPlugins = ocConfig.plugins;
   const ocEntries = isRecord(ocPlugins) && isRecord(ocPlugins.entries) ? ocPlugins.entries : {};
   const ocAllow = isRecord(ocPlugins) && Array.isArray(ocPlugins.allow) ? ocPlugins.allow : [];
-  const ocChannels = isRecord(ocConfig.channels) ? ocConfig.channels : {};
-  const ocTelegram = isRecord(ocChannels.telegram) ? ocChannels.telegram : undefined;
-  const ocAccounts = ocTelegram && isRecord(ocTelegram.accounts) ? ocTelegram.accounts : {};
-  const ocBindings = Array.isArray(ocConfig.bindings) ? ocConfig.bindings.filter(isRecord) : [];
   const pluginAgents = (entry: unknown): Json =>
     isRecord(entry) && isRecord(entry.config) && isRecord(entry.config.agents)
       ? entry.config.agents
@@ -343,7 +344,6 @@ function deletedAgentPieces(target: Json, ocConfig: Json): AgentPiece[] {
   const ids = new Set([
     ...ocRoster,
     ...Object.values(ocEntries).flatMap((entry) => Object.keys(pluginAgents(entry))),
-    ...Object.keys(ocAccounts),
   ]);
   for (const id of [...keptIds, PLACEHOLDER_AGENT_ID]) ids.delete(id);
 
@@ -389,20 +389,6 @@ function deletedAgentPieces(target: Json, ocConfig: Json): AgentPiece[] {
           });
         }
       }
-    }
-    if (ocRoster.has(id)) {
-      for (const binding of ocBindings.filter((b) => b.agentId === id)) {
-        pieces.push((step) => {
-          step.bindings = [...(Array.isArray(step.bindings) ? step.bindings : []), binding];
-        });
-      }
-    }
-    if (ocTelegram && id in ocAccounts) {
-      pieces.push((step) => {
-        const channels = recordAt(step, "channels");
-        const telegram = recordAt(channels, "telegram", { ...ocTelegram, accounts: {} });
-        recordAt(telegram, "accounts")[id] = structuredClone(ocAccounts[id]);
-      });
     }
   }
   return pieces;
