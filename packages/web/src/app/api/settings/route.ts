@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { requireAdmin } from "@/lib/api-auth";
 import { getAllSettings } from "@/lib/settings";
 import { getOrgTimezone, setOrgTimezone, isValidIanaTimezone } from "@/lib/settings-timezone";
-import { appendAuditLog } from "@/lib/audit";
+import { deferAuditLog } from "@/lib/audit-deferred";
 import { parseRequestBody } from "@/lib/api-validation";
 import { orgSettingSchema, READABLE_ORG_SETTING_KEYS } from "@/lib/schemas/settings";
 
@@ -41,9 +41,11 @@ export async function POST(request: NextRequest) {
   const previous = await getOrgTimezone();
   await setOrgTimezone(value);
   // Only log when it actually changed, so a no-op save doesn't spam the audit
-  // log with from===to rows.
+  // log with from===to rows. The row is a diff of state that is already saved,
+  // so a retry would see previous === value and write nothing: defer it rather
+  // than let an audit failure turn a saved change into a 500.
   if (previous !== value) {
-    await appendAuditLog({
+    deferAuditLog({
       actorType: "user",
       actorId: sessionOrError.user.id!,
       eventType: "settings.updated",
