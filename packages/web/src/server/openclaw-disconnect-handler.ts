@@ -8,8 +8,9 @@ const WS_OPEN = 1;
  * waits for OpenClaw to reconnect before arming the handler again.
  *
  * WHY ONCE-PER-PERIOD:
- * openclaw-node emits "disconnected" on every failed reconnect attempt
- * (~1 second interval with default config). If we closed browser WebSockets on
+ * openclaw-node may emit "disconnected" repeatedly during one outage (a
+ * socket that closes after opening, ~1 second interval with default config).
+ * If we closed browser WebSockets on
  * every event, the browser could never re-establish a stable connection while
  * Pinchy is waiting for OpenClaw to come back — the new browser WS would be torn
  * down almost immediately.
