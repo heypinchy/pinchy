@@ -209,6 +209,22 @@ restore_gateway_lock_ownership() {
     find "$OPENCLAW_STATE_DIR/tmp" ! -uid 0 -exec chown root:root {} \; 2>/dev/null || true
 }
 
+# Everything on this volume that Pinchy does not use is OpenClaw's, and it
+# refuses much of it under a foreign owner ("Client credential directory is
+# unsafe", "Runtime pin store directory is unsafe"). config/
+# fix-volume-ownership.sh now hands Pinchy only its own paths; an earlier Pinchy
+# handed over nearly the whole volume on every boot, so take the rest back before
+# each gateway start. The exclusions are that script's list, plus extensions/
+# (its own volume). Gated on the uid like every other chown here.
+restore_openclaw_ownership() {
+    find "$OPENCLAW_STATE_DIR" -mindepth 1 \
+        \( -path "$OPENCLAW_STATE_DIR/agents" -o -path "$OPENCLAW_STATE_DIR/workspaces" \
+        -o -path "$OPENCLAW_STATE_DIR/extensions" -o -path "$OPENCLAW_STATE_DIR/openclaw.json*" \
+        -o -path "$OPENCLAW_STATE_DIR/pinchy-*" \
+        -o -path "$OPENCLAW_STATE_DIR/.secret-ref-migrated-v1" \) -prune -o \
+        ! -type l ! -uid "$OPENCLAW_UID" -exec chown root:root {} \; 2>/dev/null || true
+}
+
 # ---------------------------------------------------------------------------
 # watch_config_permissions — runs fix_config_permissions when something it
 # repairs changes, instead of on a clock.

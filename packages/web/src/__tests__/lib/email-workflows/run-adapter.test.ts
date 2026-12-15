@@ -216,6 +216,7 @@ describe("createOpenClawRunAgent — failure semantics", () => {
 
     await expect(promise).rejects.toBeInstanceOf(RunDeferredError);
     await expect(promise).rejects.toThrow(/runtime/);
+    await expect(promise).rejects.toMatchObject({ retryNextPass: true });
     expect(client.chat).not.toHaveBeenCalled();
   });
 });
@@ -285,6 +286,9 @@ describe("createOpenClawRunAgent — blocking budget", () => {
       ledgerId: "l",
     });
     await expect(promise).rejects.toBeInstanceOf(RunDeferredError);
+    // A budget stays used up for days: retrying every pass would re-read the
+    // same mail from the provider each minute.
+    await expect(promise).rejects.toMatchObject({ retryNextPass: false });
     expect(client.chat).not.toHaveBeenCalled();
   });
 

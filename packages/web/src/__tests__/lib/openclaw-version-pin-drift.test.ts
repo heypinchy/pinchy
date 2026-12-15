@@ -169,6 +169,22 @@ describe("pinchy-openclaw installs OpenClaw from the workspace lockfile", () => 
     for (const source of copies) expect(source).toMatch(/\/node_modules$/);
   });
 
+  it("installs the llama.cpp provider from npm, where config staging expects it", () => {
+    // A bare spec resolves through ClawHub since OpenClaw 2026.12 and lands in
+    // ~/.openclaw/extensions/, which stage-llama-cpp-provider.sh never reads.
+    expect(INSTRUCTIONS).toMatch(
+      /openclaw plugins install [^\n]*npm:@openclaw\/llama-cpp-provider@/
+    );
+  });
+
+  it("compiles llama-server without a web UI fetched at build time", () => {
+    // LLAMA_USE_PREBUILT_UI defaults to ON and downloads unpinned assets from
+    // Hugging Face into the binary, even with LLAMA_BUILD_UI off.
+    const llama = stage("llama-server");
+    expect(llama).toContain("-DLLAMA_BUILD_UI=OFF");
+    expect(llama).toContain("-DLLAMA_USE_PREBUILT_UI=OFF");
+  });
+
   it("pins the llama.cpp provider to the OpenClaw release it ships with", () => {
     // The provider is published in lockstep with OpenClaw and peers
     // `openclaw >=<its own version>`. A `-N` suffix marks a repack of the same

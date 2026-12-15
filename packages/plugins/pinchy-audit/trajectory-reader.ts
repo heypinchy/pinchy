@@ -18,6 +18,7 @@
 import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
+import { brotliDecompressSync } from "node:zlib";
 
 export const TRAJECTORY_READ_METHOD = "pinchy.trajectory.read";
 
@@ -52,6 +53,45 @@ function assertSafeAgentId(agentId: string): void {
   }
 }
 
+interface StoredEvent {
+  event_json: string;
+  event_payload?: Uint8Array | null;
+  event_codec?: string | null;
+  event_utf8_bytes?: number | null;
+}
+
+// OpenClaw's own limit on a stored payload, compressed and uncompressed. A row
+// outside it is not one OpenClaw wrote.
+const MAX_PAYLOAD_BYTES = 262144;
+
+// OpenClaw 2026.12 compresses a large event: `event_json` is then empty and the
+// event is Brotli in `event_payload`. Returning the empty string instead would
+// hand Pinchy a trajectory without its `model.completed` events, which is where
+// the per-turn token usage comes from — so anything this cannot decode throws.
+function eventJson(row: StoredEvent): string {
+  const codec = row.event_codec ?? null;
+  if (codec === null) return row.event_json;
+  if (codec !== "br") throw new Error(`Unsupported trajectory payload codec: ${codec}`);
+  const size = row.event_utf8_bytes;
+  const payload = row.event_payload;
+  if (
+    !(payload instanceof Uint8Array) ||
+    payload.byteLength === 0 ||
+    payload.byteLength > MAX_PAYLOAD_BYTES ||
+    typeof size !== "number" ||
+    !Number.isSafeInteger(size) ||
+    size < 1 ||
+    size > MAX_PAYLOAD_BYTES
+  ) {
+    throw new Error("Invalid compressed trajectory payload bounds");
+  }
+  const text = brotliDecompressSync(payload, { maxOutputLength: size });
+  if (text.byteLength !== size) {
+    throw new Error("Compressed trajectory payload length does not match its recorded size");
+  }
+  return text.toString("utf8");
+}
+
 export function readSessionTrajectory(params: TrajectoryReadParams): TrajectoryReadResult {
   const { stateDir, agentId, sessionKey } = params;
   assertSafeAgentId(agentId);
@@ -80,12 +120,14 @@ export function readSessionTrajectory(params: TrajectoryReadParams): TrajectoryR
     }
     if (!sessionId) return { sessionId: null, jsonl: null };
 
+    // `select *`: the payload columns exist only from OpenClaw 2026.12, and an
+    // agent database written by an earlier release has none of them.
     const rows = db
-      .prepare("select event_json from trajectory_runtime_events where session_id = ? order by seq")
-      .all(sessionId) as Array<{ event_json: string }>;
+      .prepare("select * from trajectory_runtime_events where session_id = ? order by seq")
+      .all(sessionId) as unknown as StoredEvent[];
     return {
       sessionId,
-      jsonl: rows.length > 0 ? rows.map((r) => r.event_json).join("\n") + "\n" : null,
+      jsonl: rows.length > 0 ? rows.map(eventJson).join("\n") + "\n" : null,
     };
   } finally {
     db.close();

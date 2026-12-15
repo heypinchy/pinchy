@@ -31,10 +31,19 @@ export type ResolveOutcome =
     };
 
 interface GatewayRequest {
-  request(
-    method: string,
-    params?: Record<string, unknown>
-  ): Promise<{ ok: boolean; error?: { message?: string } }>;
+  request(method: string, params?: Record<string, unknown>): Promise<unknown>;
+}
+
+/**
+ * openclaw-node rejects for both "the gateway said no" and "we could not ask",
+ * with a plain Error either way. Its own two messages mark the second kind;
+ * every other rejection carries the gateway's answer.
+ */
+function isTransportFailure(message: string): boolean {
+  return (
+    message.startsWith("Not connected to OpenClaw Gateway") ||
+    message === `Request ${RESOLVE_METHOD} timed out`
+  );
 }
 
 export interface ResolveDeps {
@@ -49,28 +58,32 @@ export async function resolvePluginApproval(
 
   const getClient = deps.getClient ?? getOpenClawClient;
 
+  let client: GatewayRequest;
   try {
     // getOpenClawClient() throws when nothing has connected yet, which is the
-    // same thing as an unreachable gateway from where the user is standing —
-    // so it belongs inside this try rather than becoming a 500 on a decision
-    // that is already persisted.
-    const client = getClient();
-    const response = await client.request(RESOLVE_METHOD, {
+    // same thing as an unreachable gateway from where the user is standing,
+    // not a 500 on a decision that is already persisted.
+    client = getClient();
+  } catch (err) {
+    return { delivered: false, reason: "unreachable", detail: errorMessage(err) };
+  }
+
+  try {
+    await client.request(RESOLVE_METHOD, {
       id: input.approvalId,
       decision: OPENCLAW_DECISION[input.decision],
     });
-    // openclaw-node RESOLVES on an error response rather than rejecting, so the
-    // `ok` flag has to be read: awaiting alone would report a refused resolve as
-    // a delivered one — a green toast over a run that stays parked.
-    if (!response.ok) {
-      return { delivered: false, reason: "refused", detail: response.error?.message };
-    }
     return { delivered: true };
   } catch (err) {
+    const detail = errorMessage(err);
     return {
       delivered: false,
-      reason: "unreachable",
-      detail: err instanceof Error ? err.message : String(err),
+      reason: isTransportFailure(detail) ? "unreachable" : "refused",
+      detail,
     };
   }
+}
+
+function errorMessage(err: unknown): string {
+  return err instanceof Error ? err.message : String(err);
 }

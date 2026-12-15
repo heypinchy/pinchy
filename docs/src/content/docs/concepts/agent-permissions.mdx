@@ -103,6 +103,8 @@ Under the hood, Pinchy emits a **fail-closed allow-list** into each agent's Open
 
 OpenClaw 2026.9 added built-ins that are on by default and have no switch of their own — questions that block a turn until someone answers, a shared credential store, and skills an agent writes for itself. The allow-list keeps them out like any other built-in, and a test runs Pinchy's config through OpenClaw's own tool policy on every OpenClaw upgrade to prove it. The one session built-in an agent does keep, session status, sees only the session it runs in (`tools.sessions.visibility: "self"`): never another agent's sessions, and never another user's conversation with the same shared agent.
 
+We also switch off tool search and code mode, two OpenClaw features that change how tools reach the model: your agents see the tools you granted, directly.
+
 This is the same fail-closed principle as the per-agent allow-list above, applied one layer down at the runtime boundary: rather than chasing a deny-list that must be revisited on every OpenClaw upgrade, Pinchy lists only what it trusts and denies the rest by default. It runs automatically whenever the OpenClaw config is regenerated — admins never interact with it directly. Per-agent tool gating still happens inside each Pinchy plugin, which only registers the tools an agent is permitted to use; the allow-list is the outer boundary that keeps everything else out.
 
 ## Integration tools

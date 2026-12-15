@@ -757,8 +757,8 @@ const startup = app.prepare().then(async () => {
     const { runReconciliationSweep } = await import("./src/lib/email-workflows/sweep");
     const sweepDeps = buildSweepDeps(ocForWatchdog);
     startInboxSweep(() => runReconciliationSweep(sweepDeps), {
-      // E2E only (same convention as CHANNEL_HEALTH_INTERVAL_MS): the 15-minute
-      // production cadence is far longer than any test can wait for.
+      // E2E only (same convention as CHANNEL_HEALTH_INTERVAL_MS): a test should
+      // not wait out the one-minute production cadence.
       intervalMs: Number(process.env.INBOX_SWEEP_INTERVAL_MS) || undefined,
       startupDelayMs: Number(process.env.INBOX_SWEEP_STARTUP_DELAY_MS) || undefined,
     });

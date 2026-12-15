@@ -283,6 +283,36 @@ describe("migrate_legacy_openclaw_state", () => {
     expect(output).toMatch(/\[state-migration\].*complete/i);
   });
 
+  // OpenClaw 2026.12 retired `heartbeat`, so Pinchy's boot seed drops it from
+  // openclaw.json before this container starts. Doctor turns the old heartbeat
+  // setting into one automation per agent and takes a missing one for "every 30
+  // minutes, enabled": LLM calls nobody asked for and nothing in Pinchy shows.
+  it.each(["entries", "list"])("tells doctor heartbeats are off (agents.%s)", (shape) => {
+    const probe = ws("probe");
+    const agent = { name: "probe", workspace: probe };
+    const original = JSON.stringify({
+      agents: {
+        defaults: { model: { primary: "mock/mock-model" } },
+        ...(shape === "list"
+          ? { list: [{ id: "probe", ...agent }] }
+          : { entries: { probe: agent } }),
+      },
+    });
+    writeFileSync(join(stateDir, "openclaw.json"), original);
+    writeFileSync(join(probe, "openclaw-workspace-state.json"), "{}");
+    const seen = join(root, "seen.json");
+    stubOpenclaw(0, `cp "$OPENCLAW_CONFIG_PATH" '${seen}'`);
+
+    run("migrate_legacy_openclaw_state");
+
+    const { agents } = JSON.parse(readFileSync(seen, "utf8"));
+    const off = { every: "0m" };
+    expect(agents.defaults).toEqual({ model: { primary: "mock/mock-model" }, heartbeat: off });
+    const roster = shape === "list" ? agents.list : Object.values(agents.entries);
+    expect(roster).toEqual([expect.objectContaining({ ...agent, heartbeat: off })]);
+    expect(readFileSync(join(stateDir, "openclaw.json"), "utf8")).toBe(original);
+  });
+
   it("judges success by what is left on disk, not by doctor's exit code", () => {
     // doctor --fix runs dozens of unrelated checks; one of them failing after
     // the import must not tell the operator the gateway won't start.
@@ -324,7 +354,15 @@ describe("migrate_legacy_openclaw_state", () => {
 
     expect(status).toBe(0);
     expect(output).toMatch(/\[state-migration\].*FAILED.*exit 3/);
-    expect(output).toContain("openclaw doctor --fix");
+    // By hand it has to go the same way: a bare `doctor --fix` on openclaw.json
+    // would import the state with heartbeats switched back on.
+    expect(output).toContain("source /migrate-openclaw-state.sh && migrate_legacy_openclaw_state");
+    expect(output).not.toContain("--entrypoint openclaw");
+    const guide = readFileSync(
+      resolve(REPO_ROOT, "docs/src/content/docs/guides/upgrading.mdx"),
+      "utf8"
+    );
+    expect(guide).toContain("source /migrate-openclaw-state.sh && migrate_legacy_openclaw_state");
   });
 
   it("warns when doctor exits 0 but legacy state is still on disk", () => {

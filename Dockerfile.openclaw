@@ -33,11 +33,11 @@
 
 # The llama-server build the image ships — see the llama-server stage. Global so
 # the builder stage can check it against the provider's own pin.
-ARG LLAMA_SERVER_RELEASE=b10534
-ARG LLAMA_SERVER_SHA256_AMD64=cc6a12b026edcf1b211be2bb7366c5dadcad778fd8f13019d0694038053d5e4a
-ARG LLAMA_SERVER_SHA256_ARM64=66535de5cb9293c075a1951c51a3b2ae6f1899623e21177845f6d2a73b78c94e
-# GitHub's source archive of the same tag (commit 2b5621094ef3), built on arm64.
-ARG LLAMA_SERVER_SOURCE_SHA256=3454315947eaab0b8f7f8155e52fa39168dca01c9d925e7e6f60e38d92183d4c
+ARG LLAMA_SERVER_RELEASE=b10809
+ARG LLAMA_SERVER_SHA256_AMD64=5e34434ddc6d03cd1584f403201aff0d4bd1a5793a72ff7e286532dfd1e4b941
+ARG LLAMA_SERVER_SHA256_ARM64=f2b7333971e1b7b42e9268bfdbfa30f5f56e2897156084d2251385df94aec358
+# GitHub's source archive of the same tag (commit 5266f24da75d), built on arm64.
+ARG LLAMA_SERVER_SOURCE_SHA256=097848e79245e784c3bd4fcf2d6e1b46ad24553f3840e65a678131825504a8d2
 
 # ---------------------------------------------------------------------------
 # Stage: embedding-model — the EmbeddingGemma GGUF the llama.cpp provider serves.
@@ -107,7 +107,7 @@ RUN mkdir -p /opt/embedding-models \
 #
 # The release and both digests are the ones the provider itself pins for its
 # own verified install (LLAMA_SERVER_RELEASE and LLAMA_SERVER_ASSETS in its
-# dist/index.js). The builder stage checks that against the installed provider,
+# dist/). The builder stage checks that against the installed provider,
 # so bumping the provider without bumping these fails the build instead of
 # shipping a server the provider was never tested against.
 #
@@ -119,6 +119,9 @@ RUN mkdir -p /opt/embedding-models \
 # instead, so memory search keeps working there too. Only llama-server and its
 # shared libraries are kept. The runtime stage adds libgomp1, which both builds
 # link against.
+#
+# The source build leaves out the web UI: nothing here serves it, and by default
+# CMake downloads it unpinned from Hugging Face into the binary.
 FROM mirror.gcr.io/library/node:24-slim AS llama-server
 ARG TARGETARCH
 ARG LLAMA_SERVER_RELEASE
@@ -151,6 +154,7 @@ RUN set -e; mkdir -p /tmp/llama /opt/llama-server; \
         cmake -S "/tmp/llama/llama.cpp-${LLAMA_SERVER_RELEASE}" -B /tmp/llama/build \
           -DCMAKE_BUILD_TYPE=Release -DGGML_NATIVE=OFF -DLLAMA_CURL=OFF -DLLAMA_OPENSSL=OFF \
           -DLLAMA_BUILD_TESTS=OFF -DLLAMA_BUILD_EXAMPLES=OFF -DLLAMA_BUILD_SERVER=ON \
+          -DLLAMA_BUILD_UI=OFF -DLLAMA_USE_PREBUILT_UI=OFF \
           -DCMAKE_INSTALL_RPATH='$ORIGIN' -DCMAKE_BUILD_WITH_INSTALL_RPATH=ON; \
         cmake --build /tmp/llama/build --target llama-server -j"$(nproc)"; \
         cp -a /tmp/llama/build/bin/llama-server /opt/llama-server/; \
@@ -295,11 +299,11 @@ WORKDIR /
 ARG LLAMA_SERVER_RELEASE
 ARG LLAMA_SERVER_SHA256_AMD64
 ARG LLAMA_SERVER_SHA256_ARM64
-RUN openclaw plugins install @openclaw/llama-cpp-provider@2026.9.2 \
-    && provider="$(ls -d /root/.openclaw/npm/projects/openclaw-llama-cpp-provider-*/node_modules/@openclaw/llama-cpp-provider)/dist/index.js" \
-    && grep -q "LLAMA_SERVER_RELEASE = \"${LLAMA_SERVER_RELEASE}\"" "$provider" \
-    && grep -q "sha256: \"${LLAMA_SERVER_SHA256_AMD64}\"" "$provider" \
-    && grep -q "sha256: \"${LLAMA_SERVER_SHA256_ARM64}\"" "$provider" \
+RUN openclaw plugins install npm:@openclaw/llama-cpp-provider@2026.12.1 \
+    && provider="$(ls -d /root/.openclaw/npm/projects/openclaw-llama-cpp-provider-*/node_modules/@openclaw/llama-cpp-provider)/dist" \
+    && grep -rq "LLAMA_SERVER_RELEASE = \"${LLAMA_SERVER_RELEASE}\"" "$provider" \
+    && grep -rq "sha256: \"${LLAMA_SERVER_SHA256_AMD64}\"" "$provider" \
+    && grep -rq "sha256: \"${LLAMA_SERVER_SHA256_ARM64}\"" "$provider" \
     && mkdir -p /opt/llama-cpp-deps \
     && cp -r /root/.openclaw/npm /opt/llama-cpp-deps/npm
 
@@ -412,6 +416,8 @@ COPY config/stage-llama-cpp-provider.sh /stage-llama-cpp-provider.sh
 # start-time removal of the retired auth-profiles.json, are unit-testable — see
 # packages/web/src/__tests__/lib/fix-config-permissions.test.ts.
 COPY config/fix-config-permissions.sh /fix-config-permissions.sh
+# Forwards SIGTERM to the gateway (packages/web/src/__tests__/lib/gateway-shutdown.test.ts).
+COPY config/gateway-shutdown.sh /gateway-shutdown.sh
 # One-time import of pre-2026.9 OpenClaw state (doctor --fix against a copy of
 # openclaw.json), sourced by start-openclaw.sh before every gateway start. Kept
 # as a separate script so its detection and config isolation are unit-testable
@@ -425,7 +431,7 @@ COPY config/heal-memory-indexes.sh /heal-memory-indexes.sh
 # separate Node module so its requestId-churn convergence is unit-testable
 # (config/__tests__/auto-approve-once.test.mjs) instead of embedded bash.
 COPY config/auto-approve-once.mjs /auto-approve-once.mjs
-RUN chmod +x /start-openclaw.sh /install-plugin-deps.sh /stage-llama-cpp-provider.sh /fix-config-permissions.sh /migrate-openclaw-state.sh /heal-memory-indexes.sh
+RUN chmod +x /start-openclaw.sh /install-plugin-deps.sh /stage-llama-cpp-provider.sh /fix-config-permissions.sh /gateway-shutdown.sh /migrate-openclaw-state.sh /heal-memory-indexes.sh
 
 # Bake Pinchy's user-facing docs into the image so Smithers' docs_list /
 # docs_read tools (pinchy-docs plugin) work in every deploy. Previously

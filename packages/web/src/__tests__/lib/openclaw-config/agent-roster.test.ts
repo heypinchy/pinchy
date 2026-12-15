@@ -60,9 +60,8 @@ describe("buildAgentsBlock", () => {
       {
         defaults: {
           systemAgent: { agentId: "gone" },
-          heartbeat: { agentId: "gone", every: "0m" },
           authInheritance: { agentId: "a" },
-          sessionStore: { agentId: "gone" },
+          sessionStore: { agentId: "gone", path: "p" },
         },
       },
       PINCHY_DEFAULTS,
@@ -70,15 +69,22 @@ describe("buildAgentsBlock", () => {
     );
     const defaults = block.defaults as Record<string, unknown>;
     expect(defaults.systemAgent).toBeUndefined();
-    expect(defaults.sessionStore).toBeUndefined();
-    expect(defaults.heartbeat).toEqual({ every: "0m" });
+    // Only the dangling reference goes; its siblings stay.
+    expect(defaults.sessionStore).toEqual({ path: "p" });
     expect(defaults.authInheritance).toEqual({ agentId: "a" });
   });
-  it("leaves a stamped default alone when it is not an object", () => {
-    const block = buildAgentsBlock({ defaults: { heartbeat: "30m" } }, PINCHY_DEFAULTS, {
+  it("drops the heartbeat default OpenClaw 2026.11 retired", () => {
+    const block = buildAgentsBlock({ defaults: { heartbeat: { agentId: "a" } } }, PINCHY_DEFAULTS, {
       a: { name: "A" },
     });
-    expect((block.defaults as Record<string, unknown>).heartbeat).toBe("30m");
+    expect((block.defaults as Record<string, unknown>).heartbeat).toBeUndefined();
+  });
+
+  it("leaves a stamped default alone when it is not an object", () => {
+    const block = buildAgentsBlock({ defaults: { systemAgent: "x" } }, PINCHY_DEFAULTS, {
+      a: { name: "A" },
+    });
+    expect((block.defaults as Record<string, unknown>).systemAgent).toBe("x");
   });
 });
 
