@@ -8,7 +8,7 @@ import {
   sizeGuardBaseline,
   keepsAProvider,
   parseSizeDropRejection,
-  buildProviderShrinkStep,
+  buildShrinkStep,
   planShrinkPush,
   utf8Bytes,
   expectsSizeDropRefusal,
@@ -222,13 +222,13 @@ describe("parseSizeDropRejection", () => {
   });
 });
 
-describe("buildProviderShrinkStep", () => {
+describe("buildShrinkStep", () => {
   const ocConfig = config({ anthropic, acme: provider(40) });
   const target = config({ anthropic });
 
   it("re-adds just enough of the deleted provider's models to reach the minimum", () => {
     const minBytes = Math.ceil(utf8Bytes(serialize(ocConfig)) / 2);
-    const step = buildProviderShrinkStep(target, ocConfig, minBytes)!;
+    const step = buildShrinkStep(target, ocConfig, minBytes)!;
     expect(step).not.toBeNull();
     const bytes = utf8Bytes(serialize(step));
     expect(bytes).toBeGreaterThanOrEqual(minBytes);
@@ -243,7 +243,7 @@ describe("buildProviderShrinkStep", () => {
   });
 
   it("never carries the deleted provider's SecretRef — secrets.json no longer resolves it", () => {
-    const step = buildProviderShrinkStep(target, ocConfig, utf8Bytes(serialize(ocConfig)) / 2)!;
+    const step = buildShrinkStep(target, ocConfig, utf8Bytes(serialize(ocConfig)) / 2)!;
     expect((step.models as { providers: { acme: Json } }).providers.acme).not.toHaveProperty(
       "apiKey"
     );
@@ -259,7 +259,7 @@ describe("buildProviderShrinkStep", () => {
       anthropic,
       acme: provider(40, { baseUrl: "http://100.100.100.200/v1" }),
     });
-    const step = buildProviderShrinkStep(target, atMetadata, utf8Bytes(serialize(atMetadata)) / 2)!;
+    const step = buildShrinkStep(target, atMetadata, utf8Bytes(serialize(atMetadata)) / 2)!;
     expect((step.models as { providers: { acme: Json } }).providers.acme.baseUrl).toBe(
       REMOVED_PROVIDER_BASE_URL
     );
@@ -268,7 +268,7 @@ describe("buildProviderShrinkStep", () => {
   });
 
   it("leaves everything outside models.providers exactly as the target has it", () => {
-    const step = buildProviderShrinkStep(target, ocConfig, utf8Bytes(serialize(ocConfig)) / 2)!;
+    const step = buildShrinkStep(target, ocConfig, utf8Bytes(serialize(ocConfig)) / 2)!;
     const withoutModels = (c: Json) =>
       Object.fromEntries(Object.entries(c).filter(([k]) => k !== "models"));
     expect(withoutModels(step)).toEqual(withoutModels(target));
@@ -277,7 +277,7 @@ describe("buildProviderShrinkStep", () => {
 
   it("does not mutate its inputs", () => {
     const before = [structuredClone(target), structuredClone(ocConfig)];
-    buildProviderShrinkStep(target, ocConfig, utf8Bytes(serialize(ocConfig)) / 2);
+    buildShrinkStep(target, ocConfig, utf8Bytes(serialize(ocConfig)) / 2);
     expect([target, ocConfig]).toEqual(before);
   });
 
@@ -287,7 +287,7 @@ describe("buildProviderShrinkStep", () => {
     // provider's shrink is judged in full, so nothing here can be stepped.
     const keptShrink = config({ anthropic, acme: provider(2) });
     expect(
-      buildProviderShrinkStep(keptShrink, ocConfig, Math.ceil(utf8Bytes(serialize(ocConfig)) / 2))
+      buildShrinkStep(keptShrink, ocConfig, Math.ceil(utf8Bytes(serialize(ocConfig)) / 2))
     ).toBeNull();
   });
 
@@ -297,7 +297,7 @@ describe("buildProviderShrinkStep", () => {
     // promoted to last-known-good on an offline install.
     const oc = config({ anthropic, ollama: provider(40), acme: provider(40) });
     const collapsed = config({ anthropic, ollama: provider(0) });
-    expect(buildProviderShrinkStep(collapsed, oc, utf8Bytes(serialize(oc)) / 2)).toBeNull();
+    expect(buildShrinkStep(collapsed, oc, utf8Bytes(serialize(oc)) / 2)).toBeNull();
   });
 
   it("strips credentials a deleted provider's baseUrl, headers or auth carried from its stub", () => {
@@ -313,7 +313,7 @@ describe("buildProviderShrinkStep", () => {
         auth: "api-key",
       }),
     });
-    const step = buildProviderShrinkStep(target, withCreds, utf8Bytes(serialize(withCreds)) / 2)!;
+    const step = buildShrinkStep(target, withCreds, utf8Bytes(serialize(withCreds)) / 2)!;
     const stub = (step.models as { providers: { acme: Json } }).providers.acme;
     expect(stub.baseUrl).toBe(REMOVED_PROVIDER_BASE_URL);
     expect(Object.keys(stub).sort()).toEqual(["api", "baseUrl", "models"]);
@@ -324,11 +324,7 @@ describe("buildProviderShrinkStep", () => {
       anthropic,
       acme: provider(40, { baseUrl: "__OPENCLAW_REDACTED__" }),
     });
-    const redactedStep = buildProviderShrinkStep(
-      target,
-      redacted,
-      utf8Bytes(serialize(redacted)) / 2
-    )!;
+    const redactedStep = buildShrinkStep(target, redacted, utf8Bytes(serialize(redacted)) / 2)!;
     const redactedStub = (redactedStep.models as { providers: { acme: Json } }).providers.acme;
     expect(redactedStub.baseUrl).not.toContain("__OPENCLAW_REDACTED__");
     expect(() => new URL(redactedStub.baseUrl as string)).not.toThrow();
@@ -340,7 +336,7 @@ describe("buildProviderShrinkStep", () => {
       { secrets: { pad: "x".repeat(9000) } }
     );
     expect(
-      buildProviderShrinkStep(config({ anthropic }), bloatedOc, utf8Bytes(serialize(bloatedOc)) / 2)
+      buildShrinkStep(config({ anthropic }), bloatedOc, utf8Bytes(serialize(bloatedOc)) / 2)
     ).toBeNull();
   });
 });
@@ -397,6 +393,137 @@ describe("planShrinkPush", () => {
     expect(
       planShrinkPush({ target, ocConfig: undefined, ocBaselineBytes: 50_000, offset: 0 })
     ).toBe(null);
+  });
+});
+
+describe("planShrinkPush for a deleted agent (#1461)", () => {
+  // Smithers plus one agent whose pinchy-odoo permissions, Telegram bot and
+  // binding are most of the file: deleting it is a >50% shrink with no
+  // provider deleted at all.
+  const odooModels = Array.from({ length: 60 }, (_, i) => `x_custom.inventory_line_${i}`);
+  const salesOdoo = {
+    connectionId: "conn-1",
+    permissions: Object.fromEntries(odooModels.map((m) => [m, ["read", "write"]])),
+    modelNames: Object.fromEntries(odooModels.map((m, i) => [m, `Inventory line ${i}`])),
+  };
+  const install = (ids: string[], extra: Json = {}): Json => ({
+    gateway: { mode: "local", auth: { mode: "token", token: "t".repeat(40) } },
+    agents: {
+      ...(ids.length > 1 ? { ownership: "explicit" } : {}),
+      entries: Object.fromEntries(ids.map((id) => [id, { name: id }])),
+    },
+    models: { providers: { anthropic } },
+    plugins: {
+      allow: ["telegram", ...(ids.includes("sales") ? ["pinchy-odoo"] : [])],
+      entries: ids.includes("sales")
+        ? {
+            "pinchy-odoo": {
+              enabled: true,
+              config: {
+                apiBaseUrl: "http://pinchy:7777",
+                gatewayToken: "g",
+                agents: { sales: salesOdoo },
+              },
+            },
+          }
+        : {},
+    },
+    ...(ids.includes("sales")
+      ? {
+          channels: { telegram: { enabled: true, accounts: { sales: { botToken: "1:abc" } } } },
+          bindings: [{ agentId: "sales", match: { channel: "telegram", accountId: "sales" } }],
+        }
+      : {}),
+    ...extra,
+  });
+  const ocConfig = install(["smithers", "sales"]);
+  const ocBaselineBytes = utf8Bytes(serialize(ocConfig));
+  const target = serialize(install(["smithers"]));
+  type Step = {
+    agents: { entries: Json; ownership?: string };
+    plugins: { allow: string[]; entries: Record<string, { config: { agents: Json } }> };
+    channels?: { telegram: { accounts: Json } };
+    bindings?: Array<{ agentId: string }>;
+  };
+
+  it("steps a deleted agent out: Telegram account and bindings first, the roster entry last", () => {
+    expect(utf8Bytes(target), "precondition: the target is a size drop").toBeLessThan(
+      ocBaselineBytes / 2
+    );
+    const plan = planShrinkPush({ target, ocConfig, ocBaselineBytes, offset: 0 })!;
+    expect(plan.isStep).toBe(true);
+    expect(utf8Bytes(plan.payload)).toBeGreaterThanOrEqual(Math.floor(ocBaselineBytes * 0.5));
+    expect(utf8Bytes(plan.payload)).toBeLessThan(ocBaselineBytes);
+
+    const step = JSON.parse(plan.payload) as Step;
+    // The agent is still in the roster, with explicit ownership OpenClaw
+    // requires of a multi-agent roster…
+    expect(Object.keys(step.agents.entries).sort()).toEqual(["sales", "smithers"]);
+    expect(step.agents.ownership).toBe("explicit");
+    // …its bot and binding are gone first…
+    expect(step.channels?.telegram.accounts ?? {}).not.toHaveProperty("sales");
+    expect(step.bindings ?? []).toEqual([]);
+    // …and its plugin config is cut down, still valid for the plugin's schema.
+    const odoo = step.plugins.entries["pinchy-odoo"].config.agents.sales as typeof salesOdoo;
+    expect(odoo.connectionId).toBe("conn-1");
+    expect(Object.keys(odoo.permissions).length).toBeGreaterThan(0);
+    expect(Object.keys(odoo.permissions).length).toBeLessThan(odooModels.length);
+    expect(step.plugins.allow).toContain("pinchy-odoo");
+  });
+
+  it("never re-adds a binding without its agent in the roster (OpenClaw: unknown agent id)", () => {
+    // After agents.delete took the agent out of the roster (and its bindings
+    // with it), what is left — plugin config, Telegram account — is stepped
+    // without a roster entry.
+    const afterDelete = install(["smithers", "sales"]);
+    afterDelete.agents = { entries: { smithers: { name: "smithers" } } };
+    delete afterDelete.bindings;
+    const baseline = utf8Bytes(serialize(afterDelete));
+    const plan = planShrinkPush({
+      target,
+      ocConfig: afterDelete,
+      ocBaselineBytes: baseline,
+      offset: 0,
+    })!;
+    expect(plan.isStep).toBe(true);
+    const step = JSON.parse(plan.payload) as Step;
+    expect(Object.keys(step.agents.entries)).toEqual(["smithers"]);
+    expect(step.bindings ?? []).toEqual([]);
+    expect(step.plugins.entries["pinchy-odoo"].config.agents).toHaveProperty("sales");
+  });
+
+  it("reaches the target in steps that each clear the floor of the one before", () => {
+    let oc: Json = ocConfig;
+    let baseline = ocBaselineBytes;
+    for (let i = 0; i < 8; i++) {
+      const plan = planShrinkPush({ target, ocConfig: oc, ocBaselineBytes: baseline, offset: 0 })!;
+      expect(plan, `step ${String(i)}`).not.toBeNull();
+      if (!plan.isStep) return;
+      expect(utf8Bytes(plan.payload)).toBeGreaterThanOrEqual(Math.floor(baseline * 0.5));
+      const step = JSON.parse(plan.payload) as Step;
+      const roster = Object.keys(step.agents.entries);
+      for (const b of step.bindings ?? []) expect(roster).toContain(b.agentId);
+      oc = step as unknown as Json;
+      baseline = utf8Bytes(plan.payload);
+    }
+    throw new Error("8 steps did not reach the target");
+  });
+
+  it("does not step a kept agent's lost Telegram account and bindings (#311 race)", () => {
+    const kept = install(["smithers", "sales"]);
+    delete kept.channels;
+    delete kept.bindings;
+    (kept.plugins as Json).entries = {};
+    expect(
+      planShrinkPush({ target: serialize(kept), ocConfig, ocBaselineBytes, offset: 0 })
+    ).toBeNull();
+  });
+
+  it("does not step when no agent survives (empty DB read, #311)", () => {
+    const empty = install([]);
+    expect(
+      planShrinkPush({ target: serialize(empty), ocConfig, ocBaselineBytes, offset: 0 })
+    ).toBeNull();
   });
 });
 

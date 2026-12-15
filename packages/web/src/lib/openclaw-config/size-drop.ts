@@ -30,13 +30,17 @@
 // discounted (guard) or stepped (push); a kept provider's shrink is judged in
 // full, and a kept provider whose catalogue collapsed to nothing voids the
 // discount altogether — that payload is an empty read, whatever else it does.
-// Deleted AGENTS are discounted the same way (roster entry, per-agent plugin
-// config, Telegram account, bindings), only while a provider survives with its
-// catalogue intact and at least one agent remains. Any other shrink — outside
-// `models.providers`, or inside an agent the payload still lists — is judged
-// exactly as before.
+// Deleted AGENTS are discounted and stepped the same way (roster entry,
+// per-agent plugin config, Telegram account, bindings), only while a provider
+// survives with its catalogue intact and at least one agent remains: an agent
+// whose odoo permissions, bot and bindings are most of a small install's file
+// is a >50% shrink with no provider deleted at all, and every later push
+// carries that deletion — refused, it would freeze OpenClaw's config for good
+// (#1461). Any other shrink — outside `models.providers`, or inside an agent
+// the payload still lists — is judged exactly as before.
 
 import { LLAMA_CPP_PROVIDER_ID } from "./paths";
+import { keepRosterEntries, PLACEHOLDER_AGENT_ID } from "./roster-removal";
 
 type Json = Record<string, unknown>;
 
@@ -286,25 +290,141 @@ export function providerStub(ocProvider: Json, baseUrl = REMOVED_PROVIDER_BASE_U
 /** Every stub's baseUrl. `.invalid` never resolves (RFC 2606). */
 export const REMOVED_PROVIDER_BASE_URL = "https://removed-provider.invalid/v1";
 
+/** Mutates a step under construction: re-adds one piece of a deleted agent. */
+type AgentPiece = (step: Json) => void;
+
+/** `parent[key]` as a record, created from `shell` (or empty) when absent. */
+function recordAt(parent: Json, key: string, shell: Json = {}): Json {
+  if (!isRecord(parent[key])) parent[key] = structuredClone(shell);
+  return parent[key] as Json;
+}
+
 /**
- * One step of a provider deletion: `target`, plus back as little of the
- * DELETED providers' content OpenClaw still has as keeps the write at or above
- * `minBytes` (UTF-8, as serialized for `config.apply`).
+ * Everything a DELETED agent still holds in OpenClaw's file, as pieces to
+ * re-add in order — a step re-adds a prefix, so the last piece is the first one
+ * a delivery removes:
+ *
+ *   1. its roster entry (explicit ownership, as OpenClaw requires of a roster
+ *      of more than one agent — keepRosterEntries);
+ *   2. its config in every plugin (`plugins.entries.<plugin>.config.agents.<id>`),
+ *      first as a skeleton whose record-valued fields (pinchy-odoo's and
+ *      pinchy-email's `permissions`, `modelNames`) are empty, then one key of
+ *      those records at a time. Every plugin schema types them as a bare
+ *      object, so each prefix still validates. A plugin entry or a
+ *      `plugins.allow` member the target dropped with the agent comes back
+ *      with the first piece;
+ *   3. its bindings — only while it is in the roster: OpenClaw refuses a
+ *      binding to an agent its roster lacks (`Unknown agent id`), and
+ *      agents.delete prunes them with the roster entry;
+ *   4. its Telegram account, so its bot stops with the first step.
+ *
+ * A deleted agent is one with content in OpenClaw's file that the target's
+ * roster no longer lists — after agents.delete only its plugin config and
+ * Telegram account remain. Nothing for an agent the target keeps (the #311
+ * race), for OpenClaw's placeholder agent, or when the target holds no agent
+ * or no provider at all (an empty read, never a deletion; sizeGuardBaseline).
+ */
+function deletedAgentPieces(target: Json, ocConfig: Json): AgentPiece[] {
+  const keptIds = agentIdsOf(target) ?? [];
+  if (keptIds.length === 0 || !keepsAProvider(target)) return [];
+  const ocRoster = new Set(agentIdsOf(ocConfig) ?? []);
+  const ocPlugins = ocConfig.plugins;
+  const ocEntries = isRecord(ocPlugins) && isRecord(ocPlugins.entries) ? ocPlugins.entries : {};
+  const ocAllow = isRecord(ocPlugins) && Array.isArray(ocPlugins.allow) ? ocPlugins.allow : [];
+  const ocChannels = isRecord(ocConfig.channels) ? ocConfig.channels : {};
+  const ocTelegram = isRecord(ocChannels.telegram) ? ocChannels.telegram : undefined;
+  const ocAccounts = ocTelegram && isRecord(ocTelegram.accounts) ? ocTelegram.accounts : {};
+  const ocBindings = Array.isArray(ocConfig.bindings) ? ocConfig.bindings.filter(isRecord) : [];
+  const pluginAgents = (entry: unknown): Json =>
+    isRecord(entry) && isRecord(entry.config) && isRecord(entry.config.agents)
+      ? entry.config.agents
+      : {};
+
+  const ids = new Set([
+    ...ocRoster,
+    ...Object.values(ocEntries).flatMap((entry) => Object.keys(pluginAgents(entry))),
+    ...Object.keys(ocAccounts),
+  ]);
+  for (const id of [...keptIds, PLACEHOLDER_AGENT_ID]) ids.delete(id);
+
+  const targetPlugins = isRecord(target.plugins) ? target.plugins : {};
+  const targetEntries = isRecord(targetPlugins.entries) ? targetPlugins.entries : {};
+  const pieces: AgentPiece[] = [];
+  for (const id of ids) {
+    if (ocRoster.has(id)) {
+      pieces.push((step) => {
+        step.agents = keepRosterEntries(step, ocConfig, [id]).agents;
+      });
+    }
+    for (const [pluginId, ocEntry] of Object.entries(ocEntries)) {
+      const agents = pluginAgents(ocEntry);
+      if (!(id in agents) || id in pluginAgents(targetEntries[pluginId])) continue;
+      const value = agents[id];
+      const nested = isRecord(value)
+        ? Object.entries(value).filter((field): field is [string, Json] => isRecord(field[1]))
+        : [];
+      const skeleton = isRecord(value)
+        ? { ...value, ...Object.fromEntries(nested.map(([field]) => [field, {}])) }
+        : value;
+      const agentsIn = (step: Json): Json => {
+        const plugins = recordAt(step, "plugins");
+        const entries = recordAt(plugins, "entries");
+        const shell = isRecord(ocEntry) ? ocEntry : {};
+        const entry = recordAt(entries, pluginId, {
+          ...shell,
+          config: { ...(isRecord(shell.config) ? shell.config : {}), agents: {} },
+        });
+        if (ocAllow.includes(pluginId) && Array.isArray(plugins.allow)) {
+          if (!plugins.allow.includes(pluginId)) plugins.allow.push(pluginId);
+        }
+        return recordAt(recordAt(entry, "config"), "agents");
+      };
+      pieces.push((step) => {
+        agentsIn(step)[id] = structuredClone(skeleton);
+      });
+      for (const [field, record] of nested) {
+        for (const [key, item] of Object.entries(record)) {
+          pieces.push((step) => {
+            ((agentsIn(step)[id] as Json)[field] as Json)[key] = structuredClone(item);
+          });
+        }
+      }
+    }
+    if (ocRoster.has(id)) {
+      for (const binding of ocBindings.filter((b) => b.agentId === id)) {
+        pieces.push((step) => {
+          step.bindings = [...(Array.isArray(step.bindings) ? step.bindings : []), binding];
+        });
+      }
+    }
+    if (ocTelegram && id in ocAccounts) {
+      pieces.push((step) => {
+        const channels = recordAt(step, "channels");
+        const telegram = recordAt(channels, "telegram", { ...ocTelegram, accounts: {} });
+        recordAt(telegram, "accounts")[id] = structuredClone(ocAccounts[id]);
+      });
+    }
+  }
+  return pieces;
+}
+
+/**
+ * One step of a deletion: `target`, plus back as little of the DELETED
+ * providers' and agents' content OpenClaw still has as keeps the write at or
+ * above `minBytes` (UTF-8, as serialized for `config.apply`).
  *
  * A provider the target deleted comes back as a credential-free stub (see
  * {@link providerStub}) and its models are then re-added one at a time. A
  * provider the target KEEPS is sent exactly as the target has it: a shrink
- * inside it is judged in full, never stepped. Nothing outside
- * `models.providers` differs from the target. Returns null when the deleted
- * providers cannot reach `minBytes` — then the shrink is not a deletion, and
- * must not be delivered — and when a kept provider's catalogue collapsed to
- * empty (a failed discovery read; see the header).
+ * inside it is judged in full, never stepped. A deleted agent's content is
+ * re-added after every provider model, in the pieces deletedAgentPieces lists —
+ * so a delivery takes the agent out of service before it trims a catalogue.
+ * Nothing else differs from the target. Returns null when the deleted content
+ * cannot reach `minBytes` — then the shrink is not a deletion, and must not be
+ * delivered — and when a kept provider's catalogue collapsed to empty (a
+ * failed discovery read; see the header).
  */
-export function buildProviderShrinkStep(
-  target: Json,
-  ocConfig: Json,
-  minBytes: number
-): Json | null {
+export function buildShrinkStep(target: Json, ocConfig: Json, minBytes: number): Json | null {
   const ocProviders = providersOf(ocConfig);
   if (!ocProviders) return null;
 
@@ -323,6 +443,7 @@ export function buildProviderShrinkStep(
       additions.push([key, structuredClone(model)]);
     }
   }
+  const agentPieces = deletedAgentPieces(target, ocConfig);
 
   const targetModels = isRecord(target.models) ? target.models : {};
   const withAdditions = (count: number): Json => {
@@ -338,14 +459,24 @@ export function buildProviderShrinkStep(
         return [key, { ...entry, models: [...models, ...more] }];
       })
     );
-    return { ...target, models: { ...targetModels, providers } };
+    const step: Json = { ...target, models: { ...targetModels, providers } };
+    const pieces = agentPieces.slice(0, Math.max(0, count - additions.length));
+    if (pieces.length === 0) return step;
+    // Pieces mutate: give them a copy of everything outside the providers.
+    const copy: Json = {
+      ...structuredClone({ ...target, models: undefined }),
+      models: step.models,
+    };
+    for (const piece of pieces) piece(copy);
+    return copy;
   };
   const size = (count: number) => utf8Bytes(serialize(withAdditions(count)));
+  const total = additions.length + agentPieces.length;
 
-  if (size(additions.length) < minBytes) return null;
+  if (size(total) < minBytes) return null;
   // Smallest prefix of additions that reaches minBytes (size is monotonic in it).
   let lo = 0;
-  let hi = additions.length;
+  let hi = total;
   while (lo < hi) {
     const mid = Math.floor((lo + hi) / 2);
     if (size(mid) >= minBytes) hi = mid;
@@ -380,7 +511,7 @@ export interface ShrinkPushState {
 
 /**
  * What to send next while OpenClaw is refusing a shrink: the target once it
- * clears OpenClaw's 50% rule, otherwise the next provider-deletion step. Null
+ * clears OpenClaw's 50% rule, otherwise the next provider- or agent-deletion step. Null
  * when no step can explain the shrink, and when the target collapses a kept
  * provider's catalogue — OpenClaw refused that payload once, and it is a failed
  * discovery read that must not be delivered by any route.
@@ -404,10 +535,6 @@ export function planShrinkPush({
     return { payload: target, isStep: false };
   }
   if (!ocConfig) return null;
-  const step = buildProviderShrinkStep(
-    parsedTarget,
-    ocConfig,
-    floorHalf + SIZE_DROP_MARGIN_BYTES - offset
-  );
+  const step = buildShrinkStep(parsedTarget, ocConfig, floorHalf + SIZE_DROP_MARGIN_BYTES - offset);
   return step ? { payload: serialize(step), isStep: true } : null;
 }
