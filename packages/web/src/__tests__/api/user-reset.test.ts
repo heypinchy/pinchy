@@ -25,6 +25,12 @@ vi.mock("@/lib/invites", () => ({
   createInvite: vi.fn(),
 }));
 
+vi.mock("@/lib/domain", () => ({
+  getDomain: vi.fn().mockResolvedValue(null),
+  // auth.ts reads it in trustedOrigins when Better Auth initialises.
+  getCachedDomain: vi.fn(() => null),
+}));
+
 vi.mock("@/db", () => ({
   db: {
     query: {
@@ -38,6 +44,7 @@ vi.mock("@/db", () => ({
 import { auth } from "@/lib/auth";
 import { createInvite } from "@/lib/invites";
 import { db } from "@/db";
+import { getDomain } from "@/lib/domain";
 
 // ── POST /api/users/[userId]/reset ──────────────────────────────────────
 
@@ -251,5 +258,68 @@ describe("POST /api/users/[userId]/reset", () => {
       type: "reset",
       createdBy: "admin-1",
     });
+  });
+});
+
+describe("POST /api/users/[userId]/reset — link URL", () => {
+  let POST: typeof import("@/app/api/users/[userId]/reset/route").POST;
+
+  beforeEach(async () => {
+    vi.clearAllMocks();
+    vi.mocked(auth.api.getSession).mockResolvedValue({
+      user: { id: "admin-1", role: "admin" },
+      expires: "",
+    } as never);
+    vi.mocked(db.query.users.findFirst).mockResolvedValue({
+      id: "user-1",
+      name: "Alice",
+      email: "alice@test.com",
+      role: "member",
+    } as never);
+    vi.mocked(createInvite).mockResolvedValue({
+      id: "invite-1",
+      token: "reset-tok",
+      expiresAt: new Date(),
+    } as never);
+    POST = (await import("@/app/api/users/[userId]/reset/route")).POST;
+  });
+
+  it("builds the reset link on the locked domain, not on the host the admin is browsing", async () => {
+    vi.mocked(getDomain).mockResolvedValue("pinchy.example.com");
+    const request = new NextRequest("http://pinchy-internal:7777/api/users/user-1/reset", {
+      method: "POST",
+    });
+
+    const res = await POST(request, { params: Promise.resolve({ userId: "user-1" }) });
+
+    expect(res.status).toBe(201);
+    expect((await res.json()).url).toBe("https://pinchy.example.com/invite/reset-tok");
+  });
+
+  it("builds the reset link on the request's host when no domain is locked", async () => {
+    vi.mocked(getDomain).mockResolvedValue(null);
+    // Next builds request.url as http://localhost:3000<path> whatever the admin
+    // browsed (server.ts passes no hostname/port); only Host says where he is.
+    const request = new NextRequest("http://localhost:3000/api/users/user-1/reset", {
+      method: "POST",
+      headers: { host: "10.0.0.5:7777" },
+    });
+
+    const res = await POST(request, { params: Promise.resolve({ userId: "user-1" }) });
+
+    expect((await res.json()).url).toBe("http://10.0.0.5:7777/invite/reset-tok");
+  });
+
+  it("resolves the origin before creating the reset token, so a failing lookup leaves no orphan", async () => {
+    vi.mocked(getDomain).mockRejectedValue(new Error("db down"));
+    const request = new NextRequest("http://localhost:3000/api/users/user-1/reset", {
+      method: "POST",
+    });
+
+    await expect(POST(request, { params: Promise.resolve({ userId: "user-1" }) })).rejects.toThrow(
+      "db down"
+    );
+
+    expect(createInvite).not.toHaveBeenCalled();
   });
 });
