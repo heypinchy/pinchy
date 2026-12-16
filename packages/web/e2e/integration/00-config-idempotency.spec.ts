@@ -38,6 +38,7 @@
 import { test, expect } from "@playwright/test";
 import { execSync } from "child_process";
 import { resolve } from "path";
+import { unexplainedShutdowns } from "../shared/restart-markers";
 
 const REPO_ROOT = resolve(__dirname, "../../../..");
 // Compose chain matches the integration stack started by the CI workflow and
@@ -245,11 +246,12 @@ test.describe("regenerateOpenClawConfig — cold-start & idempotency contract", 
    * Pinchy-side code paths.
    *
    * Counts `received SIGUSR1` markers — each is one full restart.
-   * Bonjour-induced SIGTERMs surface as `received SIGTERM` and would
-   * also be caught here (we currently expect zero of those on the
+   * Bonjour-induced SIGTERMs surface as `received SIGTERM; shutting down`
+   * and are caught here, unless the secrets watcher announced the restart
+   * (`unexplainedShutdowns`). We currently expect zero of those on the
    * integration stack since Bonjour is a container-environment quirk
    * that doesn't fire here, but we assert on it so a future env change
-   * doesn't silently regress).
+   * doesn't silently regress.
    *
    * NOTE on baseline. globalSetup intentionally writes a fresh OpenClaw
    * container, runs the setup wizard, and waits for reconnect. By the
@@ -272,7 +274,7 @@ test.describe("regenerateOpenClawConfig — cold-start & idempotency contract", 
     const logs = openClawLogsSince(openClawContainerStartedAt());
 
     const sigusrCount = (logs.match(/received SIGUSR1/g) ?? []).length;
-    const sigtermCount = (logs.match(/received SIGTERM/g) ?? []).length;
+    const sigtermCount = unexplainedShutdowns(logs);
     const fullRestartCount = (logs.match(/full process restart/g) ?? []).length;
 
     // Helpful triage: list every restart trigger reason found.
