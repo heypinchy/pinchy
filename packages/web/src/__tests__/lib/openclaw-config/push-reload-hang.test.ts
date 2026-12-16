@@ -22,6 +22,11 @@ vi.mock("@/server/openclaw-client", () => ({
   getOpenClawClient: () => mockGetClient(),
 }));
 
+const mockRegenerate = vi.fn(async () => {});
+vi.mock("@/lib/openclaw-config/build", () => ({
+  regenerateOpenClawConfig: () => mockRegenerate(),
+}));
+
 // Every agent these pushes drop is deleted in Pinchy's database.
 vi.mock("@/lib/openclaw-config/live-agents", () => ({
   liveAgentIds: async () => new Set<string>(),
@@ -96,6 +101,19 @@ class FakeOpenClaw209 {
   reloadMs = 0;
   /** How long an apply takes to persist openclaw.json after it arrives. */
   persistMs = 0;
+  /** How long each config.get takes to answer (openclaw-node's request timeout is 30 s). */
+  getMs = 0;
+  /** config.get calls started, answered or not. */
+  getCalls = 0;
+  /** Omit appliedConfigHash and configRevisionHash from config.get, like an OpenClaw before 2026.9. */
+  withoutRevisionHashes = false;
+  /**
+   * Applies (1-based) whose reload outlasts openclaw-node's 30 s request
+   * timeout and then fails: the file is persisted, the runtime keeps what it
+   * had, and appliedConfigHash stays behind configRevisionHash. OpenClaw's own
+   * "(failed)" answer comes after the client has stopped listening.
+   */
+  reloadFails?: (apply: number) => boolean;
   /**
    * config.get's appliedConfigHash: the revision of the file the runtime has
    * applied. Like OpenClaw's, every hash here derives from content, so a
@@ -139,6 +157,8 @@ class FakeOpenClaw209 {
     config: {
       // The materialized runtime, SecretRef ids redacted: never a payload.
       get: vi.fn(async () => {
+        this.getCalls++;
+        if (this.getMs > 0) await new Promise((r) => setTimeout(r, this.getMs));
         if (this.getFails?.(++this.gets) === true) throw new Error("socket hang up");
         return this.snapshot();
       }),
@@ -162,8 +182,12 @@ class FakeOpenClaw209 {
   private snapshot() {
     return {
       hash: `h:${serialize(this.file)}`,
-      configRevisionHash: revisionOf(this.file),
-      appliedConfigHash: this.appliedRevision,
+      ...(this.withoutRevisionHashes
+        ? {}
+        : {
+            configRevisionHash: revisionOf(this.file),
+            appliedConfigHash: this.appliedRevision,
+          }),
       config: {
         ...structuredClone(this.runtime),
         models: {
@@ -203,6 +227,11 @@ class FakeOpenClaw209 {
     const unchanged = isDeepStrictEqual(withoutMeta(next), withoutMeta(this.runtime));
     if (this.persistMs > 0) await new Promise((r) => setTimeout(r, this.persistMs));
     this.commit(next);
+    if (this.reloadFails?.(this.applies.length) === true) {
+      return new Promise((_resolve, reject) => {
+        setTimeout(() => reject(new Error("Request config.apply timed out")), 30_000);
+      });
+    }
     const writes = this.writes;
     const revision = revisionOf(next);
     // A newer write publishes its own revision; a reload it overtook never does.
@@ -648,6 +677,48 @@ describe("pushConfigInBackground: OpenClaw 2026.9's hanging config.apply", () =>
     expect(took).toBeLessThanOrEqual(31_000);
   });
 
+  it("re-sends a timed-out apply whose reload failed instead of taking openclaw.json for the runtime", async () => {
+    // A fresh install's first Ollama Cloud push (CI run 49784581863): the
+    // reload ran past openclaw-node's 30 s timeout — a plugin's cleanup hung —
+    // and then failed ("Gateway generation 4: replacement not applied").
+    // openclaw.json held the target, so the timeout was taken as delivered,
+    // the no-op guard and build.ts's early return trusted the file from then
+    // on, and every chat failed "Unknown model: ollama-cloud/..." until a
+    // restart. config.get's appliedConfigHash said all along that the runtime
+    // never took the file.
+    const before = {
+      gateway,
+      models: { providers },
+      agents: { ownership: "explicit", entries: { a: {} } },
+    };
+    const oc = new FakeOpenClaw209(before);
+    oc.reloadFails = (apply) => apply === 1;
+    mockGetClient.mockReturnValue(oc.client);
+    const onChangeApplied = vi.fn();
+    const target = {
+      gateway,
+      models: {
+        providers: {
+          ...providers,
+          "ollama-cloud": {
+            api: "ollama",
+            apiKey: { source: "file", provider: "pinchy", id: "/providers/ollama-cloud/apiKey" },
+          },
+        },
+      },
+      agents: { ownership: "explicit", entries: { a: {} } },
+    };
+
+    pushConfigInBackground(serialize(target), { onChangeApplied });
+    await settle();
+
+    expect(oc.applies).toHaveLength(2);
+    expect(oc.runtime).toEqual(target);
+    expect(fileOnlyDeliveryPending()).toBe(false);
+    expect(onChangeApplied).toHaveBeenCalledTimes(1);
+    expect(configFileWrites()).toHaveLength(0);
+  });
+
   it("keeps a file-only delivery pending when OpenClaw answers that its reload failed", async () => {
     // "(failed)": the hot reload threw, and the runtime does not hold what the
     // file does. Only "superseded" means a newer reload took over the file.
@@ -672,5 +743,120 @@ describe("pushConfigInBackground: OpenClaw 2026.9's hanging config.apply", () =>
     expect(fileOnlyDeliveryPending()).toBe(true);
     _supersedePendingPushes();
     await settle();
+  });
+
+  it("gives up asking config.get after the wait cap even when every answer takes the request timeout", async () => {
+    // The poll after a timed-out apply is bounded by the clock, not by how
+    // many times it asked: a gateway whose config.get hits openclaw-node's 30 s
+    // timeout would otherwise keep the push in flight for 30 asks x 30 s.
+    const config = {
+      gateway,
+      models: { providers },
+      agents: { ownership: "explicit", entries: { a: {}, b: {} } },
+    };
+    const oc = new FakeOpenClaw209({ ...config, agents: { ownership: "explicit", entries: {} } });
+    oc.reloadFails = (apply) => apply === 1;
+    oc.getMs = 30_000;
+    // The push's own config.get before the apply is fast; the polls are not.
+    const get = oc.client.config.get.getMockImplementation()!;
+    oc.client.config.get.mockImplementation(async () => {
+      if (oc.applies.length === 0) {
+        oc.getMs = 0;
+        const snapshot = await get();
+        oc.getMs = 30_000;
+        return snapshot;
+      }
+      return get();
+    });
+    mockGetClient.mockReturnValue(oc.client);
+
+    const onChangeApplied = vi.fn();
+    pushConfigInBackground(serialize(config), { onChangeApplied });
+    const took = await settle();
+
+    // An OpenClaw that cannot say is taken at its word: delivered.
+    expect(onChangeApplied).toHaveBeenCalledTimes(1);
+    expect(fileOnlyDeliveryPending()).toBe(false);
+    // 30 s request timeout + the 15 s cap, and no further ask.
+    expect(took).toBeLessThanOrEqual(46_000);
+  });
+
+  it("re-sends later when a newer push that took the file for the runtime supersedes the poll", async () => {
+    // The apply timed out with the file holding the target and the runtime
+    // behind it. While the push asks config.get, a newer push with the same
+    // payload arrives: its no-op guard ran before this push marked the file
+    // as not delivered, so it sends nothing. This push owns the follow-up.
+    const config = {
+      gateway,
+      models: { providers },
+      agents: { ownership: "explicit", entries: { a: {}, b: {} } },
+    };
+    const oc = new FakeOpenClaw209({ ...config, agents: { ownership: "explicit", entries: {} } });
+    oc.reloadFails = (apply) => apply === 1;
+    mockGetClient.mockReturnValue(oc.client);
+
+    pushConfigInBackground(serialize(config));
+    // The apply times out at 30 s; the poll starts.
+    await vi.advanceTimersByTimeAsync(31_000);
+    expect(oc.applies).toHaveLength(1);
+    pushConfigInBackground(serialize(config));
+    await settle();
+    // The newer push took the file for the runtime and sent nothing.
+    expect(oc.applies).toHaveLength(1);
+    expect(fileOnlyDeliveryPending()).toBe(true);
+    expect(mockRegenerate).not.toHaveBeenCalled();
+
+    await vi.advanceTimersByTimeAsync(120_000);
+
+    expect(mockRegenerate).toHaveBeenCalled();
+    _supersedePendingPushes();
+    _resetConfigPushState();
+  });
+
+  it("keeps the old behaviour on an OpenClaw that reports no appliedConfigHash: one apply, delivered", async () => {
+    const config = {
+      gateway,
+      models: { providers },
+      agents: { ownership: "explicit", entries: { a: {}, b: {} } },
+    };
+    const oc = new FakeOpenClaw209({ ...config, agents: { ownership: "explicit", entries: {} } });
+    oc.reloadFails = (apply) => apply === 1;
+    oc.withoutRevisionHashes = true;
+    mockGetClient.mockReturnValue(oc.client);
+    const onChangeApplied = vi.fn();
+
+    pushConfigInBackground(serialize(config), { onChangeApplied });
+    await settle();
+
+    expect(oc.applies).toHaveLength(1);
+    expect(onChangeApplied).toHaveBeenCalledTimes(1);
+    expect(fileOnlyDeliveryPending()).toBe(false);
+    expect(configFileWrites()).toHaveLength(0);
+  });
+
+  it("ends a timed-out apply as held once the reload finishes within the wait, with one apply", async () => {
+    // The reload outlasts the request timeout by a few seconds but succeeds:
+    // appliedConfigHash catches up while the push is polling.
+    const config = {
+      gateway,
+      models: { providers },
+      agents: { ownership: "explicit", entries: { a: {}, b: {} } },
+    };
+    const oc = new FakeOpenClaw209({ ...config, agents: { ownership: "explicit", entries: {} } });
+    oc.reloadFails = (apply) => apply === 1;
+    mockGetClient.mockReturnValue(oc.client);
+    const onChangeApplied = vi.fn();
+
+    pushConfigInBackground(serialize(config), { onChangeApplied });
+    await vi.advanceTimersByTimeAsync(31_000);
+    // The reload finishes after the timeout, before the poll's cap.
+    (oc as unknown as { appliedRevision: string }).appliedRevision = revisionOf(config);
+    oc.runtime = config;
+    await settle();
+
+    expect(oc.applies).toHaveLength(1);
+    expect(oc.getCalls).toBeGreaterThan(1);
+    expect(onChangeApplied).toHaveBeenCalledTimes(1);
+    expect(fileOnlyDeliveryPending()).toBe(false);
   });
 });
