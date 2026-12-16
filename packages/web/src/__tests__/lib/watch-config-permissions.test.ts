@@ -50,6 +50,7 @@ let invocationsFile: string;
 let passesFile: string;
 let hookFile: string;
 let logFile: string;
+let chownLogFile: string;
 let tmpDir: string;
 let watcher: ChildProcess | undefined;
 
@@ -75,6 +76,17 @@ echo "Watches established." >&2
 exec tail -c +$((offset + 1)) -f "$FAKE_EVENTS_FILE"
 `
   );
+}
+
+/**
+ * Replace chown with one that records its arguments. The passes gate every
+ * chown on the owner, and under the test's own uid nothing needs one, so a
+ * test that wants to see a repair sets PINCHY_UID to a uid nobody here has
+ * and reads what the pass would have chowned.
+ */
+function installFakeChown(): string {
+  writeExecutable(join(binDir, "chown"), `#!/bin/bash\nprintf '%s\\n' "$*" >> "$FAKE_CHOWN_LOG"\n`);
+  return chownLogFile;
 }
 
 function startWatcher(env: Record<string, string> = {}): void {
@@ -116,6 +128,7 @@ watch_config_permissions >> "$WATCH_TEST_LOG_FILE" 2>&1
       WATCH_TEST_LOG_FILE: logFile,
       FAKE_EVENTS_FILE: eventsFile,
       FAKE_INVOCATIONS_FILE: invocationsFile,
+      FAKE_CHOWN_LOG: chownLogFile,
       ...env,
     },
     detached: true,
@@ -176,6 +189,7 @@ beforeEach(() => {
   passesFile = join(root, "passes");
   hookFile = join(root, "hook");
   logFile = join(root, "log");
+  chownLogFile = join(root, "chown");
   tmpDir = join(root, "tmp");
   for (const d of [stateDir, secretsDir, binDir, tmpDir, join(stateDir, "agents")]) {
     mkdirSync(d, { recursive: true });
@@ -233,6 +247,27 @@ describe("watch_config_permissions — no hot loop", () => {
     await waitForWatch(1);
 
     await waitFor(() => lines(passesFile).length >= 2, 3000);
+  });
+
+  it("does not turn a safety interval of 0 into a loop", async () => {
+    startWatcher({ CONFIG_PERMISSIONS_SAFETY_PASS_SECONDS: "0" });
+    await waitForWatch(1);
+
+    await sleep(1500);
+
+    // Taken as one second: two or three passes here, not hundreds.
+    expect(lines(passesFile).length).toBeLessThan(5);
+  });
+
+  it("watches a directory whose event was lost, at the safety pass", async () => {
+    startWatcher({ CONFIG_PERMISSIONS_SAFETY_PASS_SECONDS: "1" });
+    await waitForWatch(1);
+
+    // No CREATE event for it: as if inotify dropped it without an overflow line.
+    const agentIdDir = join(stateDir, "agents", "agent-b");
+    mkdirSync(agentIdDir);
+
+    await waitFor(() => invocationArgs(1).includes(agentIdDir), 4000);
   });
 
   it("runs the safety pass on time while events that need no pass keep arriving", async () => {
@@ -308,23 +343,30 @@ describe("watch_config_permissions — repairs on events", () => {
   it("repairs a workspace bootstrap file OpenClaw seeded", async () => {
     const workspace = join(stateDir, "workspaces", "agent-a");
     mkdirSync(workspace, { recursive: true });
-    startWatcher();
+    const chownLog = installFakeChown();
+    startWatcher({ PINCHY_UID: "4242", PINCHY_GID: "4242" });
     await waitForWatch(1);
 
+    // Seeded after the first pass, so only the event's pass can reach it.
+    const identity = join(workspace, "IDENTITY.md");
+    writeFileSync(identity, "");
     emit("CLOSE_WRITE,CLOSE", workspace, "IDENTITY.md");
 
-    await waitFor(() => lines(passesFile).length === 2);
+    await waitFor(() => lines(chownLog).includes(`4242:4242 ${identity}`));
   });
 
   it("repairs the agent/ directory OpenClaw creates for an agent", async () => {
     const agentIdDir = join(stateDir, "agents", "agent-a");
     mkdirSync(agentIdDir, { recursive: true });
-    startWatcher();
+    const chownLog = installFakeChown();
+    startWatcher({ PINCHY_UID: "4242", PINCHY_GID: "4242" });
     await waitForWatch(1);
 
+    const agentDir = join(agentIdDir, "agent");
+    mkdirSync(agentDir);
     emit("CREATE,ISDIR", agentIdDir, "agent");
 
-    await waitFor(() => lines(passesFile).length === 2);
+    await waitFor(() => lines(chownLog).includes(`4242:4242 ${agentDir}`));
   });
 });
 
