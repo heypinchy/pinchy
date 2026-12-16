@@ -97,6 +97,13 @@ class FakeOpenClaw209 {
   /** How long an apply takes to persist openclaw.json after it arrives. */
   persistMs = 0;
   /**
+   * Applies (1-based) whose reload outlasts openclaw-node's 30 s request
+   * timeout and then fails: the file is persisted, the runtime keeps what it
+   * had, and appliedConfigHash stays behind configRevisionHash. OpenClaw's own
+   * "(failed)" answer comes after the client has stopped listening.
+   */
+  reloadFails?: (apply: number) => boolean;
+  /**
    * config.get's appliedConfigHash: the revision of the file the runtime has
    * applied. Like OpenClaw's, every hash here derives from content, so a
    * write of the same bytes moves none of them. OpenClaw publishes it once a
@@ -203,6 +210,11 @@ class FakeOpenClaw209 {
     const unchanged = isDeepStrictEqual(withoutMeta(next), withoutMeta(this.runtime));
     if (this.persistMs > 0) await new Promise((r) => setTimeout(r, this.persistMs));
     this.commit(next);
+    if (this.reloadFails?.(this.applies.length) === true) {
+      return new Promise((_resolve, reject) => {
+        setTimeout(() => reject(new Error("Request config.apply timed out")), 30_000);
+      });
+    }
     const writes = this.writes;
     const revision = revisionOf(next);
     // A newer write publishes its own revision; a reload it overtook never does.
@@ -646,6 +658,48 @@ describe("pushConfigInBackground: OpenClaw 2026.9's hanging config.apply", () =>
     expect(configFileWrites()).toHaveLength(0);
     expect(onChangeApplied).toHaveBeenCalledTimes(1);
     expect(took).toBeLessThanOrEqual(31_000);
+  });
+
+  it("re-sends a timed-out apply whose reload failed instead of taking openclaw.json for the runtime", async () => {
+    // A fresh install's first Ollama Cloud push (CI run 49784581863): the
+    // reload ran past openclaw-node's 30 s timeout — a plugin's cleanup hung —
+    // and then failed ("Gateway generation 4: replacement not applied").
+    // openclaw.json held the target, so the timeout was taken as delivered,
+    // the no-op guard and build.ts's early return trusted the file from then
+    // on, and every chat failed "Unknown model: ollama-cloud/..." until a
+    // restart. config.get's appliedConfigHash said all along that the runtime
+    // never took the file.
+    const before = {
+      gateway,
+      models: { providers },
+      agents: { ownership: "explicit", entries: { a: {} } },
+    };
+    const oc = new FakeOpenClaw209(before);
+    oc.reloadFails = (apply) => apply === 1;
+    mockGetClient.mockReturnValue(oc.client);
+    const onChangeApplied = vi.fn();
+    const target = {
+      gateway,
+      models: {
+        providers: {
+          ...providers,
+          "ollama-cloud": {
+            api: "ollama",
+            apiKey: { source: "file", provider: "pinchy", id: "/providers/ollama-cloud/apiKey" },
+          },
+        },
+      },
+      agents: { ownership: "explicit", entries: { a: {} } },
+    };
+
+    pushConfigInBackground(serialize(target), { onChangeApplied });
+    await settle();
+
+    expect(oc.applies).toHaveLength(2);
+    expect(oc.runtime).toEqual(target);
+    expect(fileOnlyDeliveryPending()).toBe(false);
+    expect(onChangeApplied).toHaveBeenCalledTimes(1);
+    expect(configFileWrites()).toHaveLength(0);
   });
 
   it("keeps a file-only delivery pending when OpenClaw answers that its reload failed", async () => {
