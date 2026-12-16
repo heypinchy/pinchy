@@ -30,6 +30,16 @@
 # the /opt/pinchy-*-deps bundles (npm install of each plugin's package.json) —
 # a scan here says nothing about those.
 #
+# Known open case, semver (GHSA-rfgr-cjwv-66j6, ReDoS in range parsing): the
+# root override lifts what openclaw imports, but openclaw@2026.12.1 keeps older
+# copies no override or scanner reaches: inlined in dist/ (managed-handoff-
+# runtime, package-update-activation-recovery and two dist/infra sqlite chunks),
+# inlined in jiti@2.7.0 (dist/babel.cjs, semver 6.x), inside the bundled
+# chrome-devtools-mcp@1.12.0, and in npm@12.2.1's own node_modules. No route
+# from untrusted input to range parsing was found (not every jiti call site
+# traced). openclaw@2026.12.13 pins the same npm, chrome-devtools-mcp and jiti;
+# its dist/ was not checked. Re-check on every OpenClaw bump (update-openclaw).
+#
 # MAL-2026-3432, GHSA-w5hq-g745-h8pq (uuid) and GHSA-q8mj-m7cp-5q26 (qs) were
 # dropped 2026-07-21, and GHSA-v2v4-37r5-5v8g (with MAL-2026-3432 as its alias)
 # on 2026-10-17: osv-scanner reported each of them as UNUSED (fail-on-unused) —

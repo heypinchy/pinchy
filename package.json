@@ -86,7 +86,8 @@
       "node-llama-cpp>simple-git@<4.0.2": ">=4.0.2 <5",
       "@modelcontextprotocol/sdk@<1.31.0": ">=1.31.0 <2",
       "proxy-addr@<2.0.8": ">=2.0.8 <3",
-      "minimatch@>=11.0.0 <11.0.10": ">=11.0.10 <12"
+      "minimatch@>=11.0.0 <11.0.10": ">=11.0.10 <12",
+      "semver@>=7.0.0 <7.8.6": ">=7.8.6 <8"
     },
     "auditConfig": {
       "ignoreGhsas": [
