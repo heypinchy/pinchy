@@ -89,7 +89,10 @@ function csvField(value: CellValue): string {
 }
 
 function renderCsv(columns: string[], rows: CellValue[][]): Buffer {
-  const lines = [columns.join(","), ...rows.map((row) => row.map(csvField).join(","))];
+  const lines = [
+    columns.map(csvField).join(","),
+    ...rows.map((row) => row.map(csvField).join(",")),
+  ];
   return Buffer.from(CSV_BOM + lines.join("\r\n") + "\r\n", "utf-8");
 }
 
@@ -111,8 +114,11 @@ function sanitizeSheetName(title: string | undefined): string {
     .replace(/\s+/g, " ")
     .trim()
     .slice(0, XLSX_SHEET_NAME_MAX_LENGTH)
-    .trim();
-  return sanitized || "Sheet1";
+    // ExcelJS throws when the first or last character is a single quote.
+    .replace(/^['\s]+|['\s]+$/g, "");
+  // "History" is reserved (ExcelJS matches it exactly, Excel case-insensitively).
+  if (!sanitized || sanitized.toLowerCase() === "history") return "Sheet1";
+  return sanitized;
 }
 
 async function renderXlsx(
@@ -152,10 +158,10 @@ function renderPdf(
     const pageWidth = doc.page.width - doc.page.margins.left - doc.page.margins.right;
     const colWidth = pageWidth / columns.length;
 
-    // pdfkit's `text()` word-wraps within `width` regardless of `lineBreak`
-    // (that option only skips auto-computing a *default* width when none is
-    // passed — pdfkit@0.19.1's LineWrapper never reads `options.lineBreak`
-    // once a width is given, verified against its source and empirically).
+    // pdfkit's `text()` word-wraps within `width` whatever `lineBreak` says:
+    // `lineBreak: false` only skips auto-computing a *default* width, and since
+    // 0.21 the LineWrapper reads the option solely to choose between breaking
+    // anywhere and `lineBreak: "whitespace"`, never to stop wrapping.
     // Worse, without an explicit `height`, a wrapped cell's `maxY` defaults
     // to the *page* bottom, so `ellipsis` never engages and pdfkit will
     // happily auto-paginate mid-cell for a long enough string. Bounding both

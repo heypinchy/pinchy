@@ -1,7 +1,14 @@
 /**
  * Pure functions for the Pinchy release script.
  * No side effects — all I/O happens in release.mjs.
+ *
+ * Every function below that reads a section of upgrading.mdx cuts it at the
+ * next `## ` — and must therefore go through `maskFencedBlocks`, because a
+ * quoted `## ` inside a code fence is a sample, not a heading. See
+ * mdx-fences.mjs for what each caller loses when it does not.
  */
+
+import { maskFencedBlocks, sliceSectionBody } from "./mdx-fences.mjs";
 
 const SEMVER_RE = /^\d+\.\d+\.\d+$/;
 
@@ -20,14 +27,61 @@ export function parseAndValidateVersion(input) {
 }
 
 /**
- * Orders two versions (no leading 'v'). Negative / zero / positive, like a
- * comparator: `compareVersions("0.9.0", "0.10.0") < 0`.
+ * Splits a DECLARED version — what a package.json says this tree is — into its
+ * released part and whether it is a development tree.
+ *
+ * Distinct from `parseAndValidateVersion`, which validates a release TARGET and
+ * must stay strict: you cannot release `0.10.0-dev`. This one is the reader for
+ * `package.json#version`, which since #1044 carries `<next>-dev` at every moment
+ * that is not a release commit.
+ *
+ * `-dev` is the only accepted suffix. Allowing `-rc.1` or `-alpha` would turn
+ * "is this a development tree?" into a semver-precedence question in every
+ * consumer; it is meant to be a string check.
+ *
+ * @param {string} input - e.g. "0.9.1", "v0.9.1" or "0.10.0-dev"
+ * @returns {{released: string, isDev: boolean}}
+ */
+export function parseDeclaredVersion(input) {
+  if (typeof input !== "string") {
+    throw new Error(`Not a version string: ${JSON.stringify(input)}`);
+  }
+  const value = input.startsWith("v") ? input.slice(1) : input;
+  if (SEMVER_RE.test(value)) return { released: value, isDev: false };
+  if (/^\d+\.\d+\.\d+-dev$/.test(value)) {
+    return { released: value.slice(0, -4), isDev: true };
+  }
+  throw new Error(
+    `Invalid declared version: "${input}". Expected "1.2.3" or "1.2.3-dev".`,
+  );
+}
+
+/**
+ * Orders two RELEASE versions (no leading 'v', no suffix). Negative / zero /
+ * positive, like a comparator: `compareVersions("0.9.0", "0.10.0") < 0`.
+ *
+ * Throws on anything it cannot order. It used to `.split(".").map(Number)` and
+ * fall through to 0, which meant `compareVersions("0.10.0-dev", "0.9.1")`
+ * answered "equal" — `[0, 10, NaN]`, and every NaN comparison is false. A
+ * silent equal from a comparator is worse than a crash: `assertNoStaleUpgrade
+ * Sections` picks the newest release with this, and a wrong "equal" there is a
+ * guard reporting green on a version it never read.
+ *
  * @param {string} a
  * @param {string} b
  * @returns {number}
  */
 export function compareVersions(a, b) {
-  const [x, y] = [a.split(".").map(Number), b.split(".").map(Number)];
+  const parse = (v) => {
+    if (typeof v !== "string" || !SEMVER_RE.test(v)) {
+      throw new Error(
+        `Not an orderable release version: ${JSON.stringify(v)}. ` +
+          `Strip any \`-dev\` suffix with parseDeclaredVersion first.`,
+      );
+    }
+    return v.split(".").map(Number);
+  };
+  const [x, y] = [parse(a), parse(b)];
   for (let i = 0; i < 3; i++) if (x[i] !== y[i]) return x[i] - y[i];
   return 0;
 }
@@ -84,6 +138,17 @@ export function buildTagName(version) {
  */
 export function buildCommitMessage(version) {
   return `chore: release v${version}`;
+}
+
+/**
+ * The one push that publishes a release: the branch (release commit plus the
+ * follow-up -dev commit) and the tag, atomically. As two pushes, a failure of
+ * the second left the tag published without the branch commits, or the branch
+ * moved on with no tag. `refs/tags/` keeps a branch of the same name from
+ * being pushed instead.
+ */
+export function buildPushCommand(tag) {
+  return `git push --atomic origin HEAD refs/tags/${tag}`;
 }
 
 /**
@@ -153,7 +218,8 @@ export function assertUpgradingSectionExists(mdx, prevVersion, targetVersion) {
     `^##\\s+Upgrading\\s+from\\s+v${escapeRegex(prevVersion)}\\s+to\\s+(v${escapeRegex(targetVersion)}|%%PINCHY_VERSION%%)\\s*$`,
     "m",
   );
-  const headingMatch = headingPattern.exec(mdx);
+  const mask = maskFencedBlocks(mdx);
+  const headingMatch = headingPattern.exec(mask);
   if (!headingMatch) {
     throw new Error(
       `No upgrade-notes section for v${targetVersion} in upgrading.mdx.\n` +
@@ -163,14 +229,11 @@ export function assertUpgradingSectionExists(mdx, prevVersion, targetVersion) {
   }
 
   // Slice from the matched heading to the next `## ` heading (or EOF) so
-  // subsection checks scan only THIS version entry, not later ones.
+  // subsection checks scan only THIS version entry, not later ones. The MASKED
+  // body is what gets scanned: a `### Upgrade notes` quoted inside a fence is a
+  // sample and must not satisfy the gate.
   const sectionStart = headingMatch.index + headingMatch[0].length;
-  const remainder = mdx.slice(sectionStart);
-  const nextHeading = /^## /m.exec(remainder);
-  const sectionBody = remainder.slice(
-    0,
-    nextHeading ? nextHeading.index : remainder.length,
-  );
+  const sectionBody = sliceSectionBody(mask, sectionStart, mask).body;
 
   for (const required of ["Breaking changes", "Upgrade notes"]) {
     const subPattern = new RegExp(`^###\\s+${escapeRegex(required)}\\s*$`, "m");
@@ -203,15 +266,15 @@ export function extractUpgradeNotes(mdx, prevVersion, targetVersion) {
     `^##\\s+Upgrading\\s+from\\s+v${escapeRegex(prevVersion)}\\s+to\\s+(v${escapeRegex(targetVersion)}|%%PINCHY_VERSION%%)\\s*$`,
     "m",
   );
-  const match = heading.exec(mdx);
+  const mask = maskFencedBlocks(mdx);
+  const match = heading.exec(mask);
   if (!match) return "";
 
-  const remainder = mdx.slice(match.index + match[0].length);
-  const nextHeading = /^## /m.exec(remainder);
-  const body = remainder.slice(
-    0,
-    nextHeading ? nextHeading.index : remainder.length,
-  );
+  // Boundary from the mask, bytes from the original. Cutting on an unmasked
+  // `^## ` is how v0.9.1's published release body came to end at a dangling
+  // ```` ```markdown ````, with the remediation the note exists to give
+  // missing entirely.
+  const { body } = sliceSectionBody(mdx, match.index + match[0].length, mask);
 
   return body.trim().replace(/%%PINCHY_VERSION%%/g, `v${targetVersion}`);
 }
@@ -248,16 +311,17 @@ export function finalizeUpgradeSection(mdx, prevVersion, targetVersion) {
     `^##\\s+Upgrading\\s+from\\s+v${escapeRegex(prevVersion)}\\s+to\\s+%%PINCHY_VERSION%%\\s*$`,
     "m",
   );
-  const match = headingPattern.exec(mdx);
+  const mask = maskFencedBlocks(mdx);
+  const match = headingPattern.exec(mask);
   if (!match) return mdx;
 
   const sectionStart = match.index;
   const afterHeading = sectionStart + match[0].length;
-  const remainder = mdx.slice(afterHeading);
-  const nextHeading = /^## /m.exec(remainder);
-  const sectionEnd = nextHeading
-    ? afterHeading + nextHeading.index
-    : mdx.length;
+  // A `## ` inside a fence used to end the section here, leaving every
+  // `%%PINCHY_VERSION%%` after it unfrozen in a section that has shipped —
+  // which `assertNoStaleUpgradeSections` then could not see, for the same
+  // reason. Both read the mask now.
+  const { end: sectionEnd } = sliceSectionBody(mdx, afterHeading, mask);
 
   const before = mdx.slice(0, sectionStart);
   const section = mdx.slice(sectionStart, sectionEnd);
@@ -279,7 +343,7 @@ export function finalizeUpgradeSection(mdx, prevVersion, targetVersion) {
  * of the release that already shipped. Measured on main on 2026-08-01, seven
  * released sections had drifted from their tag that way, three of them by
  * gaining a whole `####` note describing behaviour that release does not have.
- * See AGENTS.md § "A Released Upgrade Section Is Immutable".
+ * See agent-rules/release.md § "A Released Upgrade Section Is Immutable".
  *
  * The skeleton is not headings-only, deliberately. Two existing guards read the
  * newest section: the #370 prune guard requires `docker image prune` in it, and
@@ -308,13 +372,14 @@ export function openNextUpgradeSection(mdx, prevVersion, targetVersion) {
     `^##\\s+Upgrading\\s+from\\s+v${escapeRegex(targetVersion)}\\s+to\\s+%%PINCHY_VERSION%%\\s*$`,
     "m",
   );
-  if (alreadyOpen.test(mdx)) return mdx;
+  const mask = maskFencedBlocks(mdx);
+  if (alreadyOpen.test(mask)) return mdx;
 
   const anchor = new RegExp(
     `^##\\s+Upgrading\\s+from\\s+v${escapeRegex(prevVersion)}\\s+to\\s+v${escapeRegex(targetVersion)}\\s*$`,
     "m",
   );
-  const match = anchor.exec(mdx);
+  const match = anchor.exec(mask);
   if (!match) return mdx;
 
   return (
@@ -383,12 +448,11 @@ export function assertUpgradeNotesWritten(mdx, prevVersion, targetVersion) {
     `^##\\s+Upgrading\\s+from\\s+v${escapeRegex(prevVersion)}\\s+to\\s+(v${escapeRegex(targetVersion)}|%%PINCHY_VERSION%%)\\s*$`,
     "m",
   );
-  const match = heading.exec(mdx);
+  const mask = maskFencedBlocks(mdx);
+  const match = heading.exec(mask);
   if (!match) return; // assertUpgradingSectionExists owns that failure.
 
-  const remainder = mdx.slice(match.index + match[0].length);
-  const next = /^## /m.exec(remainder);
-  const body = remainder.slice(0, next ? next.index : remainder.length);
+  const { body } = sliceSectionBody(mdx, match.index + match[0].length, mask);
 
   const skeleton = buildNextUpgradeSkeleton(prevVersion);
   const skeletonBody = skeleton.slice(skeleton.indexOf("\n") + 1);
@@ -439,13 +503,20 @@ export function assertUpgradeNotesWritten(mdx, prevVersion, targetVersion) {
  * @throws {Error} on a stale, lagging, or duplicated placeholder section
  */
 export function assertNoStaleUpgradeSections(mdx, latestReleasedVersion) {
-  const pkgLatest = parseAndValidateVersion(latestReleasedVersion);
+  // A `-dev` version is not a released version, so it contributes nothing to
+  // "the newest released version" and the frozen sections answer on their own.
+  // The max() below was the workaround for a package.json that LAGGED the
+  // releases (#1028); since #1044 it LEADS them, and a number that leads must
+  // not be mistaken for a release that shipped.
+  const declared = parseDeclaredVersion(latestReleasedVersion);
+  const pkgLatest = declared.isDev ? [] : [declared.released];
   const headingRe =
     /^##\s+Upgrading\s+from\s+v(\d+\.\d+\.\d+)\s+to\s+(v\d+\.\d+\.\d+|%%PINCHY_VERSION%%)\s*$/gm;
 
+  const mask = maskFencedBlocks(mdx);
   const matches = [];
   let m;
-  while ((m = headingRe.exec(mdx)) !== null) {
+  while ((m = headingRe.exec(mask)) !== null) {
     matches.push({
       from: m[1],
       to: m[2],
@@ -454,24 +525,22 @@ export function assertNoStaleUpgradeSections(mdx, latestReleasedVersion) {
     });
   }
 
-  // The newest version this file already records as released. On a branch that
-  // did not take the release bump, this is ahead of package.json.
+  // The newest version this file already records as released.
   const frozenTos = matches
     .filter((s) => s.to !== "%%PINCHY_VERSION%%")
     .map((s) => s.to.slice(1));
-  const latest = [pkgLatest, ...frozenTos].reduce((a, b) =>
+  const candidates = [...pkgLatest, ...frozenTos];
+  if (candidates.length === 0) return; // nothing released yet — nothing to be stale against
+  const latest = candidates.reduce((a, b) =>
     compareVersions(a, b) >= 0 ? a : b,
   );
 
   const placeholderSections = [];
   for (const s of matches) {
-    const afterHeading = s.index + s.headingLen;
-    const remainder = mdx.slice(afterHeading);
-    const nextHeading = /^## /m.exec(remainder);
-    const body = remainder.slice(
-      0,
-      nextHeading ? nextHeading.index : remainder.length,
-    );
+    // The real body, not the masked one: the placeholder this looks for can
+    // legitimately sit after a fenced sample, and reading a truncated body is
+    // exactly how the v0.5.8 miss this guard exists for came back.
+    const { body } = sliceSectionBody(mdx, s.index + s.headingLen, mask);
 
     if (s.to === "%%PINCHY_VERSION%%") {
       placeholderSections.push(s);
@@ -532,15 +601,14 @@ export function deriveStagingChecklist(mdx, prevVersion, targetVersion) {
     `^##\\s+Upgrading\\s+from\\s+v${escapeRegex(prevVersion)}\\s+to\\s+(v${escapeRegex(targetVersion)}|%%PINCHY_VERSION%%)\\s*$`,
     "m",
   );
-  const m = heading.exec(mdx);
+  const mask = maskFencedBlocks(mdx);
+  const m = heading.exec(mask);
   if (!m) return [];
 
-  const remainder = mdx.slice(m.index + m[0].length);
-  const nextH2 = /^## /m.exec(remainder);
-  const sectionBody = remainder.slice(
-    0,
-    nextH2 ? nextH2.index : remainder.length,
-  );
+  // Scanned on the mask throughout: a `####` quoted inside a fence is a sample,
+  // and a checklist item nobody can verify is worse than one fewer item. Real
+  // headings are byte-identical in the mask, so the titles are unaffected.
+  const sectionBody = sliceSectionBody(mask, m.index + m[0].length, mask).body;
 
   const subRe = /^###\s+(.+?)\s*$/gm;
   const subs = [];
@@ -619,6 +687,120 @@ export function checkReleaseVerification({ verifiedSha, headSha }) {
 }
 
 /**
+ * Reads the `--verified` attestation off an argv array.
+ *
+ * Accepts both `--verified=<sha>` and `--verified <sha>`. The second form is a
+ * plausible typo, and answering it with `undefined` would report "no
+ * attestation provided" at somebody who provided one — so it is parsed rather
+ * than ignored. A bare `--verified` followed by another flag (or nothing)
+ * yields `""`, which the verification gate rejects as too short; that is a
+ * refusal with a reason, not a silent skip.
+ *
+ * @param {string[]} argv
+ * @returns {string|undefined} the value, or undefined when the flag is absent
+ */
+export function parseVerifiedSha(argv) {
+  const args = Array.isArray(argv) ? argv : [];
+  const i = args.findIndex(
+    (a) => a === "--verified" || a.startsWith("--verified="),
+  );
+  if (i === -1) return undefined;
+  const arg = args[i];
+  if (arg.startsWith("--verified=")) return arg.slice("--verified=".length);
+  const next = args[i + 1];
+  return next === undefined || next.startsWith("-") ? "" : next;
+}
+
+/**
+ * Checks that CI is green **for the commit being released**, not merely green
+ * somewhere on the branch.
+ *
+ * The old gate read `gh run list --limit 1` and looked only at `conclusion`, so
+ * a green run for an earlier commit passed it — including the case where the
+ * working tree is clean but HEAD was never pushed, meaning the tag could carry
+ * code CI never built (#1085).
+ *
+ * Runs arrive newest-first, so the newest run whose `headSha` is HEAD is the
+ * verdict that counts: a re-run that went red after a green one must lose, and
+ * an unrelated newer run for a different commit must not hide HEAD's own.
+ *
+ * @param {{runs: unknown, headSha: string, branch: string}} args
+ * @returns {{ok: boolean, message: string}}
+ */
+export function checkCiGreenForHead({ runs, headSha, branch }) {
+  const head = (headSha || "").trim().toLowerCase();
+  if (!head) {
+    return {
+      ok: false,
+      message:
+        "Could not resolve HEAD, so CI's verdict cannot be tied to a commit.",
+    };
+  }
+  if (!Array.isArray(runs)) {
+    return {
+      ok: false,
+      message:
+        "Could not read CI runs from `gh run list` — check that gh is authenticated and the workflow name is right.",
+    };
+  }
+
+  const short = head.slice(0, 12);
+  const forHead = runs.filter(
+    (r) =>
+      r &&
+      String(r.headSha || "")
+        .trim()
+        .toLowerCase() === head,
+  );
+  // Order explicitly rather than trusting `gh`'s newest-first output. Nothing
+  // pins that order, and if it ever flipped, a red re-run would be ignored in
+  // favour of an earlier green — the exact failure this gate exists to close,
+  // arriving silently.
+  //
+  // An unreadable timestamp never displaces the incumbent, so the fallback is
+  // gh's own order. That already follows from every comparison against NaN
+  // being false; the explicit guard states the policy instead of leaving it to
+  // be re-derived by whoever refactors this next.
+  const run = forHead.reduce((best, r) => {
+    const rt = Date.parse(r.createdAt ?? "");
+    const bt = Date.parse(best.createdAt ?? "");
+    if (Number.isNaN(rt) || Number.isNaN(bt)) return best;
+    return rt > bt ? r : best;
+  }, forHead[0]);
+  if (!run) {
+    return {
+      ok: false,
+      message:
+        `No CI run found for HEAD ${short} on ${branch}. ` +
+        "Push the commit and let CI finish before releasing — a green run for an " +
+        "older commit does not cover the code you are about to tag.",
+    };
+  }
+  // An unfinished run has NO conclusion, and `gh` spells that as the empty
+  // string rather than null (verified against real output). Reading "" as a
+  // verdict would tell the operator to fix CI when the only thing to do is
+  // wait, so anything falsy means not-finished-yet.
+  const conclusion = String(run.conclusion ?? "").trim();
+  // The run URL is already in the payload we fetch. A gate that reports a
+  // problem and then makes the operator hunt through the Actions tab for the
+  // run it is holding a link to is hiding its own evidence.
+  const link = run.url ? ` ${run.url}` : "";
+  if (!conclusion) {
+    return {
+      ok: false,
+      message: `CI for HEAD ${short} is still running (status: ${run.status || "unknown"}). Wait for it to finish.${link}`,
+    };
+  }
+  if (conclusion !== "success") {
+    return {
+      ok: false,
+      message: `CI for HEAD ${short} on ${branch} concluded "${run.conclusion}". Fix CI before releasing.${link}`,
+    };
+  }
+  return { ok: true, message: `CI green for HEAD ${short}` };
+}
+
+/**
  * Returns README.md contents with BOTH quick-start version pins updated to the
  * release tag.
  *
@@ -687,6 +869,55 @@ const RELEASE_BRANCH_RE = /^release\/\d+\.\d+$/;
  */
 export function isReleasableBranch(branch) {
   return branch === "main" || RELEASE_BRANCH_RE.test(branch);
+}
+
+/**
+ * The version a branch declares right after `pnpm release <version>` cut it —
+ * what release.mjs writes into both package.json files in the post-release
+ * commit, beside the freshly opened upgrade-notes section (#1372).
+ *
+ * Since #1044 every commit that is not a release commit declares `<next>-dev`.
+ * The script used to leave both files at the released version, so the branch
+ * it ran on stayed non-dev: `assert-package-version.test.mjs` went red on the
+ * release-branch tip and on every backport after it, and was fixed by hand
+ * three releases in a row (#1371, #1384, #1392).
+ *
+ * "Next" depends on what the branch is for:
+ *  - `release/X.Y` hosts only patches of X.Y → `X.Y.(Z+1)-dev`.
+ *  - `main` is trunk and becomes the next minor → `X.(Y+1).0-dev`. A patch of
+ *    this minor comes off a `release/X.Y` branch, never off main.
+ *
+ * Throws for a release branch of a different minor than the version — that
+ * release would tag the wrong line. release.mjs calls this before it changes
+ * anything, so the refusal lands before the tag rather than after it.
+ *
+ * @param {string} version - the release being cut, e.g. "0.10.2"
+ * @param {string} branch - the branch it is cut from, e.g. "release/0.10"
+ * @returns {string} e.g. "0.10.3-dev"
+ */
+export function nextDevVersion(version, branch) {
+  if (typeof version !== "string" || !SEMVER_RE.test(version)) {
+    throw new Error(
+      `Not a release version: ${JSON.stringify(version)}. Expected "1.2.3".`,
+    );
+  }
+  const [major, minor, patch] = version.split(".").map(Number);
+  if (branch === "main") return `${major}.${minor + 1}.0-dev`;
+  if (RELEASE_BRANCH_RE.test(branch)) {
+    if (branch !== `release/${major}.${minor}`) {
+      throw new Error(
+        `Cannot release v${version} from ${branch}: a release/X.Y branch ` +
+          `hosts only X.Y.* releases. Cut it from release/${major}.${minor}` +
+          (patch === 0 ? " (or main)" : "") +
+          ".",
+      );
+    }
+    return `${major}.${minor}.${patch + 1}-dev`;
+  }
+  throw new Error(
+    `Cannot open a development version on branch ${JSON.stringify(branch)}: ` +
+      `releases are cut from main or a release/X.Y branch only.`,
+  );
 }
 
 /**

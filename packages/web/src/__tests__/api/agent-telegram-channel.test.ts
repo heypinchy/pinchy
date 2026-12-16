@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach } from "vitest";
+import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 
 vi.mock("next/headers", () => ({
   headers: vi.fn().mockResolvedValue(new Headers()),
@@ -21,10 +21,19 @@ vi.mock("@/lib/auth", () => ({
 const mockValidateTelegramBotToken = vi.fn();
 const mockHasMainTelegramBot = vi.fn().mockResolvedValue(true);
 const mockProbeTelegramPollingConflict = vi.fn().mockResolvedValue({ conflict: false });
+const mockGetLiveTelegramBotTokens = vi.fn().mockResolvedValue(new Map());
 vi.mock("@/lib/telegram", () => ({
+  getLiveTelegramBotTokens: (...args: unknown[]) => mockGetLiveTelegramBotTokens(...args),
   validateTelegramBotToken: (...args: unknown[]) => mockValidateTelegramBotToken(...args),
   hasMainTelegramBot: (...args: unknown[]) => mockHasMainTelegramBot(...args),
   probeTelegramPollingConflict: (...args: unknown[]) => mockProbeTelegramPollingConflict(...args),
+}));
+
+// Whether a bot remains and which pairings go is SQL, pinned against a real
+// database in agent-telegram-channel.integration.test.ts.
+const mockClearTelegramLinksWithoutBot = vi.fn().mockResolvedValue(0);
+vi.mock("@/lib/telegram-links", () => ({
+  clearTelegramLinksWithoutBot: (...args: unknown[]) => mockClearTelegramLinksWithoutBot(...args),
 }));
 
 vi.mock("@/lib/settings", () => ({
@@ -72,6 +81,13 @@ vi.mock("@/db", () => ({
   },
 }));
 
+// Every handler gates through the shared read gate, so the denial response is
+// the helper's to produce.
+const mockGetAgentWithAccess = vi.fn();
+vi.mock("@/lib/agent-access", () => ({
+  getAgentWithAccess: (...args: unknown[]) => mockGetAgentWithAccess(...args),
+}));
+
 vi.mock("drizzle-orm", async (importOriginal) => {
   const actual = await importOriginal();
   return {
@@ -104,7 +120,8 @@ function makeRequest(body?: object) {
 describe("GET /api/agents/[agentId]/channels/telegram", () => {
   beforeEach(() => {
     vi.clearAllMocks();
-    mockRequireAdmin.mockResolvedValue(adminSession);
+    mockGetSession.mockResolvedValue(adminSession);
+    mockGetAgentWithAccess.mockResolvedValue(mockAgent);
   });
 
   it("returns configured: false when no token exists", async () => {
@@ -207,9 +224,7 @@ describe("GET /api/agents/[agentId]/channels/telegram", () => {
   });
 
   it("returns 401 when not authenticated", async () => {
-    mockRequireAdmin.mockResolvedValueOnce(
-      NextResponse.json({ error: "Unauthorized" }, { status: 401 })
-    );
+    mockGetSession.mockResolvedValueOnce(null);
 
     const response = await GET(new NextRequest("http://localhost"), {
       params: mockParams,
@@ -219,11 +234,12 @@ describe("GET /api/agents/[agentId]/channels/telegram", () => {
   });
 
   it("returns mainBotConfigured: true for personal agent even when global main bot is missing", async () => {
+    // The personal agent this branch exists for is the ADMIN'S OWN Smithers —
+    // telegram-link-settings.tsx finds it in the admin's own `/api/agents`
+    // list, and the read gate lets an owner through. The exemption survives
+    // the gate; only somebody else's personal agent is turned away.
     mockHasMainTelegramBot.mockResolvedValueOnce(false);
-    vi.mocked(db.query.agents.findFirst).mockResolvedValueOnce({
-      id: "agent-1",
-      isPersonal: true,
-    } as any);
+    mockGetAgentWithAccess.mockResolvedValueOnce({ ...mockAgent, isPersonal: true });
     vi.mocked(getSetting).mockResolvedValueOnce(null);
 
     const response = await GET(new NextRequest("http://localhost"), {
@@ -234,13 +250,105 @@ describe("GET /api/agents/[agentId]/channels/telegram", () => {
     expect(response.status).toBe(200);
     expect(data).toEqual({ configured: false, mainBotConfigured: true });
   });
+
+  it("forwards the read gate's refusal and reads no setting for the agent", async () => {
+    // An admin aiming at another user's personal agent. This route used to
+    // answer 200 `{configured:false}` for an id nobody ever issued and 200
+    // WITH a token hint for a personal agent it had no business naming — an
+    // existence oracle over agents `getVisibleAgents` withholds from admins.
+    mockGetAgentWithAccess.mockResolvedValueOnce(
+      NextResponse.json({ error: "Agent not found" }, { status: 404 })
+    );
+
+    const response = await GET(new NextRequest("http://localhost"), {
+      params: mockParams,
+    });
+
+    expect(response.status).toBe(404);
+    expect((await response.json()).error).toBe("Agent not found");
+    expect(getSetting).not.toHaveBeenCalled();
+  });
+
+  describe("for a member", () => {
+    const ownedAgent = { ...mockAgent, isPersonal: true, ownerId: "member-1" };
+
+    beforeEach(() => {
+      mockGetSession.mockResolvedValue({
+        user: { id: "member-1", email: "member@test.com", role: "member" },
+      });
+      mockGetAgentWithAccess.mockResolvedValue(ownedAgent);
+    });
+
+    afterEach(() => {
+      vi.mocked(getSetting).mockReset().mockResolvedValue(null);
+    });
+
+    it("lets a personal agent's owner see its bot, without the token hint (#476 gap 2)", async () => {
+      vi.mocked(getSetting).mockImplementation(async (key: string) =>
+        key === "telegram_bot_token:agent-1" ? "123456:ABC-some-token-xY9z" : null
+      );
+
+      const response = await GET(new NextRequest("http://localhost"), { params: mockParams });
+
+      expect(response.status).toBe(200);
+      expect(await response.json()).toEqual({
+        configured: true,
+        mainBotConfigured: true,
+        conflictDisabled: false,
+      });
+    });
+
+    it("tells the owner their bot was auto-disabled, without the raw error", async () => {
+      vi.mocked(getSetting).mockImplementation(async (key: string) => {
+        if (key === "telegram_bot_token:agent-1") return "123456:ABC-some-token-xY9z";
+        if (key === "telegram_conflict_disabled:agent-1")
+          return JSON.stringify({
+            reason: "polling_conflict",
+            lastError: "Conflict: terminated by other getUpdates request",
+            disabledAt: "2026-07-08T00:00:00.000Z",
+          });
+        return null;
+      });
+
+      const response = await GET(new NextRequest("http://localhost"), { params: mockParams });
+
+      expect(response.status).toBe(200);
+      expect(await response.json()).toEqual({
+        configured: true,
+        mainBotConfigured: true,
+        conflictDisabled: true,
+        conflictDisabledAt: "2026-07-08T00:00:00.000Z",
+      });
+    });
+
+    it("answers configured: false to the owner when no bot is connected", async () => {
+      vi.mocked(getSetting).mockResolvedValue(null);
+
+      const response = await GET(new NextRequest("http://localhost"), { params: mockParams });
+
+      expect(response.status).toBe(200);
+      expect(await response.json()).toEqual({ configured: false, mainBotConfigured: true });
+    });
+
+    it.each([
+      ["a shared agent they may chat with", { isPersonal: false, ownerId: null }],
+      ["a shared agent they own", { isPersonal: false, ownerId: "member-1" }],
+    ])("refuses %s, and reads no setting for it", async (_label, overrides) => {
+      mockGetAgentWithAccess.mockResolvedValue({ ...mockAgent, ...overrides });
+
+      const response = await GET(new NextRequest("http://localhost"), { params: mockParams });
+
+      expect(response.status).toBe(403);
+      expect(getSetting).not.toHaveBeenCalled();
+    });
+  });
 });
 
 describe("POST /api/agents/[agentId]/channels/telegram", () => {
   beforeEach(() => {
     vi.clearAllMocks();
     mockRequireAdmin.mockResolvedValue(adminSession);
-    vi.mocked(db.query.agents.findFirst).mockResolvedValue(mockAgent as any);
+    mockGetAgentWithAccess.mockResolvedValue(mockAgent);
     mockValidateTelegramBotToken.mockResolvedValue({
       valid: true,
       botId: 123456,
@@ -346,7 +454,9 @@ describe("POST /api/agents/[agentId]/channels/telegram", () => {
   });
 
   it("returns 404 for non-existent agent", async () => {
-    vi.mocked(db.query.agents.findFirst).mockResolvedValueOnce(undefined as any);
+    mockGetAgentWithAccess.mockResolvedValueOnce(
+      NextResponse.json({ error: "Agent not found" }, { status: 404 })
+    );
 
     const response = await POST(makeRequest({ botToken: "123456:ABC-token" }), {
       params: mockParams,
@@ -355,6 +465,24 @@ describe("POST /api/agents/[agentId]/channels/telegram", () => {
 
     expect(response.status).toBe(404);
     expect(data.error).toBe("Agent not found");
+  });
+
+  it("forwards the read gate's refusal and connects nothing", async () => {
+    // Connecting a bot to another user's private Smithers is a write into an
+    // agent nobody can list. The gate answers before the token is validated,
+    // so the refusal costs no call to Telegram either.
+    mockGetAgentWithAccess.mockResolvedValueOnce(
+      NextResponse.json({ error: "Agent not found" }, { status: 404 })
+    );
+
+    const response = await POST(makeRequest({ botToken: "123456:ABC-token" }), {
+      params: mockParams,
+    });
+
+    expect(response.status).toBe(404);
+    expect(mockValidateTelegramBotToken).not.toHaveBeenCalled();
+    expect(setSetting).not.toHaveBeenCalled();
+    expect(appendAuditLog).not.toHaveBeenCalled();
   });
 
   it("returns 401 when not authenticated", async () => {
@@ -371,18 +499,9 @@ describe("POST /api/agents/[agentId]/channels/telegram", () => {
 
   it("returns 409 when bot token is already used by another agent", async () => {
     // Simulate another agent already using this bot (same bot ID "123456")
-    vi.mocked(db.select).mockReturnValueOnce({
-      from: vi.fn().mockReturnValue({
-        where: vi
-          .fn()
-          .mockResolvedValue([{ key: "telegram_bot_token:agent-2", value: "encrypted" }]),
-      }),
-    } as never);
-    // getSetting returns the existing agent's token with the same bot ID
-    vi.mocked(getSetting).mockImplementation(async (key: string) => {
-      if (key === "telegram_bot_token:agent-2") return "123456:OTHER-secret";
-      return null;
-    });
+    mockGetLiveTelegramBotTokens.mockResolvedValueOnce(
+      new Map([["agent-2", "123456:OTHER-secret"]])
+    );
 
     const response = await POST(makeRequest({ botToken: "123456:ABC-token" }), {
       params: mockParams,
@@ -427,17 +546,9 @@ describe("POST /api/agents/[agentId]/channels/telegram", () => {
   });
 
   it("does not probe for a polling conflict when the token is already used by another agent", async () => {
-    vi.mocked(db.select).mockReturnValueOnce({
-      from: vi.fn().mockReturnValue({
-        where: vi
-          .fn()
-          .mockResolvedValue([{ key: "telegram_bot_token:agent-2", value: "encrypted" }]),
-      }),
-    } as never);
-    vi.mocked(getSetting).mockImplementation(async (key: string) => {
-      if (key === "telegram_bot_token:agent-2") return "123456:OTHER-secret";
-      return null;
-    });
+    mockGetLiveTelegramBotTokens.mockResolvedValueOnce(
+      new Map([["agent-2", "123456:OTHER-secret"]])
+    );
 
     await POST(makeRequest({ botToken: "123456:ABC-token" }), { params: mockParams });
 
@@ -449,13 +560,7 @@ describe("POST /api/agents/[agentId]/channels/telegram", () => {
     // THIS deployment is the (only) poller. Probing getUpdates here races our
     // own poller and can false-positive with a 409, wrongly rejecting a
     // legitimate re-connect as an "another deployment" conflict. So skip it.
-    vi.mocked(db.select).mockReturnValueOnce({
-      from: vi.fn().mockReturnValue({
-        where: vi
-          .fn()
-          .mockResolvedValue([{ key: "telegram_bot_token:agent-1", value: "encrypted" }]),
-      }),
-    } as never);
+    mockGetLiveTelegramBotTokens.mockResolvedValueOnce(new Map([["agent-1", "123456:ABC-token"]]));
     vi.mocked(getSetting).mockImplementation(async (key: string) => {
       if (key === "telegram_bot_token:agent-1") return "123456:ABC-token";
       return null;
@@ -513,11 +618,10 @@ describe("POST /api/agents/[agentId]/channels/telegram", () => {
   });
 
   it("allows personal agent setup even when main bot is missing (first-time bootstrap)", async () => {
+    // The bootstrap case is the admin's OWN Smithers, which the read gate lets
+    // an owner through — the exemption survives the gate.
     mockHasMainTelegramBot.mockResolvedValueOnce(false);
-    vi.mocked(db.query.agents.findFirst).mockResolvedValueOnce({
-      ...mockAgent,
-      isPersonal: true,
-    } as any);
+    mockGetAgentWithAccess.mockResolvedValueOnce({ ...mockAgent, isPersonal: true });
 
     const response = await POST(makeRequest({ botToken: "123456:ABC-token" }), {
       params: mockParams,
@@ -528,6 +632,27 @@ describe("POST /api/agents/[agentId]/channels/telegram", () => {
     expect(data).toEqual({ botUsername: "test_bot", botId: 123456 });
     expect(mockValidateTelegramBotToken).toHaveBeenCalled();
   });
+
+  it("writes a personal agent's bot with the full config, so linked users' own routes come along", async () => {
+    // The main bot hands each linked user their own Smithers through per-peer
+    // bindings, and the allow store lets a user in only once OpenClaw routes
+    // them there. The targeted write keeps just the account-wide binding —
+    // after a reconnect or a token change every linked member would stay
+    // locked out until some unrelated change regenerated the config.
+    mockGetAgentWithAccess.mockResolvedValueOnce({ ...mockAgent, isPersonal: true });
+
+    const response = await POST(makeRequest({ botToken: "123456:ABC-token" }), {
+      params: mockParams,
+    });
+
+    expect(response.status).toBe(200);
+    expect(mockRegenerateOpenClawConfig).toHaveBeenCalledTimes(1);
+    expect(mockUpdateTelegramChannelConfig).not.toHaveBeenCalled();
+    expect(mockRecalculateTelegramAllowStores).toHaveBeenCalled();
+    expect(mockRegenerateOpenClawConfig.mock.invocationCallOrder[0]).toBeLessThan(
+      mockRecalculateTelegramAllowStores.mock.invocationCallOrder[0]
+    );
+  });
 });
 
 describe("DELETE /api/agents/[agentId]/channels/telegram", () => {
@@ -536,6 +661,7 @@ describe("DELETE /api/agents/[agentId]/channels/telegram", () => {
     mockRequireAdmin.mockResolvedValue(adminSession);
     mockGetSession.mockResolvedValue(adminSession);
     vi.mocked(db.query.agents.findFirst).mockResolvedValue(mockAgent as any);
+    mockGetAgentWithAccess.mockResolvedValue(mockAgent);
   });
 
   it("removes token, clears account store, patches config, logs audit event", async () => {
@@ -564,19 +690,77 @@ describe("DELETE /api/agents/[agentId]/channels/telegram", () => {
     );
   });
 
+  // Taking the bot out of openclaw.json is what stops it for good. A failing
+  // allow-list write must not leave the bot in the config and the removal
+  // unaudited; the next recalculation drops the account's list anyway.
+  it("removes the bot from the config and audits it when the allow-list write fails", async () => {
+    mockClearAllowStoreForAccount.mockRejectedValueOnce(
+      new Error("Request pinchy.pairing.setAllowFrom timed out")
+    );
+
+    const response = await DELETE(new NextRequest("http://localhost"), {
+      params: mockParams,
+    });
+
+    expect(response.status).toBe(200);
+    expect(mockUpdateTelegramChannelConfig).toHaveBeenCalledWith("agent-1", null);
+    expect(appendAuditLog).toHaveBeenCalledWith(
+      expect.objectContaining({ eventType: "channel.deleted", outcome: "success" })
+    );
+  });
+
+  // And the other way round: a config write that throws must not leave the
+  // bot's users on its allow list.
+  it("clears the bot's allow list even when the config write fails", async () => {
+    mockUpdateTelegramChannelConfig.mockImplementationOnce(() => {
+      throw new Error("EACCES openclaw.json");
+    });
+
+    await expect(
+      DELETE(new NextRequest("http://localhost"), { params: mockParams })
+    ).rejects.toThrow(/EACCES/);
+
+    expect(mockClearAllowStoreForAccount).toHaveBeenCalledWith("agent-1");
+  });
+
+  // The token is gone from the database by then, so the bot is disconnected as
+  // far as Pinchy is concerned. That state change belongs in the audit trail,
+  // marked failed, and the rest of the cleanup still runs.
+  it("audits the disconnect as failed when the config write fails", async () => {
+    mockUpdateTelegramChannelConfig.mockImplementationOnce(() => {
+      throw new Error("EACCES /root/.openclaw/openclaw.json");
+    });
+    mockClearTelegramLinksWithoutBot.mockResolvedValueOnce(1);
+
+    await expect(
+      DELETE(new NextRequest("http://localhost"), { params: mockParams })
+    ).rejects.toThrow(/EACCES/);
+
+    expect(appendAuditLog).toHaveBeenCalledTimes(1);
+    const entry = vi.mocked(appendAuditLog).mock.calls[0][0];
+    expect(entry).toMatchObject({
+      eventType: "channel.deleted",
+      resource: "agent:agent-1",
+      outcome: "failure",
+      error: { message: expect.any(String) },
+      detail: expect.objectContaining({ channelLinksCleared: 1 }),
+    });
+    // No file system path in the immutable audit row.
+    expect(JSON.stringify(entry)).not.toContain("/root/.openclaw");
+  });
+
   it("clears stale channel_links when the last Telegram bot is removed (#476 gap 3)", async () => {
-    // db.select().from().where() is mocked to resolve [] → no bot remains.
-    vi.mocked(db.delete).mockReturnValueOnce({
-      where: vi.fn().mockReturnValue({
-        returning: vi.fn().mockResolvedValue([{ id: "link-1" }, { id: "link-2" }]),
-      }),
-    } as any);
+    // Asked only once the token is gone: before that this bot still counts.
+    mockClearTelegramLinksWithoutBot.mockImplementationOnce(async () => {
+      expect(deleteSetting).toHaveBeenCalledWith("telegram_bot_token:agent-1");
+      return 2;
+    });
 
     const response = await DELETE(new NextRequest("http://localhost"), {
       params: mockParams,
     });
     expect(response.status).toBe(200);
-    expect(db.delete).toHaveBeenCalled();
+    expect(mockClearTelegramLinksWithoutBot).toHaveBeenCalledWith(db);
 
     // The org-wide wipe count must be visible on the existing channel.deleted
     // audit row (#476 gap 3 hardening) — a normal member disconnecting their
@@ -592,12 +776,8 @@ describe("DELETE /api/agents/[agentId]/channels/telegram", () => {
     );
   });
 
-  it("does not clear channel_links when other Telegram bots remain (#476 gap 3)", async () => {
-    vi.mocked(db.select).mockReturnValueOnce({
-      from: vi.fn().mockReturnValue({
-        where: vi.fn().mockResolvedValue([{ key: "telegram_bot_token:other" }]),
-      }),
-    } as any);
+  it("records 0 unlinked accounts while other Telegram bots remain (#476 gap 3)", async () => {
+    mockClearTelegramLinksWithoutBot.mockResolvedValueOnce(0);
 
     const response = await DELETE(new NextRequest("http://localhost"), {
       params: mockParams,
@@ -615,11 +795,11 @@ describe("DELETE /api/agents/[agentId]/channels/telegram", () => {
   });
 
   it("allows an admin to disconnect a personal agent's bot (#476 gap 2)", async () => {
-    vi.mocked(db.query.agents.findFirst).mockResolvedValueOnce({
+    mockGetAgentWithAccess.mockResolvedValueOnce({
       ...mockAgent,
       isPersonal: true,
       ownerId: "someone-else",
-    } as any);
+    });
 
     const response = await DELETE(new NextRequest("http://localhost"), {
       params: mockParams,
@@ -629,11 +809,11 @@ describe("DELETE /api/agents/[agentId]/channels/telegram", () => {
   });
 
   it("allows a personal agent's owner (non-admin) to disconnect their own bot (#476 gap 2)", async () => {
-    vi.mocked(db.query.agents.findFirst).mockResolvedValueOnce({
+    mockGetAgentWithAccess.mockResolvedValueOnce({
       ...mockAgent,
       isPersonal: true,
       ownerId: "user-2",
-    } as any);
+    });
     mockGetSession.mockResolvedValueOnce({
       user: { id: "user-2", role: "member" },
     });
@@ -645,12 +825,15 @@ describe("DELETE /api/agents/[agentId]/channels/telegram", () => {
     expect(deleteSetting).toHaveBeenCalledWith("telegram_bot_token:agent-1");
   });
 
-  it("forbids a non-admin who is not the personal agent's owner (#476 gap 2)", async () => {
-    vi.mocked(db.query.agents.findFirst).mockResolvedValueOnce({
-      ...mockAgent,
-      isPersonal: true,
-      ownerId: "user-2",
-    } as any);
+  it("forwards the read gate's refusal instead of answering 403 itself (#476 gap 2)", async () => {
+    // The real case behind this mock is a member aiming at someone else's
+    // personal agent. The route used to look the agent up on its own — 404 when
+    // the row was missing, 403 here — which confirmed to any logged-in member
+    // that the id was real, for agents nobody can list. Now the read gate
+    // answers first and the route never gets to disagree with it.
+    mockGetAgentWithAccess.mockResolvedValueOnce(
+      NextResponse.json({ error: "Agent not found" }, { status: 404 })
+    );
     mockGetSession.mockResolvedValueOnce({
       user: { id: "user-3", role: "member" },
     });
@@ -658,15 +841,19 @@ describe("DELETE /api/agents/[agentId]/channels/telegram", () => {
     const response = await DELETE(new NextRequest("http://localhost"), {
       params: mockParams,
     });
-    expect(response.status).toBe(403);
+    expect(response.status).toBe(404);
+    expect((await response.json()).error).toBe("Agent not found");
     expect(deleteSetting).not.toHaveBeenCalled();
   });
 
   it("forbids a non-admin from disconnecting a shared agent's bot (#476 gap 2)", async () => {
-    vi.mocked(db.query.agents.findFirst).mockResolvedValueOnce({
+    // 403 survives here, and this is the case it was chosen for: the read gate
+    // let the caller through, so they can see this agent — being told they may
+    // not disconnect it reveals nothing they did not already know.
+    mockGetAgentWithAccess.mockResolvedValueOnce({
       ...mockAgent,
       isPersonal: false,
-    } as any);
+    });
     mockGetSession.mockResolvedValueOnce({
       user: { id: "user-3", role: "member" },
     });
@@ -679,7 +866,9 @@ describe("DELETE /api/agents/[agentId]/channels/telegram", () => {
   });
 
   it("returns 404 for non-existent agent", async () => {
-    vi.mocked(db.query.agents.findFirst).mockResolvedValueOnce(undefined as any);
+    mockGetAgentWithAccess.mockResolvedValueOnce(
+      NextResponse.json({ error: "Agent not found" }, { status: 404 })
+    );
 
     const response = await DELETE(new NextRequest("http://localhost"), {
       params: mockParams,

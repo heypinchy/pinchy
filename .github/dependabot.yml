@@ -1,7 +1,11 @@
 version: 2
 updates:
   - package-ecosystem: github-actions
-    directory: /
+    # `/` alone reads .github/workflows only; the composite actions under
+    # .github/actions pin setup-node and cache too and would otherwise drift.
+    directories:
+      - /
+      - /.github/actions/*
     schedule:
       interval: weekly
       day: monday

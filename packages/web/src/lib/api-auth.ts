@@ -3,6 +3,16 @@ import { headers } from "next/headers";
 import { getSession, auth, type Session } from "@/lib/auth";
 import { extractScopes, type ApiKeyScope } from "@/lib/api-key-scopes";
 import { appendAuditLog, safeAuditPath } from "@/lib/audit";
+import { looksLikeApiKey } from "@/lib/api-key-format";
+import { CLIENT_IP_HEADER } from "@/server/client-ip";
+import {
+  tryAcquireApiKeySlot,
+  claimApiKeyRateLimitAuditSlot,
+  API_KEY_RATE_LIMIT_WINDOW_MS,
+  tryAcquireInvalidApiKeyIpSlot,
+  claimInvalidApiKeyRateLimitAuditSlot,
+  INVALID_API_KEY_RATE_LIMIT_WINDOW_MS,
+} from "@/lib/api-key-rate-limiter";
 
 /**
  * Standardized API auth error responses. Use these instead of inline
@@ -10,6 +20,11 @@ import { appendAuditLog, safeAuditPath } from "@/lib/audit";
  */
 const unauthorized = () => NextResponse.json({ error: "Unauthorized" }, { status: 401 });
 const forbidden = () => NextResponse.json({ error: "Forbidden" }, { status: 403 });
+const tooManyRequests = (retryAfterSeconds: number) =>
+  NextResponse.json(
+    { error: "Too many requests" },
+    { status: 429, headers: { "Retry-After": String(retryAfterSeconds) } }
+  );
 
 /**
  * Check auth + admin role for API routes.
@@ -120,6 +135,52 @@ function readApiKey(req: NextRequest): string | null {
   return req.headers.get("x-api-key");
 }
 
+/** Bucket key for a caller with no usable `x-forwarded-for` value at all. */
+const UNKNOWN_CLIENT_IP = "unknown";
+
+/**
+ * The caller's address, used ONLY to bucket the invalid-key-attempt limiter
+ * below (`tryAcquireInvalidApiKeyIpSlot`) — never for anything that needs
+ * strong identity. `NextRequest` carries no `.ip` (removed after Next 13.4),
+ * so it has to come from a header either way.
+ *
+ * `CLIENT_IP_HEADER` is the answer `server.ts` already worked out for this
+ * request, and it is the one to read: it is stamped on every request the HTTP
+ * server handles, it discards any inbound copy, and it resolves the forwarded
+ * chain right-to-left against the trusted-proxy list rather than believing a
+ * hop the sender chose (#825). Reading `x-forwarded-for` here a second time,
+ * with a second rule, is how two call sites end up disagreeing about who a
+ * request is — see the module docstring in `@/server/client-ip`.
+ *
+ * The `x-forwarded-for` branch is the fallback for a request that never passed
+ * that stamp — a route invoked directly by a test, or any future entry point
+ * that is not our HTTP server. It takes the LAST hop, not the first: a proxy
+ * that appends (Caddy's `reverse_proxy`, nginx's `$proxy_add_x_forwarded_for`)
+ * leaves any attacker-supplied prefix in place and vouches only for the tail.
+ * That is the opposite end from `publicHopOf` in `@/server/forwarded-host`,
+ * which reads the FIRST hop of `x-forwarded-host` — that header answers "what
+ * did the browser address", this one answers "who do we trust to bucket on".
+ *
+ * A caller with neither header buckets into one fixed key rather than going
+ * unlimited. That bounds a misconfigured deployment, not an adversarial one,
+ * and two things still bind regardless: the tracked-bucket cap in
+ * `tryAcquireInvalidApiKeyIpSlot`, which fails closed rather than growing, and
+ * the `auth.rate_limited` audit window, which is global. Nothing here is a
+ * substitute for a limiter in the proxy.
+ */
+function readClientIp(req: NextRequest): string {
+  const stamped = req.headers.get(CLIENT_IP_HEADER);
+  if (stamped) return stamped;
+
+  const header = req.headers.get("x-forwarded-for");
+  if (!header) return UNKNOWN_CLIENT_IP;
+  const hops = header
+    .split(",")
+    .map((hop) => hop.trim())
+    .filter(Boolean);
+  return hops.length > 0 ? hops[hops.length - 1] : UNKNOWN_CLIENT_IP;
+}
+
 /**
  * One `auth.scope_denied` row per key per minute, with the attempts it stood
  * in for counted on the next row rather than dropped.
@@ -166,17 +227,107 @@ function claimScopeDenialSlot(keyId: string, now: number): { write: boolean; sup
 }
 
 /**
+ * Denies an unauthenticated attempt — no key header, or a key that failed
+ * verification (unknown, expired, disabled, revoked). Ordinarily 401
+ * (unchanged), UNLESS the caller's IP has exhausted its invalid-attempt
+ * budget (#1086 — `@/lib/api-key-rate-limiter`), in which case it's 429
+ * instead: brute-force / key-guessing protection, since the apiKey plugin's
+ * own limiter is off (`@/lib/auth`) and Better Auth's general limiter never
+ * applies here (verifyApiKey bypasses its router).
+ *
+ * A plain invalid attempt stays unaudited, same as always: anyone on the
+ * internet can present a garbage key, so auditing every one would hand an
+ * unauthenticated attacker an unbounded write into the audit table. Once
+ * the caller is actually THROTTLED, the write is no longer unbounded — one
+ * row per window across the whole path, the shape `claimHostBlockSlot`
+ * (`@/server/host-check`) uses for the same reason. Deliberately not one row
+ * per IP even now that the address is resolved rather than caller-supplied
+ * (#825): a botnet still has as many addresses as it has hosts, and the point
+ * of the window is a ceiling on writes an unauthenticated caller can cause.
+ */
+async function denyInvalidApiKeyAttempt(req: NextRequest): Promise<NextResponse> {
+  const ip = readClientIp(req);
+  const now = Date.now();
+  if (tryAcquireInvalidApiKeyIpSlot(ip, now)) {
+    return unauthorized();
+  }
+
+  const slot = claimInvalidApiKeyRateLimitAuditSlot(now);
+  if (slot.write) {
+    try {
+      await appendAuditLog({
+        actorType: "system",
+        actorId: "system",
+        eventType: "auth.rate_limited",
+        outcome: "failure",
+        detail: {
+          reason: "invalid_api_key",
+          remoteAddress: ip,
+          path: safeAuditPath(new URL(req.url).pathname),
+          ...(slot.suppressed > 0 ? { suppressedSinceLastEntry: slot.suppressed } : {}),
+        },
+      });
+    } catch {
+      // Don't let a broken audit DB turn a clean 429 into a 500.
+    }
+  }
+  return tooManyRequests(INVALID_API_KEY_RATE_LIMIT_WINDOW_MS / 1000);
+}
+
+/**
+ * Denies a verified key that has exhausted its own request budget (#1086)
+ * — the Pinchy-side replacement for the apiKey plugin's own limiter, off
+ * because its 10-req/24h default would throttle a legitimately busy CI
+ * pipeline or provisioning script (see `@/lib/auth`). 429, with the same
+ * bounded-audit shape as the scope-denial slot: one row per key per window.
+ */
+async function denyApiKeyRateLimited(
+  req: NextRequest,
+  key: { id: string; name?: string | null }
+): Promise<NextResponse> {
+  const now = Date.now();
+  const slot = claimApiKeyRateLimitAuditSlot(key.id, now);
+  if (slot.write) {
+    try {
+      await appendAuditLog({
+        actorType: "api_key",
+        actorId: key.id,
+        eventType: "auth.rate_limited",
+        outcome: "failure",
+        detail: {
+          apiKey: { id: key.id, name: key.name ?? "" },
+          reason: "api_key",
+          path: safeAuditPath(new URL(req.url).pathname),
+          ...(slot.suppressed > 0 ? { suppressedSinceLastEntry: slot.suppressed } : {}),
+        },
+      });
+    } catch {
+      // Don't let a broken audit DB turn a clean 429 into a 500.
+    }
+  }
+  return tooManyRequests(API_KEY_RATE_LIMIT_WINDOW_MS / 1000);
+}
+
+/**
  * Wraps a route handler behind API-key authentication + scope authorization.
  * Programmatic clients (Agent Provisioning API, #572) present a `pinchy_`
  * key instead of a session cookie.
  *
  * Fail-closed on every path — the handler runs only for a verified key that
  * holds *all* `required` scopes:
- *   - no key header                     → 401 Unauthorized
+ *   - no key header                     → 401 Unauthorized (429 if the
+ *     caller's IP has exhausted its invalid-attempt budget, #1086)
  *   - key fails verification / no key   → 401 Unauthorized (covers a revoked,
- *     expired or disabled key: the plugin reports those as `valid: false`)
+ *     expired or disabled key: the plugin reports those as `valid: false`;
+ *     same 429 fallback as above)
  *   - `verifyApiKey` unexpectedly throws → 401 Unauthorized (never open)
+ *   - key has exhausted its own request budget → 429 Too Many Requests,
+ *     bounded-audited (#1086)
  *   - missing a required scope          → 403 Forbidden, audited
+ *
+ * A 429 from either limiter carries a `Retry-After` header naming the
+ * window in seconds. See `@/lib/api-key-rate-limiter` for the limits
+ * themselves and why they're two independent limiters.
  *
  * On success the handler is called with an `ApiKeyContext` describing the
  * caller. Scope authorization only; routes still audit their own actions.
@@ -192,14 +343,32 @@ export function withApiKey<C = unknown>(
 ) {
   return async (req: NextRequest, ctx: C): Promise<NextResponse> => {
     const key = readApiKey(req);
-    if (!key) return unauthorized();
+    if (!key) return denyInvalidApiKeyAttempt(req);
+
+    // Cheap shape check before the expensive one. `verifyApiKey` below hashes
+    // the candidate and does a database lookup, and it runs BEFORE the
+    // invalid-attempt limiter gets to say anything — so that limiter bounds
+    // the 429s and the audit rows, not the work. Without this line every
+    // sprayed `sk-live-…` bought a hash and a round trip, budget or no budget.
+    //
+    // Routed through `denyInvalidApiKeyAttempt` rather than a bare 401 on
+    // purpose: skipping verification must not also skip the accounting, or a
+    // wrongly shaped key would be the one attempt that never trips the per-IP
+    // limiter. Same response, same audit trail — just no round trip.
+    if (!looksLikeApiKey(key)) return denyInvalidApiKeyAttempt(req);
 
     // Fail closed: `verifyApiKey` catches internally today, but a malformed
     // input or a future plugin version must never fall through as
     // authenticated. `.catch(() => null)` collapses any throw to a denial.
     const res = await auth.api.verifyApiKey({ body: { key } }).catch(() => null);
-    // Deliberately NOT audited — see the scope denial below for why.
-    if (!res?.valid || !res.key) return unauthorized();
+    if (!res?.valid || !res.key) return denyInvalidApiKeyAttempt(req);
+
+    // Per-key volume cap (#1086), checked before scope authorization so a
+    // busy or compromised key's blast radius is bounded regardless of what
+    // it's scoped for.
+    if (!tryAcquireApiKeySlot(res.key.id, Date.now())) {
+      return denyApiKeyRateLimited(req, res.key);
+    }
 
     const scopes = extractScopes(res.key.permissions);
     if (!required.every((s) => scopes.includes(s))) {

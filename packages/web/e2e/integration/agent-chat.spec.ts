@@ -297,7 +297,7 @@ test.describe("Plugin behavior — pinchy-context", () => {
 // ── Plugin behavior: pinchy-files ────────────────────────────────────────────
 // Proves pinchy-files loaded correctly and registerTool() worked end-to-end.
 //
-// Reuses the existing Smithers agent (already has its workspace + auth-profiles
+// Reuses the existing Smithers agent (already has its workspace + agent
 // directory created by the setup wizard) and temporarily grants it
 // pinchy_ls / pinchy_read plus a /data allow-list via PATCH. Creating a brand
 // new agent here would hit EACCES because the integration suite bind-mounts
@@ -576,9 +576,10 @@ test.describe.serial("Plugin behavior — pinchy-knowledge", () => {
 // `allowedTools.includes("pinchy_write")` alone (build.ts:579-606), and
 // pinchy_generate_file's own registerTool context (index.ts) requires a
 // `.../workbench` write path to exist before the tool becomes available at
-// all. OpenClaw's per-agent `tools.allow` is the SAME manifest-derived
-// superset for every agent (tool-registry.ts computeAllowedTools), so
-// pinchy_generate_file never needs to appear in allowedTools itself.
+// all. OpenClaw's per-agent `tools.allow` names every Pinchy plugin tool for
+// every agent (tool-registry.ts computeAllowedTools — only the memory built-ins
+// vary, on the `pinchy_memory` grant), so pinchy_generate_file never needs to
+// appear in allowedTools itself.
 test.describe.serial("Plugin behavior — pinchy-files generate_file", () => {
   let agentId: string;
 
@@ -637,7 +638,7 @@ test.describe.serial("Plugin behavior — pinchy-files generate_file", () => {
   test("pinchy_generate_file dispatches, succeeds, and the file downloads via the #703 delivery route", async ({
     page,
   }, testInfo) => {
-    testInfo.setTimeout(180_000);
+    testInfo.setTimeout(300_000);
     await login(page);
 
     await page.goto(`/chat/${agentId}`);
@@ -696,5 +697,167 @@ test.describe.serial("Plugin behavior — pinchy-files generate_file", () => {
       await new Promise((r) => setTimeout(r, 500));
     }
     expect(downloadOk).toBe(true);
+
+    // The chip itself (#1298): a CSV has no viewer, so the chip must be the
+    // download — and the model's `MEDIA:<path>` line must not reach the reply.
+    // Checked live, then again after a reload, where the text comes from
+    // history and the chip from the delivery grant.
+    for (const phase of ["live", "reload"] as const) {
+      if (phase === "reload") await page.reload();
+      const chip = page.getByRole("link", { name: "Download e2e-export.csv" });
+      await expect(chip, phase).toBeVisible({ timeout: 30_000 });
+      await expect(chip, phase).toHaveAttribute(
+        "href",
+        `/api/agents/${agentId}/artifacts/e2e-export.csv`
+      );
+      await expect(page.getByText("File generated: coverage probe complete."), phase).toBeVisible();
+      await expect(page.getByText("MEDIA:", { exact: false }), phase).toHaveCount(0);
+      const [download] = await Promise.all([page.waitForEvent("download"), chip.click()]);
+      expect(download.suggestedFilename(), phase).toBe("e2e-export.csv");
+    }
+  });
+});
+
+// ── Plugin behavior: pinchy-approvals ────────────────────────────────────────
+// Proves the pinchy-approvals before_tool_call gate loaded and enforces the
+// per-agent confirmation policy end-to-end: a tool an admin marked as
+// "require confirmation" is BLOCKED (no tool.<name> dispatch) and instead
+// produces an approval.requested record; the acting user can then approve it
+// via the decision route (approval.granted). Mirrors the pinchy-files probe:
+// gate pinchy_ls on Smithers, trigger it, assert the audit lifecycle.
+test.describe("Plugin behavior — pinchy-approvals", () => {
+  test("a gated tool is blocked into an approval request the user can grant", async ({ page }) => {
+    await login(page);
+    const agentId = await getSmithersAgentId(page);
+
+    const beforeRes = await page.request.get(`/api/agents/${agentId}`);
+    expect(beforeRes.status()).toBe(200);
+    const before = (await beforeRes.json()) as {
+      pluginConfig: Record<string, unknown> | null;
+    };
+    const originalPluginConfig = before.pluginConfig ?? null;
+
+    // Gate an existing Smithers tool via a pluginConfig-ONLY patch. Smithers is a
+    // personal agent — the route blocks `allowedTools` changes on personal agents,
+    // but a pluginConfig change is allowed. pinchy_save_user_context is already in
+    // Smithers' default tools (the pinchy-context probe above proves it dispatches),
+    // so no allowedTools change and no agent creation is needed. Restored in the
+    // finally block below.
+    const patchRes = await page.request.patch(`/api/agents/${agentId}`, {
+      data: {
+        pluginConfig: {
+          ...(originalPluginConfig ?? {}),
+          "pinchy-approvals": { confirmTools: ["pinchy_save_user_context"] },
+        },
+      },
+    });
+    expect(patchRes.status(), await patchRes.text()).toBe(200);
+
+    try {
+      await waitForOpenClawConnected(page);
+      await page.goto(`/chat/${agentId}`);
+      await expect(page).toHaveURL(`/chat/${agentId}`, { timeout: 10000 });
+
+      const input = page.getByPlaceholder(/send a message/i);
+      await expect(input).toBeVisible({ timeout: 10000 });
+      await input.fill(`${FAKE_OLLAMA_CONTEXT_SAVE_USER_TOOL_TRIGGER}: save my context`);
+      await input.press("Enter");
+
+      // The gate blocks the call and records approval.requested for this agent.
+      const requested = await pollAuditForEvent(page, {
+        eventType: "approval.requested",
+        predicate: (e) => {
+          const detail = e.detail as { toolName?: string; request?: { id?: string } } | null;
+          return (
+            detail?.toolName === "pinchy_save_user_context" &&
+            typeof detail?.request?.id === "string"
+          );
+        },
+        deadlineMs: 30000,
+      });
+      const requestId = (requested.detail as { request: { id: string } }).request.id;
+
+      // The acting user grants their own pending confirmation — immediately,
+      // and deliberately so. `approval.requested` is written from inside
+      // gate-check, so this decision can reach the route before OpenClaw's
+      // approval broadcast reaches Pinchy. Do not "stabilise" this by waiting
+      // first: that window is the thing under test, and closing it is the
+      // route's job (`awaitApprovalLink`), not the test's.
+      const decision = await page.request.post(`/api/approvals/${requestId}/decision`, {
+        data: { decision: "approve" },
+      });
+      // Assert the ROUTE'S OWN ANSWER first, and compare it WHOLE.
+      //
+      // The route already knows why a decision did not reach the parked call —
+      // it puts `resumeError` in this body, one sentence per branch
+      // (nothing-waiting / refused / unreachable). This probe used to throw
+      // that response away and assert only the audit row's `outcome`, so its
+      // one live failure read
+      //
+      //     Expected: "success"   Received: "failure"
+      //
+      // and named none of the three. Diagnosing it took the CI gateway log,
+      // which is only dumped on failure — so even the comparison against a
+      // green run was worthless, because that run had captured nothing.
+      //
+      // The matcher is the load-bearing part, and `toMatchObject` is the wrong
+      // one: it prints the RECEIVED object pruned to the expected keys, so an
+      // unexpected `resumeError` never reaches the diff and the failure still
+      // reads `resumed: false` and stops there — the same silence, one level
+      // down. `toEqual` prints the body as it came, which is the whole point.
+      // The status is asserted off the raw text because a non-200 body is
+      // `{ error }` and need not be JSON at all.
+      const decisionBody = await decision.text();
+      expect(decision.status(), decisionBody).toBe(200);
+      expect(JSON.parse(decisionBody)).toEqual({ ok: true, status: "approved", resumed: true });
+
+      // The decision is recorded as approval.granted — and `resumed` says it
+      // reached the parked call. Asserting only that the row exists would pass
+      // just as happily over a run that stays parked until it times out, which
+      // is the failure #1132 is about.
+      const granted = await pollAuditForEvent(page, {
+        eventType: "approval.granted",
+        predicate: (e) => e.resource === `approval:${requestId}`,
+        deadlineMs: 15000,
+      });
+      // Same reasoning, same matcher. Named fields rather than the whole detail
+      // here, because that object also carries the request, agent, requester,
+      // approver, tool name and args digest — values this probe has no business
+      // pinning. The three below are the ones the route writes when a resume
+      // did not happen, and `toEqual` ignores a key whose value is undefined,
+      // so the happy path matches the two-field expectation while a red run
+      // prints the reason.
+      const grantedDetail = granted.detail as {
+        resumed?: boolean;
+        resumeReason?: string;
+        resumeDetail?: string;
+      };
+      expect({
+        outcome: granted.outcome,
+        resumed: grantedDetail.resumed,
+        resumeReason: grantedDetail.resumeReason,
+        resumeDetail: grantedDetail.resumeDetail,
+      }).toEqual({ outcome: "success", resumed: true });
+
+      // The runtime reports back that it let the call through…
+      await pollAuditForEvent(page, {
+        eventType: "approval.consumed",
+        predicate: (e) => e.resource === `approval:${requestId}`,
+        deadlineMs: 20000,
+      });
+
+      // …and the tool actually runs, in the same turn, with nobody prompting
+      // the agent again. This is the whole feature: everything above is
+      // bookkeeping about a call that either resumes or does not.
+      await pollAuditForTool(page, {
+        toolName: "pinchy_save_user_context",
+        agentId,
+        deadlineMs: 30000,
+      });
+    } finally {
+      await page.request.patch(`/api/agents/${agentId}`, {
+        data: { pluginConfig: originalPluginConfig },
+      });
+    }
   });
 });

@@ -14,9 +14,12 @@ import {
   enqueueIndexJob,
   finishIndexJob,
   getLatestIndexJobForAgent,
+  getLatestPlannedIndexJobForAgent,
   recordIndexJobProgress,
+  recordIndexJobFolderPlan,
   requeueOrphanedIndexJobs,
 } from "@/lib/knowledge/index-jobs";
+import { OFFICE_ARTIFACT_FORMAT_VERSION } from "@/lib/knowledge/office-artifacts";
 
 const ORG_ID = "org-index-jobs-test";
 
@@ -26,6 +29,21 @@ async function makeAgent(name = "Smithers") {
     .values({ name, model: "test-model", greetingMessage: "Hi" })
     .returning();
   return agent;
+}
+
+/** Matches a Postgres constraint violation by name, wherever the driver put it. */
+function violates(pattern: RegExp) {
+  return (err: unknown) => {
+    const e = err as {
+      message?: unknown;
+      cause?: { message?: unknown; constraint?: unknown };
+      constraint?: unknown;
+    };
+    const text = [e?.message, e?.cause?.message, e?.cause?.constraint, e?.constraint]
+      .filter((v): v is string => typeof v === "string")
+      .join(" ");
+    return pattern.test(text);
+  };
 }
 
 function enqueueArgs(
@@ -64,6 +82,49 @@ describe("kb index job store", () => {
     expect(result.job.processed).toBe(0);
     expect(result.job.total).toBeNull();
     expect(result.job.startedAt).toBeNull();
+  });
+
+  // An admin's click is the default: every job that existed before the nightly
+  // schedule was one, and the column's default says so for those rows too.
+  it("records a job as manual unless the caller says otherwise", async () => {
+    const agent = await makeAgent();
+
+    const { job } = await enqueueIndexJob(enqueueArgs(agent.id));
+
+    expect(job.trigger).toBe("manual");
+    expect(job.sweepId).toBeNull();
+  });
+
+  // The nightly sweep queues one job per agent; the sweep id is what ties them
+  // back together, and what keeps a restarted scheduler from queueing an agent
+  // twice for the same night.
+  it("records a scheduled job with the sweep it belongs to", async () => {
+    const agent = await makeAgent();
+    const sweepId = "6f1c2b64-6c3e-4a2f-9c19-5c1d3a1f2e77";
+
+    const { job } = await enqueueIndexJob(
+      enqueueArgs(agent.id, { requestedBy: "kb-index-scheduler", trigger: "scheduled", sweepId })
+    );
+
+    expect(job.trigger).toBe("scheduled");
+    expect(job.sweepId).toBe(sweepId);
+  });
+
+  // Asserted by constraint name, not by "it threw": an insert into a column
+  // that does not exist throws too, and would pass a bare toThrow().
+  it("refuses a trigger the schema does not know", async () => {
+    const agent = await makeAgent();
+
+    await expect(
+      db.insert(kbIndexJobs).values({
+        orgId: ORG_ID,
+        agentId: agent.id,
+        agentName: "Smithers",
+        requestedBy: "admin-1",
+        paths: ["/data/hr"],
+        trigger: "cron" as never,
+      })
+    ).rejects.toSatisfy(violates(/kb_index_jobs_trigger_check/));
   });
 
   // The index is corpus-wide and embedding is CPU-bound on a 1.5-core
@@ -189,6 +250,24 @@ describe("kb index job store", () => {
     expect(latest?.finishedAt).toBeInstanceOf(Date);
   });
 
+  // The rules the run converted Office documents under. A run finished under
+  // earlier rules converted nothing under these, so it is no reason to leave
+  // its folders' superseded documents for a day (office-format-upgrade.ts).
+  it("records the Office artifact format the run converted under", async () => {
+    const agent = await makeAgent();
+    await enqueueIndexJob(enqueueArgs(agent.id));
+    const job = await claimNextIndexJob();
+    expect(job?.artifactFormatVersion).toBeNull();
+
+    await finishIndexJob(job!.id, {
+      outcome: "succeeded",
+      counts: { indexed: 1, skipped: 0, removed: 0, unsearchable: 0, failed: 0, archived: 0 },
+    });
+
+    const latest = await getLatestIndexJobForAgent(agent.id);
+    expect(latest?.artifactFormatVersion).toBe(OFFICE_ARTIFACT_FORMAT_VERSION);
+  });
+
   // A systemic failure (embedding endpoint down) still processed some files
   // before it died. Those counts are the operator's only evidence of how far
   // the run got, so a failure must not throw them away.
@@ -225,6 +304,7 @@ describe("kb index job store", () => {
       totalBytes: 42_000_000,
       counts: { ...zeroCounts(), indexed: 30 },
     });
+    await recordIndexJobFolderPlan(job!.id, [{ folder: "/data/hr", files: 42 }]);
 
     const requeued = await requeueOrphanedIndexJobs();
 
@@ -241,6 +321,8 @@ describe("kb index job store", () => {
     // re-derived yet would put the progress bar somewhere it has not been.
     expect(latest).toMatchObject({ processedBytes: 0, totalBytes: null });
     expect(latest?.counts).toBeNull();
+    // The plan goes too: the resumed run re-discovers, and its queue may differ.
+    expect(latest?.folderPlan).toBeNull();
     expect(await claimNextIndexJob()).not.toBeNull();
   });
 
@@ -265,6 +347,27 @@ describe("kb index job store", () => {
 
     expect((await getLatestIndexJobForAgent(agent.id))?.id).toBe(second.job.id);
     expect(await getLatestIndexJobForAgent(other.id)).toBeNull();
+  });
+});
+
+describe("getLatestPlannedIndexJobForAgent", () => {
+  beforeEach(async () => {
+    await db.delete(kbIndexJobs);
+  });
+
+  // A pending job has no plan yet; the folder counts then come from the run before.
+  it("skips a newer job that has not recorded a plan", async () => {
+    const agent = await makeAgent();
+    await enqueueIndexJob(enqueueArgs(agent.id));
+    const first = await claimNextIndexJob();
+    await recordIndexJobFolderPlan(first!.id, [{ folder: "/data/hr", files: 3 }]);
+    await finishIndexJob(first!.id, { outcome: "succeeded", counts: zeroCounts() });
+    await enqueueIndexJob(enqueueArgs(agent.id));
+
+    const planned = await getLatestPlannedIndexJobForAgent(agent.id);
+
+    expect(planned?.id).toBe(first!.id);
+    expect(planned?.folderPlan).toEqual([{ folder: "/data/hr", files: 3 }]);
   });
 });
 

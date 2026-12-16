@@ -19,6 +19,11 @@
  * option. The build was green, the anchors were fine, and 41 of 69 live pages
  * were unreadable.
  *
+ * And for `check:diagrams` (`check-rendered-diagrams.mjs`): the astro 7 upgrade
+ * (#851) shipped the architecture diagram as a block of raw Mermaid source,
+ * because the Mermaid plugin hooked a remark pipeline astro 7 no longer runs.
+ * Build green, anchors fine, tables fine.
+ *
  * All of which holds only as long as four things stay true per check, and each
  * of them can be undone while every check stays green:
  *   1. docs/package.json keeps declaring the script,
@@ -39,9 +44,25 @@
 const BUILT_OUTPUT_CHECKS = [
   { script: "check:anchors", file: "check-anchors.mjs" },
   { script: "check:rendered", file: "check-rendered-tables.mjs" },
+  { script: "check:llms", file: "check-llms-txt.mjs" },
+  { script: "check:diagrams", file: "check-rendered-diagrams.mjs" },
 ];
 const BUILD_COMMAND = "cd docs && pnpm build";
 const checkCommand = (script) => `cd docs && pnpm ${script}`;
+
+/**
+ * `llms.txt` / `llms-full.txt` are GENERATED into dist/ by the build itself
+ * (#1080) — they are the AI-crawler view of the docs, and as committed files
+ * they went months stale describing a Pinchy that no longer existed.
+ *
+ * The generator has to run inside the build for two reasons: dist/ must exist
+ * to write into, and the source tree only carries injected %%PINCHY_VERSION%%
+ * values until the build's restore step. Dropping it from the build script
+ * would leave the published site with no llms.txt at all — which
+ * `check:llms` does catch, but by then the reader is looking at a missing file
+ * rather than at the line that stopped producing it.
+ */
+const GENERATOR_FILE = "generate-llms-txt.mjs";
 
 /**
  * The checkers' unit tests. The glob is pinned rather than the file list: a
@@ -72,6 +93,15 @@ export function validateDocsPackage(pkg) {
     } else if (!script.includes(file)) {
       problems.push(`"${name}" must run scripts/${file} (got "${script}")`);
     }
+  }
+
+  const buildScript = scripts.build;
+  if (typeof buildScript !== "string") {
+    problems.push(`docs/package.json needs a "build" script`);
+  } else if (!buildScript.includes(GENERATOR_FILE)) {
+    problems.push(
+      `"build" must run scripts/${GENERATOR_FILE} — llms.txt is generated, not committed (got "${buildScript}")`,
+    );
   }
 
   const testScript = scripts[TEST_SCRIPT];

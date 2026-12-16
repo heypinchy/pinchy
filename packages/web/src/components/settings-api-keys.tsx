@@ -33,8 +33,8 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Checkbox } from "@/components/ui/checkbox";
 import { toast } from "sonner";
-import { apiGet, apiPost, apiDelete, ApiError } from "@/lib/api-client";
-import { useCopyToClipboard } from "@/hooks/use-copy-to-clipboard";
+import { apiGet, apiPost, apiDelete, errorMessage, extractFieldErrors } from "@/lib/api-client";
+import { CopyField } from "@/components/copy-field";
 import { API_KEY_SCOPES, type ApiKeyScope } from "@/lib/api-key-scopes";
 import type { CreateApiKeyInput } from "@/lib/schemas/api-keys";
 
@@ -58,8 +58,8 @@ function scopeLabel(scope: ApiKeyScope): string {
  * and keeps working after this person leaves, which is exactly why the column
  * exists: it's how an admin answers "whose key is this, and do we rotate it
  * now they're gone?" `name` is a snapshot (so it survives their user row
- * being deleted); `active` is resolved live and is false once they're banned
- * or gone.
+ * being deleted); `active` is resolved live and is false once they're banned,
+ * demoted from admin, or gone.
  */
 interface ApiKeyCreator {
   id: string;
@@ -108,7 +108,6 @@ export function SettingsApiKeys() {
   // masked `start`), never persisted, never re-fetched — cleared the moment
   // the modal closes (see the Dialog's onOpenChange below).
   const [newKey, setNewKey] = useState<CreatedApiKey | null>(null);
-  const { isCopied, copy } = useCopyToClipboard();
 
   // Form state
   const [formName, setFormName] = useState("");
@@ -130,7 +129,7 @@ export function SettingsApiKeys() {
       // issues a "replacement" has just added a second live org credential
       // while the first is still valid and unlisted.
       setLoadError(true);
-      toast.error(e instanceof ApiError ? e.message : "Failed to load API keys");
+      toast.error(errorMessage(e, "Failed to load API keys"));
     } finally {
       setLoading(false);
     }
@@ -149,24 +148,6 @@ export function SettingsApiKeys() {
       cancelled = true;
     };
   }, [fetchKeys]);
-
-  /**
-   * Pulls Zod's flattened fieldErrors out of an ApiError (if present) and
-   * returns a flat `{ fieldName: message }` map. Returns null when the error
-   * is not a structured field-level validation failure — caller should fall
-   * back to a toast in that case. (Same helper as settings-groups.tsx.)
-   */
-  function extractFieldErrors(e: unknown): Record<string, string> | null {
-    if (!(e instanceof ApiError) || !e.details) return null;
-    const details = e.details as { fieldErrors?: Record<string, string[]> };
-    const fe = details.fieldErrors;
-    if (!fe || typeof fe !== "object") return null;
-    const flat: Record<string, string> = {};
-    for (const [field, messages] of Object.entries(fe)) {
-      if (Array.isArray(messages) && messages.length > 0) flat[field] = messages[0];
-    }
-    return Object.keys(flat).length > 0 ? flat : null;
-  }
 
   function openCreateDialog() {
     setFormName("");
@@ -207,7 +188,7 @@ export function SettingsApiKeys() {
         setFieldErrors(fe);
         return;
       }
-      toast.error(e instanceof ApiError ? e.message : "Failed to create API key");
+      toast.error(errorMessage(e, "Failed to create API key"));
       return;
     }
 
@@ -226,12 +207,8 @@ export function SettingsApiKeys() {
       fetchKeys();
       toast.success("API key revoked.");
     } catch (e) {
-      toast.error(e instanceof ApiError ? e.message : "Failed to revoke API key");
+      toast.error(errorMessage(e, "Failed to revoke API key"));
     }
-  }
-
-  async function handleCopy() {
-    if (newKey) await copy(newKey.key);
   }
 
   if (loading) {
@@ -442,8 +419,7 @@ export function SettingsApiKeys() {
           </DialogHeader>
           {newKey && (
             <div className="space-y-4">
-              <p className="break-all rounded bg-muted p-2 font-mono text-sm">{newKey.key}</p>
-              <Button onClick={handleCopy}>{isCopied ? "Copied!" : "Copy"}</Button>
+              <CopyField value={newKey.key} label="API key" copyLabel="Copy key" monospace />
             </div>
           )}
           <div className="flex justify-end">

@@ -7,10 +7,17 @@ import {
   type AgentErrorClass,
 } from "@/server/agent-error-classifier";
 
+const RATE_LIMIT_RECOVERY_STOPPED =
+  "Rate-limit recovery stopped after 3 automatic retries without a completed model response. Check completed work before trying again.";
+
 describe("classifyTransientReason", () => {
   it("names a rate limit as rate_limit", () => {
     expect(classifyTransientReason("⚠️ API rate limit reached")).toBe("rate_limit");
     expect(classifyTransientReason("Too many requests")).toBe("rate_limit");
+  });
+
+  it("names OpenClaw's exhausted rate-limit recovery as rate_limit", () => {
+    expect(classifyTransientReason(RATE_LIMIT_RECOVERY_STOPPED)).toBe("rate_limit");
   });
 
   it("names overloaded / HTTP 529 as overloaded", () => {
@@ -71,6 +78,9 @@ describe("classifyAgentError", () => {
     ["request timed out"],
     ["Server overloaded, please retry"],
     ["HTTP 529: Anthropic overloaded"],
+    // Verbatim from OpenClaw 2026.12: once its own retries are used up, the
+    // hyphenated "Rate-limit" is all that is left of the provider's 429.
+    [RATE_LIMIT_RECOVERY_STOPPED],
   ])("classifies %s as transient", (text) => {
     expect(classifyAgentError(text)).toBe("transient");
   });
@@ -195,7 +205,7 @@ describe("shouldPersistDurableError", () => {
   // user might have MISSED after a reload/reconnect. Two families qualify (#882):
   //   - retryable/intermittent failures whose live bubble died on reload, and
   //   - permanent AND ACTIONABLE failures (a retired model, a bad provider
-  //     config, an account-side provider rejection) — the exact case AGENTS.md's
+  //     config, an account-side provider rejection) — the exact case agent-rules/ui.md's
   //     error-UI guidance prescribes a persistent, dismissible banner for. The
   //     banner is dismissible and auto-superseded on the next successful turn, so
   //     it can't linger past the fix.

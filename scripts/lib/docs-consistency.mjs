@@ -17,7 +17,7 @@
  * weekly freshness job (and the release preflight) then asks GitHub whether
  * that issue is closed, and a closed issue behind a "planned" sentence is a
  * doc that describes a world that no longer exists. Same contract as
- * AGENTS.md's "No Untracked Test Skips" — the issue is what makes the promise
+ * agent-rules/testing.md's "No Untracked Test Skips" — the issue is what makes the promise
  * auditable.
  *
  * The phrase list is deliberately narrow. "not yet claimed" (an invite) and
@@ -46,6 +46,23 @@ export const FORWARD_LOOKING_PHRASES = [
   "are planned",
   "is planned",
   "will ship",
+  // "a scheduled sweep is tracked in #714" sat in the KB guide until the
+  // weekly cron reported the two claims either side of it and not that one:
+  // asserting that the work has a live home is the same promise the phrases
+  // above make, spelled as a statement of fact.
+  //
+  // The preposition is deliberately NOT part of the phrase. "A dedicated,
+  // irreversible erasure action ... is tracked separately (#697)" in the
+  // audit-trail concept is the identical promise, and a first cut reading
+  // `is tracked in` left it invisible to the weekly cron — the one shape the
+  // grep that found the KB sentence could not see.
+  //
+  // Measured across the whole docs tree: every other line containing
+  // "tracked" is about the present, and none of them matches the required
+  // `is ` — "Changes across all tabs are tracked independently", "How costs
+  // are tracked", "Tool execution time isn't tracked here",
+  // "already-tracked addresses keep their own budget".
+  "is tracked",
 ];
 
 /** How far from the phrase an issue reference still counts as attached. */

@@ -38,6 +38,7 @@
 import { test, expect } from "@playwright/test";
 import { execSync } from "child_process";
 import { resolve } from "path";
+import { unexplainedShutdowns } from "../shared/restart-markers";
 
 const REPO_ROOT = resolve(__dirname, "../../../..");
 // Compose chain matches the integration stack started by the CI workflow and
@@ -63,7 +64,7 @@ function stripMeta(raw: string): string {
  * Read openclaw.json from inside the Pinchy container with EACCES retry.
  * Mirrors the production retry loop in `src/lib/openclaw-config/write.ts`:
  * OpenClaw rewrites the file as `root:0600` on every internal SIGUSR1
- * restart, and start-openclaw.sh's chmod loop opens it back up to 0666 — so
+ * restart, and start-openclaw.sh's permission watcher opens it back up to 0666 — so
  * the test runner can hit a small window where the file exists but is
  * unreadable. Without retry, a naked read fails the assertion even though
  * the production code path tolerates this race.
@@ -110,6 +111,24 @@ function openClawLogsSince(sinceIso: string): string {
     env: COMPOSE_ENV,
     maxBuffer: 16 * 1024 * 1024,
   });
+}
+
+/**
+ * ISO timestamp at which the current openclaw container started. Logs
+ * from before that belong to a previous container incarnation (globalSetup
+ * step 6 deliberately runs `docker compose restart openclaw`).
+ */
+function openClawContainerStartedAt(): string {
+  const id = execSync(`docker compose ${COMPOSE_FILES} ps -q openclaw`, {
+    encoding: "utf-8",
+    cwd: REPO_ROOT,
+    env: COMPOSE_ENV,
+  }).trim();
+  if (!id) throw new Error("openclaw container not found");
+  return execSync(`docker inspect -f '{{.State.StartedAt}}' ${id}`, {
+    encoding: "utf-8",
+    env: COMPOSE_ENV,
+  }).trim();
 }
 
 /**
@@ -227,24 +246,35 @@ test.describe("regenerateOpenClawConfig — cold-start & idempotency contract", 
    * Pinchy-side code paths.
    *
    * Counts `received SIGUSR1` markers — each is one full restart.
-   * Bonjour-induced SIGTERMs surface as `received SIGTERM` and would
-   * also be caught here (we currently expect zero of those on the
+   * Bonjour-induced SIGTERMs surface as `received SIGTERM; shutting down`
+   * and are caught here, unless the secrets watcher announced the restart
+   * (`unexplainedShutdowns`). We currently expect zero of those on the
    * integration stack since Bonjour is a container-environment quirk
    * that doesn't fire here, but we assert on it so a future env change
-   * doesn't silently regress).
+   * doesn't silently regress.
    *
    * NOTE on baseline. globalSetup intentionally writes a fresh OpenClaw
    * container, runs the setup wizard, and waits for reconnect. By the
    * time this test runs, the bootstrap restart has already happened
    * exactly once. We assert "≤ 1" on the SIGUSR1 count to allow that
    * single bootstrap restart while flagging any extra.
+   *
+   * NOTE on the log window. It starts at the openclaw container's
+   * `State.StartedAt`, not at "now - 10 min". globalSetup step 6 runs
+   * `docker compose restart openclaw`, which SIGTERMs the previous
+   * container's gateway. Whether that gateway logs `received SIGTERM`
+   * depends on whether it had booted far enough to install its handler
+   * when the restart landed — a race (seen in CI on PR #1533: SIGTERM at
+   * 08:29:03.775, ~7 s into boot). Those lines belong to the old
+   * incarnation and are expected; a SIGTERM inside the current
+   * container's lifetime is still a cascade and still fails.
    */
   test("cold-start cascade: at most one gateway restart in setup", async () => {
     test.setTimeout(120000);
-    const logs = openClawLogsSince(new Date(Date.now() - 600000).toISOString());
+    const logs = openClawLogsSince(openClawContainerStartedAt());
 
     const sigusrCount = (logs.match(/received SIGUSR1/g) ?? []).length;
-    const sigtermCount = (logs.match(/received SIGTERM/g) ?? []).length;
+    const sigtermCount = unexplainedShutdowns(logs);
     const fullRestartCount = (logs.match(/full process restart/g) ?? []).length;
 
     // Helpful triage: list every restart trigger reason found.

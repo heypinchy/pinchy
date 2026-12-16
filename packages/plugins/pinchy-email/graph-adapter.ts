@@ -1,4 +1,10 @@
-import { createFolderMapper, escapeDoubleQuoted } from "./email-adapter.js";
+import {
+  createFolderMapper,
+  escapeDoubleQuoted,
+  resolveInsecureMockBaseUrl,
+  stripHtml,
+  MAX_ATTACHMENT_BYTES,
+} from "./email-adapter.js";
 import type {
   EmailAdapter,
   EmailAttachment,
@@ -8,6 +14,35 @@ import type {
   EmailSummary,
   EmailFull,
 } from "./email-adapter.js";
+// Graph takes the display name and the address as two fields; `Name <addr>`
+// in `address` alone is not an address Graph can deliver to.
+import { splitMailbox } from "./recipient.js";
+
+// Graph's attachment-get endpoint wraps the file's base64 payload inside a
+// JSON body — GET /me/messages/{id}/attachments/{id} — so a naive
+// `await res.json()` fully materializes that whole body in memory BEFORE
+// index.ts's post-decode length check on the returned buffer ever runs. A
+// 500 MB attachment (or a provider that misreports its own size) would OOM
+// the process before the 25 MB cap (MAX_ATTACHMENT_BYTES) ever gets a chance
+// to fire.
+//
+// Base64 inflates the decoded byte count by ~4/3 (with padding), so
+// MAX_ATTACHMENT_BYTES worth of file content becomes MAX_ATTACHMENT_BYTES *
+// 4/3 ≈ 33.3 MB of base64 text inside the response; 40 MB leaves headroom for
+// the surrounding JSON envelope (id/name/contentType/... fields) on top of
+// that.
+//
+// Every source of error here points the same way — the wire size can only be
+// SMALLER than the payload this bound reasons about, never larger — so the
+// check fails open to index.ts's post-decode cap rather than rejecting a legal
+// attachment. Content-Length counts the COMPRESSED bytes when Graph answers
+// `content-encoding: gzip` (undici decompresses transparently, so `res.json()`
+// still sees the full text), and gzip on base64 recovers roughly the original
+// binary size — a 500 MB attachment still declares hundreds of MB and is still
+// caught. Exported so the tests can pin the exact boundary instead of asserting
+// a value far from it.
+export const MAX_ATTACHMENT_RESPONSE_BYTES =
+  Math.ceil((MAX_ATTACHMENT_BYTES * 4) / 3) + 7 * 1024 * 1024;
 
 const mapFolder = createFolderMapper({
   INBOX: "inbox",
@@ -106,6 +141,22 @@ function buildOrderedFilter(filters: string[]): string | undefined {
   return ordered.join(" and ");
 }
 
+// Microsoft Graph returns `body.content` verbatim in whatever
+// `body.contentType` ("text" or "html") the message was stored in, and most
+// Outlook mail is stored as html — so without this the model reads raw markup
+// where IMAP hands it text. The size ceiling that keeps `email_read` out of
+// OpenClaw's blind mid-JSON truncation is NOT here: it is applied once at the
+// tool boundary (`truncateEmailBody`, see index.ts) because every adapter's
+// body is equally unbounded, and a per-adapter cap is a list that goes stale
+// the first time a fourth provider lands.
+function extractBody(body: { contentType?: string; content?: string } | undefined): string {
+  const raw = body?.content ?? "";
+  // Graph documents the enum as lowercase `text`/`html`, but a case-sensitive
+  // compare is one unexpected payload away from handing the model a body of
+  // pure markup — cheap to not depend on.
+  return body?.contentType?.toLowerCase() === "html" ? stripHtml(raw) : raw;
+}
+
 function toSummary(m: GraphMessage): EmailSummary {
   return {
     id: m.id,
@@ -118,11 +169,35 @@ function toSummary(m: GraphMessage): EmailSummary {
   };
 }
 
+/**
+ * Carries the HTTP status Graph answered with, so the plugin's auth-error
+ * classifier can read it instead of hunting for digits in the message
+ * (#1077). Graph stamps a GUID request-id into every error body, and roughly
+ * one in seventy of those contains "401" by chance — which the old substring
+ * matcher read as an expired token.
+ */
+export class GraphRequestError extends Error {
+  readonly status: number;
+
+  constructor(message: string, status: number) {
+    super(message);
+    this.name = "GraphRequestError";
+    this.status = status;
+  }
+}
+
 export class GraphAdapter implements EmailAdapter {
   constructor(private opts: { accessToken: string }) {}
 
+  // GRAPH_API_BASE_URL allows E2E tests to redirect Graph API calls to a
+  // local mock server instead of https://graph.microsoft.com. Only takes
+  // effect alongside PINCHY_INSECURE_MAIL_MOCK=1 — see
+  // resolveInsecureMockBaseUrl in email-adapter.ts.
   private graphBase(): string {
-    return process.env.GRAPH_API_BASE_URL ?? "https://graph.microsoft.com";
+    return (
+      resolveInsecureMockBaseUrl("GRAPH_API_BASE_URL", "PINCHY_INSECURE_MAIL_MOCK") ??
+      "https://graph.microsoft.com"
+    );
   }
 
   // `signal` is deliberately not accepted. The earlier shape took one and did
@@ -146,7 +221,7 @@ export class GraphAdapter implements EmailAdapter {
     });
     if (!res.ok) {
       const txt = await res.text().catch(() => "");
-      throw new Error(`Graph ${res.status}: ${txt || res.statusText}`);
+      throw new GraphRequestError(`Graph ${res.status}: ${txt || res.statusText}`, res.status);
     }
     return res;
   }
@@ -184,7 +259,7 @@ export class GraphAdapter implements EmailAdapter {
     return {
       ...toSummary(m),
       cc: m.ccRecipients?.map((r) => r.emailAddress?.address ?? "").join(", ") ?? "",
-      body: m.body?.content ?? "",
+      body: extractBody(m.body),
       // Only pay for the second round trip when the message actually has
       // attachments — the common no-attachment case stays a single request.
       attachments: m.hasAttachments ? await this.listAttachments(id) : [],
@@ -217,6 +292,37 @@ export class GraphAdapter implements EmailAdapter {
       `/me/messages/${encodeURIComponent(messageId)}/attachments/${encodeURIComponent(attachmentId)}`,
       { timeoutMs: ATTACHMENT_TIMEOUT_MS }
     );
+
+    // Precheck against Content-Length BEFORE res.json() buffers the whole
+    // body — see MAX_ATTACHMENT_RESPONSE_BYTES above. Best-effort only: a
+    // missing header (chunked transfer, or a provider that omits it) or an
+    // unparseable one falls straight through to res.json(), same as before
+    // this check existed — index.ts's post-decode length check is what
+    // protects the process in that case.
+    const declaredLength = res.headers.get("content-length");
+    if (declaredLength != null) {
+      const declaredBytes = Number(declaredLength);
+      if (Number.isFinite(declaredBytes) && declaredBytes > MAX_ATTACHMENT_RESPONSE_BYTES) {
+        // Never read the body we just proved is too large — cancel/drain it
+        // instead of letting it sit un-consumed on the connection. Swallow a
+        // cancel failure (an already-errored stream rejects): the caller needs
+        // the size diagnosis below, not a stream error that hides it.
+        await res.body?.cancel().catch(() => {});
+        // Report the cap the CALLER can act on (the 25 MB attachment limit),
+        // not the ~40 MB wire bound this check actually compares against —
+        // MAX_ATTACHMENT_RESPONSE_BYTES is a base64-inflated derivative of it,
+        // and an agent told "max allowed is 40 MB" would reasonably conclude a
+        // 30 MB attachment is fine when index.ts will reject it too.
+        const declaredMb = (declaredBytes / 1024 / 1024).toFixed(1);
+        const maxMb = (MAX_ATTACHMENT_BYTES / 1024 / 1024).toFixed(0);
+        throw new Error(
+          `Attachment too large: the provider's response declares ${declaredMb} MB on the wire ` +
+            `(base64-encoded), over the ceiling a ${maxMb} MB attachment can occupy. ` +
+            `Max allowed is ${maxMb} MB.`
+        );
+      }
+    }
+
     const a = (await res.json()) as GraphAttachment;
     if (a.contentBytes == null) {
       throw new Error(
@@ -341,7 +447,7 @@ export class GraphAdapter implements EmailAdapter {
         body: JSON.stringify({
           subject: opts.subject,
           body: { contentType: "text", content: opts.body },
-          toRecipients: [{ emailAddress: { address: opts.to } }],
+          toRecipients: [{ emailAddress: splitMailbox(opts.to) }],
         }),
       });
       return { draftId: created.id };
@@ -351,7 +457,7 @@ export class GraphAdapter implements EmailAdapter {
       body: JSON.stringify({
         subject: opts.subject,
         body: { contentType: "text", content: opts.body },
-        toRecipients: [{ emailAddress: { address: opts.to } }],
+        toRecipients: [{ emailAddress: splitMailbox(opts.to) }],
       }),
     });
     const created = (await res.json()) as { id: string };
@@ -376,7 +482,7 @@ export class GraphAdapter implements EmailAdapter {
         message: {
           subject: opts.subject,
           body: { contentType: "text", content: opts.body },
-          toRecipients: [{ emailAddress: { address: opts.to } }],
+          toRecipients: [{ emailAddress: splitMailbox(opts.to) }],
         },
         saveToSentItems: true,
       }),

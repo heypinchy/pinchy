@@ -2,6 +2,7 @@ import { ImapFlow } from "imapflow";
 import type { MessageAddressObject, MessageEnvelopeObject, MessageStructureObject } from "imapflow";
 
 import { tlsModeForPort } from "@/lib/integrations/imap-probe";
+import { pinnedImapOptions, resolveAllowedMailHost } from "@/lib/integrations/mail-host-guard";
 import { imapTestSchema } from "@/lib/schemas/imap";
 import type { EmailListItem, EmailPort, EmailReadResult } from "@/lib/email-workflows/lister";
 
@@ -68,13 +69,16 @@ export function mapImapMessage(input: {
   folder: string;
   envelope?: MessageEnvelopeObject;
   bodyStructure?: MessageStructureObject;
-  internalDate?: Date;
+  internalDate?: Date | string;
 }): EmailReadResult {
   const { uid, folder, envelope, bodyStructure, internalDate } = input;
   // A message with no Date header still has an IMAP INTERNALDATE. Without this
   // fallback the lister would reject it as unparseable and its poison-message
-  // isolation would silently drop a real email.
-  const date = envelope?.date ?? internalDate;
+  // isolation would silently drop a real email. imapflow passes a value it
+  // could not parse through as its raw string, so only a valid Date counts.
+  const date = [envelope?.date, internalDate].find(
+    (d): d is Date => d instanceof Date && !Number.isNaN(d.getTime())
+  );
   return {
     id: String(uid),
     from: formatAddressList(envelope?.from),
@@ -108,10 +112,16 @@ export function createImapPort(credentials: unknown): EmailPort {
   /** Connect once, then select the folder only when it actually changes. */
   async function open(folder: string): Promise<ImapFlow> {
     if (!client) {
+      // Connect to the address the guard classifies now, not to a second
+      // lookup of the name (DNS rebinding between the check and the socket).
+      const target = await resolveAllowedMailHost(creds.imapHost);
       const opening = new ImapFlow({
-        host: creds.imapHost,
+        ...pinnedImapOptions(creds.imapHost, target),
         port: creds.imapPort,
         secure: tlsModeForPort(creds.imapPort, creds.security).secure,
+        // Fail rather than fall back to plaintext when STARTTLS is not offered.
+        // Never `false` (= never upgrade); undefined keeps it opportunistic.
+        doSTARTTLS: tlsModeForPort(creds.imapPort, creds.security).requireTLS ? true : undefined,
         auth: { user: creds.username, pass: creds.password },
         logger: false,
         connectionTimeout: CONNECT_TIMEOUT_MS,
@@ -173,9 +183,7 @@ export function createImapPort(credentials: unknown): EmailPort {
         folder,
         envelope: message.envelope,
         bodyStructure: message.bodyStructure,
-        // imapflow types internalDate as string | Date depending on the server's
-        // response shape; normalize before the mapper's toISOString().
-        internalDate: message.internalDate ? new Date(message.internalDate) : undefined,
+        internalDate: message.internalDate,
       });
     },
 

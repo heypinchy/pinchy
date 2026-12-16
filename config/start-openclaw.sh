@@ -31,8 +31,8 @@ SECRETS_BOOTSTRAP_MARKER="$(dirname "$SECRETS_FILE")/.bootstrap-applied"
 # The directory's mode (0770, owner 999) means Pinchy's atomic temp+rename
 # in writeSecretsFile() still works after we chown the resulting file: rename
 # is a directory-level operation. Pinchy replaces the file → file flips back
-# to 999-owned → mtime watcher detects → this script chowns again before the
-# next gateway boot.
+# to 999-owned → watch_config_permissions sees the rename and chowns it within
+# milliseconds; this function does it once more before each gateway start.
 ensure_secrets_root_owned() {
     if [ ! -f "$SECRETS_FILE" ]; then
         echo "[secrets-fix] $SECRETS_FILE does not exist, skipping"
@@ -86,33 +86,46 @@ fi
 # OpenClaw creates openclaw.json with 600 (root-only). Pinchy needs write access
 # to update provider keys and agent configuration via regenerateOpenClawConfig().
 #
-# Also fixes the telegram-pairing.json file (OpenClaw 2026.4.12 writes it as
-# root:0600, but Pinchy needs to read it to look up Telegram user IDs from
-# pairing codes) and the per-agent directory OWNERSHIP that lets Pinchy write
-# agents/<id>/agent/auth-profiles.json at all (#934).
+# Also fixes the per-agent directory ownership of #934. credentials/ is no
+# longer opened: up to OpenClaw 2026.8 Pinchy read Telegram pairing codes there,
+# 2026.9 keeps them in its state database (restore_credentials_privacy).
 #
 # Extracted to config/fix-config-permissions.sh (same pattern as
 # install-plugin-deps.sh / stage-llama-cpp-provider.sh) so each of those
 # cross-uid invariants is unit-testable — see
 # packages/web/src/__tests__/lib/fix-config-permissions.test.ts. Defines
-# fix_config_permissions() into this shell; it reads $SECRETS_FILE from above.
+# fix_config_permissions(), remove_retired_auth_profiles(),
+# restore_gateway_lock_ownership(), clear_unverifiable_gateway_lock() and
+# restore_credentials_privacy() into this
+# shell;
+# it reads $SECRETS_FILE from above.
 # shellcheck source=fix-config-permissions.sh
 source /fix-config-permissions.sh
+# shellcheck source=gateway-shutdown.sh
+source /gateway-shutdown.sh
 fix_config_permissions
 
-# Scan /data/ for available directories and write to shared config
-# so Pinchy can read them without needing a /data mount
-scan_data_directories() {
-  if [ -d /data ]; then
-    ls -d /data/*/ 2>/dev/null | sed 's|/$||' | \
-      node -e "const lines=require('fs').readFileSync('/dev/stdin','utf8').trim().split('\n').filter(Boolean); \
-      const dirs=lines.map(p=>({path:p,name:require('path').basename(p)})); \
-      console.log(JSON.stringify({directories:dirs}))" \
-      > /root/.openclaw/data-directories.json
-  else
-    echo '{"directories":[]}' > /root/.openclaw/data-directories.json
-  fi
-}
+# One-time import of pre-2026.9 OpenClaw state (session stores, workspace setup
+# state) into SQLite. OpenClaw 2026.9 refuses to start while that state is on
+# disk and only `openclaw doctor --fix` imports it, so an install upgraded from
+# Pinchy v0.10.x would crash-loop without this. Detection mirrors the gateway's
+# guards and costs one `node -e` on a migrated install; doctor runs against a
+# throwaway copy of openclaw.json. Called after restore_credentials_privacy
+# (doctor resolves secrets, which must be root-owned by then) and before every
+# gateway start. See config/migrate-openclaw-state.sh. Defines
+# migrate_legacy_openclaw_state() into this shell.
+# shellcheck source=migrate-openclaw-state.sh
+source /migrate-openclaw-state.sh
+
+# Rebuilds agent memory indexes OpenClaw will not rebuild on its own — ones
+# stamped "fts-only" after a failed embed, which memory_search then answers
+# with nothing until `openclaw memory index` runs. Costs one
+# `openclaw memory status --json` when every index is fine. Runs once per
+# container start, before the first gateway start: the CLI's llama-server must
+# not share the provider's port with a running gateway. See
+# config/heal-memory-indexes.sh. Defines heal_memory_indexes() into this shell.
+# shellcheck source=heal-memory-indexes.sh
+source /heal-memory-indexes.sh
 
 # Auto-approve pending device pairing requests (needed for Docker networking
 # where connections come from container IPs, not localhost).
@@ -210,86 +223,80 @@ mark_bootstrap_when_ready() {
 
 install_plugin_deps
 stage_llama_cpp_provider
-scan_data_directories
 
 # OpenClaw rewrites openclaw.json with root-only permissions on every startup
-# and internal restart. Run a tight background loop that fixes permissions
-# faster than Pinchy can hit the EACCES window. 0.2s tick keeps the worst
-# case under 250ms — comfortably inside Pinchy's readExistingConfig retry
-# budget (5 × 100ms). Was 3s previously, which let Pinchy give up before
-# the chmod caught up and silently wrote a stripped config (see
-# fix(openclaw-config): guard targeted writes against EACCES read).
-# 0.05 s tick (was 0.2 s): tightened in May 2026 after the Docker smoke
-# test's `Verify OpenClaw config writable by Pinchy` step caught the race
-# more often once Pinchy started writing openclaw.json earlier in
-# bootInits (cascade-prevention seed in `seedRestartClassOverridesIfMissing`,
-# more file activity = more 600-mode windows for OpenClaw's restart writes).
-# 50 ms is well under the 5 s `docker compose exec stat` round-trip the
-# test uses, so the race is effectively closed. Cost is ~80 chmod calls/s
-# on an idle gateway — measured negligible (chmod on a known path is a
-# kernel-only operation, no syscalls past inode lookup).
-(while true; do sleep 0.05; fix_config_permissions; done) &
-
-# Defense in depth for the secrets owner race (#200): the 0.2 s tick above
-# averages ~100 ms behind a Pinchy write, but OpenClaw's inotify-driven
-# reload pipeline also fires within ~50–100 ms — leaving a small window
-# where the reload sees uid 999 and bails with SECRETS_RELOADER_DEGRADED.
-# inotifywait reacts within a handful of milliseconds to Pinchy's atomic
-# rename, closing the window before any reload can pick up the bad owner.
-# Watches the directory (not the file) because Pinchy's writeSecretsFile
-# uses tmp+rename, which replaces the inode each time.
+# and internal restart, creates agent directories and workspace bootstrap files
+# as root, and Pinchy renames secrets.json in as uid 999. fix_config_permissions
+# repairs all of that; watch_config_permissions (config/fix-config-permissions.sh)
+# runs it on the inotify event of each change, within a few milliseconds —
+# well inside Pinchy's readExistingConfig retry budget (5 × 100 ms), which is
+# what a stripped config write slipped through before
+# (fix(openclaw-config): guard targeted writes against EACCES read).
 #
-# Wrapped in a respawn loop: inotifywait can die if the kernel watch limit
-# (fs.inotify.max_user_watches) is exhausted or the binary OOMs. Without
-# this loop the secrets file would be defended only by the 0.2 s chmod
-# tick — still safer than nothing, but the tighter inotify response is the
-# primary guarantee. The 1 s sleep prevents a tight crash loop from
-# burning CPU if inotifywait fails to start at all.
-(while true; do
-    inotifywait -m -q -e close_write,moved_to "$(dirname "$SECRETS_FILE")" 2>/dev/null | \
-        while read -r _dir _events filename; do
-            # Only react to the secrets file itself, ignoring sibling .tmp writes
-            # and any other unrelated activity in the directory.
-            if [ "$filename" = "$(basename "$SECRETS_FILE")" ]; then
-                chown root:root "$SECRETS_FILE" 2>/dev/null || true
-                chmod 0600 "$SECRETS_FILE" 2>/dev/null || true
-                # First-time appearance: OpenClaw's secrets-provider was
-                # initialized at boot with "file missing" and will NOT
-                # reinitialize on inotify of openclaw.json (the secrets
-                # section diff is empty). Restart the gateway exactly once
-                # so the provider picks up the new file on the next boot.
-                # The health-check loop below will respawn it within ~10s
-                # (port-probe wait) + ~5s (gateway startup).
-                # See docs/plans/2026-05-27-setup-wizard-smoke-tests.md for context.
-                #
-                # The bootstrap marker is set by mark_bootstrap_when_ready
-                # after each successful gateway boot with secrets.json present,
-                # NOT here. That way a container restart on an existing customer
-                # stack (where secrets.json already exists at boot) marks the
-                # bootstrap immediately, and the next user-triggered secrets
-                # write correctly skips this restart — no 15–40 s downtime.
-                if [ ! -f "$SECRETS_BOOTSTRAP_MARKER" ]; then
-                    echo "[secrets-watcher] first-time secrets.json detected, restarting gateway to reinitialize secrets-provider"
-                    # pkill -f matches the full command line. "openclaw gateway"
-                    # is unique to the gateway subcommand (other subcommands
-                    # like "openclaw devices" wouldn't match).
-                    pkill -TERM -f "openclaw gateway" 2>/dev/null || true
-                fi
-            fi
-        done
-    echo "[secrets-watcher] inotifywait exited; respawning in 1s"
-    sleep 1
-done) &
-
-# Start auto-approver in background — stops when Pinchy signals connection
-# (writes pinchy-device-approved). Safety timeout: 5 minutes.
-auto_approve_devices &
+# This was a 50 ms polling tick up to v0.10 (3 s before that, then 0.2 s): it
+# forked seven `find`s twenty times a second in every container whether
+# anything had changed or not, and at the TEDAI workshop (~130 instances on one
+# host) that tick, not user traffic, held the host at a load of 60–88. The
+# watcher keeps a 5 s safety pass and retries inotifywait every second if it
+# dies, so a dead watcher degrades to a slow tick instead of no repair. See the
+# comment above watch_config_permissions for what it watches and why its own
+# chmods cannot feed back into it.
+#
+# secrets.json — the defense for the owner race of #200: OpenClaw's
+# inotify-driven reload fires within ~50–100 ms of a config write, and a
+# secrets file still owned by uid 999 at that moment makes it bail with
+# SECRETS_RELOADER_DEGRADED. The watcher chowns the file within a handful of
+# milliseconds of Pinchy's atomic rename (it watches the directory, because
+# tmp+rename replaces the inode), and on that same event calls the hook below.
+# It used to be a second inotifywait of its own; see watch_config_permissions
+# for why it shares one now.
+on_secrets_written() {
+    # Owner and mode are not repaired here: the fix_config_permissions pass
+    # the watcher runs right after this hook does that, gated.
+    # First-time appearance: OpenClaw's secrets-provider was
+    # initialized at boot with "file missing" and will NOT
+    # reinitialize on inotify of openclaw.json (the secrets
+    # section diff is empty). Restart the gateway exactly once
+    # so the provider picks up the new file on the next boot.
+    # The health-check loop below will respawn it within ~10s
+    # (port-probe wait) + ~5s (gateway startup).
+    # See docs/plans/2026-05-27-setup-wizard-smoke-tests.md for context.
+    #
+    # The bootstrap marker is set by mark_bootstrap_when_ready
+    # after each successful gateway boot with secrets.json present,
+    # NOT here. That way a container restart on an existing customer
+    # stack (where secrets.json already exists at boot) marks the
+    # bootstrap immediately, and the next user-triggered secrets
+    # write correctly skips this restart — no 15–40 s downtime.
+    if [ ! -f "$SECRETS_BOOTSTRAP_MARKER" ]; then
+        echo "[secrets-watcher] first-time secrets.json detected, restarting gateway to reinitialize secrets-provider"
+        # pkill -f matches the full command line. "openclaw gateway"
+        # is unique to the gateway subcommand (other subcommands
+        # like "openclaw devices" wouldn't match).
+        pkill -TERM -f "openclaw gateway" 2>/dev/null || true
+    fi
+}
+(watch_config_permissions) &
 
 # Start gateway in the background so the health-check loop below can run.
 # OpenClaw 2026.4.26 keeps `openclaw gateway` in the foreground (it does NOT
 # daemonize), so without `&` the script would block here and the loop below
 # would never run — a crashed gateway would never get restarted.
+forward_shutdown_to_gateway
 ensure_secrets_root_owned
+remove_retired_auth_profiles
+restore_gateway_lock_ownership
+clear_unverifiable_gateway_lock
+restore_credentials_privacy
+restore_openclaw_ownership
+migrate_legacy_openclaw_state
+heal_memory_indexes
+# Start auto-approver in background — stops when Pinchy signals connection
+# (writes pinchy-device-approved). Safety timeout: 5 minutes, counted from
+# here, so it starts after the migration and the memory-index rebuild: either
+# can take long enough to use up the cap, and each tick's openclaw CLI would
+# run its own migration preflight beside doctor.
+auto_approve_devices &
 echo "Starting OpenClaw Gateway..."
 openclaw gateway --port 18789 &
 mark_bootstrap_when_ready
@@ -307,20 +314,18 @@ mark_bootstrap_when_ready
 # side by calling the `secrets.reload` RPC whenever the bundle changes (see
 # packages/web/src/lib/openclaw-config/secrets-reload.ts).
 while true; do
-    sleep 30
-
-    if ! (echo > /dev/tcp/127.0.0.1/18789) 2>/dev/null; then
-        # Port is down — wait 10s and check again (internal restart takes ~5s)
-        sleep 10
-        if ! (echo > /dev/tcp/127.0.0.1/18789) 2>/dev/null; then
-            echo "OpenClaw Gateway stopped (port 18789 not responding after 10s), restarting..."
-            fix_config_permissions
-            install_plugin_deps
-            stage_llama_cpp_provider
-            scan_data_directories
-            ensure_secrets_root_owned
-            openclaw gateway --port 18789 &
-            mark_bootstrap_when_ready
-        fi
-    fi
+    wait_until_gateway_needs_restart
+    echo "OpenClaw Gateway stopped (process gone, or port ${GATEWAY_PORT} not responding), restarting..."
+    fix_config_permissions
+    install_plugin_deps
+    stage_llama_cpp_provider
+    ensure_secrets_root_owned
+    remove_retired_auth_profiles
+    restore_gateway_lock_ownership
+    clear_unverifiable_gateway_lock
+    restore_credentials_privacy
+    restore_openclaw_ownership
+    migrate_legacy_openclaw_state
+    openclaw gateway --port 18789 &
+    mark_bootstrap_when_ready
 done

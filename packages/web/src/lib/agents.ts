@@ -18,25 +18,31 @@ import {
   writeWorkspaceFileInternal,
   writeIdentityFile,
 } from "@/lib/workspace";
-import {
-  recalculateTelegramAllowStores,
-  clearAllowStoreForAccount,
-} from "@/lib/telegram-allow-store";
-import { deleteSetting, getSetting } from "@/lib/settings";
-import { getTemplate, generateAgentsMd } from "@/lib/agent-templates";
+import { applyTelegramRemoval } from "@/lib/telegram-access";
+import { softDeleteAgentRows } from "@/lib/agent-soft-delete";
+import { getUsableDefaultProvider } from "@/lib/model-resolver/usable-default-provider";
+import { getTemplate, generateAgentsMd, applyRecommendedTools } from "@/lib/agent-templates";
+import type { McpConnectionInfo } from "@/lib/agent-templates";
+import type { RecommendedTool } from "@/lib/agent-templates/types";
+import { isMcpEnabled } from "@/lib/feature-flags";
+import type { McpIntegrationData } from "@/lib/integrations/types";
 import { getPersonalityPreset, resolveGreetingMessage } from "@/lib/personality-presets";
 import { generateAvatarSeed } from "@/lib/avatar";
 import { validateAllowedPaths } from "@/lib/path-validation";
 import { validatePinchyWebConfig } from "@/lib/domain-validation";
 import { getContextForAgent } from "@/lib/context-sync";
-import { waitForAgentInRuntime } from "@/lib/wait-for-agent-in-runtime";
+import { waitForAgentInRuntimeOnClient } from "@/server/agent-readiness";
 import { getOpenClawClient } from "@/server/openclaw-client";
 import { type ProviderName } from "@/lib/providers";
+import { BALANCED_ANCHORS } from "@/lib/provider-model-constants";
 import { getDefaultModel } from "@/lib/provider-models";
 import { TemplateCapabilityUnavailableError } from "@/lib/model-resolver";
 import { resolveAvailableModelForTemplate } from "@/lib/model-resolver/resolve-available";
 import type { ModelCapability, ModelHint } from "@/lib/model-resolver/types";
-import { validateOdooTemplate } from "@/lib/integrations/odoo-template-validation";
+import {
+  validateOdooTemplate,
+  type DeniedModelOperations,
+} from "@/lib/integrations/odoo-template-validation";
 import { detectEmailOperations } from "@/lib/tool-registry";
 import type { CreateAgentInput } from "@/lib/schemas/agents";
 
@@ -113,40 +119,38 @@ export async function getAgent(
  * the cleanup tail that can still throw. Same contract as `CreateAgentHooks`,
  * for the same reason — see `deleteAgent`.
  */
-export type OnAgentDeleted = (agent: typeof agents.$inferSelect) => void;
+export type OnAgentDeleted = (
+  agent: typeof agents.$inferSelect,
+  /** Telegram pairings that ended because the agent had the last bot. */
+  removed: { channelLinksCleared: number }
+) => void;
 
 /**
  * Soft-delete an agent and clean up everything hanging off it.
  *
- * `onDeleted` fires the moment the soft-delete is committed. That timing is
- * the contract: the UPDATE below commits on its own, and every step after it —
- * workspace removal, the grant delete, two `deleteSetting` calls, the OpenClaw
- * regen, the Telegram recalculation — runs outside that transaction and can
- * throw. A caller that awaits this function before registering its audit
- * loses the record of exactly those deletions: the agent is gone, the request
- * 500s, and nothing says who removed it. Pinned by agents-delete.test.ts.
+ * The soft-delete, the grant removal, the Telegram bot settings and — if the
+ * agent had the last bot — the Telegram pairings commit in one transaction
+ * (`softDeleteAgentRows`). `onDeleted` fires the moment that commits. That
+ * timing is the contract: every step after it — workspace removal, the OpenClaw
+ * regen, the Telegram recalculation — runs outside the transaction and can
+ * throw. A caller that awaits this function before registering its audit loses
+ * the record of exactly those deletions: the agent is gone, the request 500s,
+ * and nothing says who removed it. Pinned by agents-delete.test.ts.
  */
 export async function deleteAgent(id: string, onDeleted?: OnAgentDeleted) {
-  const [updated] = await db
-    .update(agents)
-    .set({ deletedAt: new Date() })
-    .where(eq(agents.id, id))
-    .returning();
+  const {
+    agents: [updated],
+    channelLinksCleared,
+  } = await db.transaction((tx) => softDeleteAgentRows(tx, [id]));
 
   if (updated) {
     // Committed, and everything below can throw. Record it now.
-    onDeleted?.(updated);
-    deleteWorkspace(id);
-    // Remove the agent's integration grants at the DB level so they can't be
-    // re-emitted into the runtime config (the Odoo/email permission loops key
-    // off agentConnectionPermissions, not agents.deletedAt).
-    await db.delete(agentConnectionPermissions).where(eq(agentConnectionPermissions.agentId, id));
-    // Clean up Telegram bot settings if this agent had a bot
-    await deleteSetting(`telegram_bot_token:${id}`);
-    await deleteSetting(`telegram_bot_username:${id}`);
-    clearAllowStoreForAccount(id);
-    await regenerateOpenClawConfig();
-    await recalculateTelegramAllowStores();
+    onDeleted?.(updated, { channelLinksCleared });
+    // deleteWorkspace() is async (fs.promises.rm, not rmSync) so this await
+    // yields to the event loop rather than blocking it, but the ordering
+    // relative to the rest of this cleanup tail is unchanged.
+    await deleteWorkspace(id);
+    await applyTelegramRemoval();
   }
 
   return updated;
@@ -159,12 +163,45 @@ const OPENCLAW_CONFIG_FIELDS: (keyof UpdateAgentInput)[] = [
   "pluginConfig",
 ];
 
+/**
+ * The row was written; telling the runtime about it failed.
+ *
+ * `updateAgent` does two things that are not in a transaction, in this order:
+ * it updates the `agents` row, then regenerates `openclaw.json`. Both can
+ * throw, and the two failures need opposite handling — after the first nothing
+ * is persisted, after the second everything is, and only the runtime is stale.
+ *
+ * A caller that cannot tell them apart has to guess, and the first fix for
+ * #1095 guessed: it answered "Settings were saved, but the agent runtime was
+ * not updated" for both. For a failed row write that is the same class of
+ * unfounded claim as the flat "Failed to save some settings" it replaced —
+ * a user who believes it stops retrying a change that never landed.
+ *
+ * So the fact travels in the type. `agent` carries the row as persisted, which
+ * is what lets the caller write an honest audit entry for a change that really
+ * did happen.
+ */
+export class AgentRuntimeUpdateError extends Error {
+  readonly agent: typeof agents.$inferSelect;
+
+  constructor(agent: typeof agents.$inferSelect, cause: unknown) {
+    super(cause instanceof Error ? cause.message : String(cause), { cause });
+    this.name = "AgentRuntimeUpdateError";
+    this.agent = agent;
+  }
+}
+
 export async function updateAgent(id: string, data: UpdateAgentInput) {
   const [updated] = await db.update(agents).set(data).where(eq(agents.id, id)).returning();
 
   const touchesOpenClawConfig = OPENCLAW_CONFIG_FIELDS.some((field) => field in data);
   if (touchesOpenClawConfig) {
-    await regenerateOpenClawConfig();
+    try {
+      await regenerateOpenClawConfig();
+    } catch (err) {
+      // Past this point the row is committed — see AgentRuntimeUpdateError.
+      throw new AgentRuntimeUpdateError(updated, err);
+    }
   }
 
   return updated;
@@ -180,6 +217,8 @@ export async function updateAgent(id: string, data: UpdateAgentInput) {
 export interface AutoConfiguredConnection {
   connectionId: string;
   permissions: Array<{ model: string; operation: string }>;
+  /** MCP only: recommended tools of this connection's preset that were not granted. */
+  skippedTools?: RecommendedTool[];
 }
 
 /** The audit-relevant facts about a creation, known once the row exists. */
@@ -214,6 +253,64 @@ export type OnPermissionsConfigured = (
 ) => void;
 
 /**
+ * The required models a connection could NOT grant, so the agent came out
+ * unable to do part of what its template describes (heypinchy/pinchy#1208).
+ *
+ * `validateOdooTemplate` has always computed this; `createAgent` used to read
+ * `availableModels` and drop the rest on the floor. On production that silence
+ * cost the entire reconciliation feature: the connection's model catalogue is
+ * only ever synced by hand, so a model a later release added to a template was
+ * simply not in it, and every bookkeeper agent — including ones created after
+ * the feature shipped — came out without the grant with nothing said anywhere.
+ *
+ * A connection falls short in three ways, and all three produce the identical
+ * runtime symptom — `Permission denied: <op> on <model>` at first use:
+ *
+ * - `missingModels` — non-optional required models the catalogue has never
+ *   been probed for. The stale-snapshot case that cost the reconciliation
+ *   feature.
+ * - `deniedOperations` — non-optional required models the connection HAS, but
+ *   on which its Odoo API user may not perform every operation the template
+ *   needs. `validateOdooTemplate` leaves `valid` true for these, so keying the
+ *   report on `missingModels` alone said nothing at all.
+ * - a `connectionId` naming no row, which makes every required model missing.
+ *
+ * `warnings` is everything the validation had to say, optional models
+ * included, kept for the record rather than for a decision. `connectionName`
+ * is the snapshot: the row may be gone by the time anyone reads the trail,
+ * and an audit row is immutable, so the name cannot be filled in later.
+ */
+export interface IncompleteConnectionPermissions {
+  connectionId: string;
+  connectionName: string | null;
+  missingModels: string[];
+  deniedOperations: DeniedModelOperations[];
+  warnings: string[];
+}
+
+/**
+ * Called by `createAgent` once a connection's model catalogue has been
+ * validated and it cannot grant everything the template requires.
+ *
+ * Timing: BEFORE the grant rows are inserted, and therefore before everything
+ * that can still throw — one step earlier than `onPermissionsConfigured`,
+ * which cannot fire until the rows it describes exist. The gap is the one fact
+ * worth keeping even when the insert or the tail fails, so it is recorded
+ * first. The trade-off is real and deliberate: a hook that throws takes the
+ * grant insert down with it, so a caller must not let one escape —
+ * `deferAuditLog` never throws, which is why both routes use it.
+ *
+ * The agent is deliberately still created — a partly-capable agent beats a
+ * failed create, and an admin can grant the rest by hand. What is not
+ * acceptable is doing it quietly, so both routes also fold the gap into the
+ * 201's `warning` field.
+ */
+export type OnPermissionsIncomplete = (
+  agent: typeof agents.$inferSelect,
+  entry: IncompleteConnectionPermissions
+) => void;
+
+/**
  * The auditable moments inside `createAgent`, handed to the caller as they
  * happen rather than reported once the function returns.
  *
@@ -229,12 +326,14 @@ export type OnPermissionsConfigured = (
  * actor (`user` vs `api_key`) and its own writer — which is how `createAgent`
  * stays audit-agnostic without giving up correct timing.
  *
- * Both hooks are pinned by ordering tests in create-agent-service.test.ts; the
- * route-level consequence is pinned in agents-create.test.ts.
+ * All three hooks are pinned by ordering tests in create-agent-service.test.ts;
+ * the route-level consequence is pinned in agents-create.test.ts and
+ * v1/agents-create.test.ts.
  */
 export type CreateAgentHooks = {
   onCreated?: OnAgentCreated;
   onPermissionsConfigured?: OnPermissionsConfigured;
+  onPermissionsIncomplete?: OnPermissionsIncomplete;
 };
 
 /**
@@ -253,6 +352,10 @@ export type CreateAgentHooks = {
  * `autoConfiguredPermissions` is the same data `onPermissionsConfigured`
  * already delivered, kept here for the return contract. Audit from the hook,
  * not from this field: this field only exists on the path where nothing threw.
+ * `incompletePermissions` mirrors `onPermissionsIncomplete` the same way, and
+ * carries the same caveat. Unlike the other two it is also read on the success
+ * path proper: both routes fold it into the 201's `warning` string, so a
+ * provisioning script that checks that one field still sees everything.
  */
 export type CreateAgentResult =
   | {
@@ -260,6 +363,10 @@ export type CreateAgentResult =
       agent: typeof agents.$inferSelect;
       audit: CreateAgentAuditInfo;
       autoConfiguredPermissions: AutoConfiguredConnection[];
+      /** Required models no connection could grant — empty on a clean create. */
+      incompletePermissions: IncompleteConnectionPermissions[];
+      /** Template-recommended MCP tools that could not be granted — empty when all were. */
+      skippedMcpTools: string[];
       // Best-effort OpenClaw runtime apply (#880): the agent row is committed
       // regardless. On regen/runtime-wait failure the create still succeeds
       // (201 at the route); the caller surfaces `runtimeWarning` to the user and
@@ -380,7 +487,7 @@ export async function createAgent(
 
   // Determine model: use template-aware resolver when modelHint is present,
   // fall back to provider default for templates without a hint (e.g. "custom").
-  const defaultProvider = (await getSetting("default_provider")) as ProviderName | null;
+  const defaultProvider = (await getUsableDefaultProvider()) as ProviderName | null;
 
   let model: string;
   let modelSelectionSource: "template-hint" | "provider-default" = "provider-default";
@@ -419,9 +526,7 @@ export async function createAgent(
       throw err;
     }
   } else {
-    model = defaultProvider
-      ? await getDefaultModel(defaultProvider)
-      : "anthropic/claude-haiku-4-5-20251001";
+    model = defaultProvider ? await getDefaultModel(defaultProvider) : BALANCED_ANCHORS.anthropic;
     modelSelectionReason = `provider-default (${defaultProvider ?? "anthropic fallback"})`;
   }
 
@@ -472,47 +577,71 @@ export async function createAgent(
   hooks?.onCreated?.(agent, auditInfo);
 
   const autoConfiguredPermissions: AutoConfiguredConnection[] = [];
+  const incompletePermissions: IncompleteConnectionPermissions[] = [];
 
   // Auto-configure Odoo permissions when template has odooConfig
   if (template.odooConfig && connectionId) {
-    const connRows = await db
+    const [connRow] = await db
       .select()
       .from(integrationConnections)
       .where(eq(integrationConnections.id, connectionId));
 
-    if (connRows.length > 0) {
-      const connectionData = connRows[0].data as {
-        models?: Array<{
-          model: string;
-          name: string;
-          access?: { read: boolean; create: boolean; write: boolean; delete: boolean };
-        }>;
-      } | null;
-      const models = connectionData?.models ?? [];
+    const connectionData = (connRow?.data ?? null) as {
+      models?: Array<{
+        model: string;
+        name: string;
+        access?: { read: boolean; create: boolean; write: boolean; delete: boolean };
+      }>;
+    } | null;
+    const models = connectionData?.models ?? [];
 
-      const validation = validateOdooTemplate(template.odooConfig, models);
+    // A connectionId naming no row used to skip this whole block, so the agent
+    // came out with zero Odoo permissions and a clean 201 — the loudest case
+    // of exactly the silence #1208 is about. Validating against the empty
+    // catalogue instead makes every required model report itself, through the
+    // one code path rather than a special case bolted beside it.
+    const validation = validateOdooTemplate(template.odooConfig, models);
 
-      if (validation.availableModels.length > 0) {
-        const permissionRows = validation.availableModels.flatMap((m) =>
-          m.operations.map((op) => ({
-            agentId: agent.id,
-            connectionId,
-            model: m.model,
-            operation: op,
-          }))
-        );
+    // What the connection cannot grant is the single most important fact about
+    // the agent that was just created, and it used to be computed here and
+    // discarded (#1208). Recorded before the grants below, so a throw in the
+    // insert or the tail cannot lose it — see OnPermissionsIncomplete.
+    if (validation.missingModels.length > 0 || validation.deniedOperations.length > 0) {
+      const gap: IncompleteConnectionPermissions = {
+        connectionId,
+        connectionName: connRow?.name ?? null,
+        missingModels: validation.missingModels,
+        deniedOperations: validation.deniedOperations,
+        // Said out loud, because "model not available" for every model reads
+        // as a stale catalogue rather than as a connection that isn't there.
+        warnings: connRow
+          ? validation.warnings
+          : ["connection not found — no model catalogue to grant from", ...validation.warnings],
+      };
+      incompletePermissions.push(gap);
+      hooks?.onPermissionsIncomplete?.(agent, gap);
+    }
 
-        await db.insert(agentConnectionPermissions).values(permissionRows);
-
-        // Committed, and the tail below can still throw — record it now, for
-        // the same reason onCreated fires early. See CreateAgentHooks.
-        const entry: AutoConfiguredConnection = {
+    if (validation.availableModels.length > 0) {
+      const permissionRows = validation.availableModels.flatMap((m) =>
+        m.operations.map((op) => ({
+          agentId: agent.id,
           connectionId,
-          permissions: permissionRows.map((p) => ({ model: p.model, operation: p.operation })),
-        };
-        autoConfiguredPermissions.push(entry);
-        hooks?.onPermissionsConfigured?.(agent, entry);
-      }
+          model: m.model,
+          operation: op,
+        }))
+      );
+
+      await db.insert(agentConnectionPermissions).values(permissionRows);
+
+      // Committed, and the tail below can still throw — record it now, for
+      // the same reason onCreated fires early. See CreateAgentHooks.
+      const entry: AutoConfiguredConnection = {
+        connectionId,
+        permissions: permissionRows.map((p) => ({ model: p.model, operation: p.operation })),
+      };
+      autoConfiguredPermissions.push(entry);
+      hooks?.onPermissionsConfigured?.(agent, entry);
     }
   }
 
@@ -536,6 +665,65 @@ export async function createAgent(
       };
       autoConfiguredPermissions.push(entry);
       hooks?.onPermissionsConfigured?.(agent, entry);
+    }
+  }
+
+  // Auto-grant MCP tools from the template's recommendedTools wish-list
+  // (agent-templates/recommended-tools.ts). Unlike Odoo/email, this doesn't
+  // need a user-selected connectionId: the match is automatic — first ACTIVE
+  // connection whose preset matches each wish-list entry. A tool that isn't
+  // in that connection's synced `data.tools` (renamed/removed upstream, or
+  // no connection for the preset at all) is skipped — templates must never
+  // fail to create an agent over this. Gated behind the feature flag: with
+  // PINCHY_MCP_ENABLED off, "mcp" connections/permissions are never touched
+  // here (the entire MCP surface stays absent). The skip list is returned so
+  // the route can tell the person who just created the agent, instead of them
+  // discovering the gap when the agent says "I can't do that".
+  const skippedMcpTools: string[] = [];
+
+  if (isMcpEnabled() && template.recommendedTools?.length) {
+    const mcpConnRows = await db
+      .select()
+      .from(integrationConnections)
+      .where(
+        and(eq(integrationConnections.type, "mcp"), eq(integrationConnections.status, "active"))
+      );
+
+    const mcpConnections: McpConnectionInfo[] = mcpConnRows.flatMap((row) => {
+      const data = row.data as McpIntegrationData | null;
+      if (!data?.preset) return [];
+      return [{ id: row.id, preset: data.preset, tools: (data.tools ?? []).map((t) => t.name) }];
+    });
+
+    const { grants, skipped } = applyRecommendedTools(template.recommendedTools, mcpConnections);
+    skippedMcpTools.push(...skipped.map((rt) => rt.tool));
+
+    if (grants.length > 0) {
+      const permissionRows = grants.map((g) => ({
+        agentId: agent.id,
+        connectionId: g.connectionId,
+        model: "mcp",
+        operation: g.toolName,
+      }));
+
+      await db.insert(agentConnectionPermissions).values(permissionRows);
+
+      // One entry per connection, the same contract as Odoo/email. The skips
+      // ride along on the entry of the connection whose preset they belong
+      // to, so an analyst drilling into the row sees what was NOT granted.
+      for (const connId of [...new Set(permissionRows.map((p) => p.connectionId))]) {
+        const preset = mcpConnections.find((c) => c.id === connId)?.preset;
+        const presetSkips = skipped.filter((rt) => rt.preset === preset);
+        const entry: AutoConfiguredConnection = {
+          connectionId: connId,
+          permissions: permissionRows
+            .filter((p) => p.connectionId === connId)
+            .map((p) => ({ model: p.model, operation: p.operation })),
+          ...(presetSkips.length > 0 ? { skippedTools: presetSkips } : {}),
+        };
+        autoConfiguredPermissions.push(entry);
+        hooks?.onPermissionsConfigured?.(agent, entry);
+      }
     }
   }
 
@@ -579,7 +767,7 @@ export async function createAgent(
     } catch {
       // OC client not initialised (rare in tests / pre-setup). Skip the wait.
     }
-    await waitForAgentInRuntime(client, agent.id);
+    await waitForAgentInRuntimeOnClient(client, agent.id);
   } catch (err) {
     console.error("Failed to apply new agent config to the OpenClaw runtime:", err);
     runtimeWarning =
@@ -595,6 +783,8 @@ export async function createAgent(
     agent,
     audit: auditInfo,
     autoConfiguredPermissions,
+    incompletePermissions,
+    skippedMcpTools,
     runtimeWarning,
     runtimeApplyError,
   };

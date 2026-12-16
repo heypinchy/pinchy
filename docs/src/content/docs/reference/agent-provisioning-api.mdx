@@ -123,7 +123,12 @@ curl -X POST https://pinchy.example.com/api/v1/agents \
 
 **Response:** `201 Created` with the created agent — the same object shape as the list above, returned bare (not wrapped in an envelope).
 
-One field can join it. The agent row is committed before Pinchy pushes the new configuration to the OpenClaw runtime, and that push is best-effort: if it fails, the agent still exists and the response is still `201`, but it carries a `warning` string saying so.
+One field can join it. Two things can go wrong after the agent row is committed, and neither of them turns the response into an error — the agent exists either way, so a `4xx` would be a lie. Both are reported through the same `warning` string:
+
+- **The runtime apply failed.** Pinchy pushes the new configuration to the OpenClaw runtime after committing the row, best-effort.
+- **The connection could not grant everything the template needs.** An Odoo template names the models it requires; the connection's model catalogue is a snapshot from the last **Sync Schema**, and its Odoo user has its own access rights. A model the catalogue has never been probed for — or one it has, but may not write — is not granted, and the agent comes out unable to do part of what its template describes.
+
+When both happen, both sentences appear in the one field.
 
 ```json
 {
@@ -133,7 +138,7 @@ One field can join it. The agent row is committed before Pinchy pushes the new c
 }
 ```
 
-The field is absent on a clean create, so `warning` is the whole check. It matters most for the use case this API exists for: a provisioning script that treats `201` as done would create an agent that can't be chatted with yet. OpenClaw reconciles on its next restart or config change, so the usual response is to log it and re-check — not to retry the create, which would give you a second agent. The failure is also recorded in the audit trail as a `config.changed` entry with `action: "runtime_apply_failed"`.
+The field is absent on a clean create, so `warning` is the whole check. It matters most for the use case this API exists for: a provisioning script that treats `201` as done would create an agent that can't be chatted with yet, or one that will fail its first Odoo call. Neither is worth retrying the create over — that would give you a second agent. For a runtime-apply failure, log it and re-check; OpenClaw reconciles on its next restart or config change. For an incomplete grant, re-sync the connection's schema in **Settings → Integrations** and grant the rest in the agent's Permissions tab. Both are also recorded in the audit trail as `config.changed` entries, with `action: "runtime_apply_failed"` and `action: "agent_integration_permissions_incomplete"` respectively.
 
 **Errors:**
 
@@ -190,7 +195,7 @@ A personal agent's id also answers `404` here — see [`GET /api/v1/agents`](#ge
 
 ### `DELETE /api/v1/agents/:agentId`
 
-Delete a shared agent. **Requires `agents:delete`.** Personal agents (auto-created Smithers instances) aren't reachable through this API at all, so deleting one isn't possible — the id answers `404`, the same as an unknown id.
+Delete a shared agent. **Requires `agents:delete`.** If the agent had the last Telegram bot, every user's Telegram link is removed with it. Personal agents (auto-created Smithers instances) aren't reachable through this API at all, so deleting one isn't possible — the id answers `404`, the same as an unknown id.
 
 ```bash
 curl -X DELETE https://pinchy.example.com/api/v1/agents/<agentId> \
@@ -225,7 +230,7 @@ To create a key:
 4. Click **Create**.
 
 :::caution[Shown once]
-The plaintext key is displayed exactly once, right after creation. Copy it before closing the dialog — Pinchy never stores or displays it again. If you lose it, revoke the key and issue a new one.
+The plaintext key is displayed exactly once, right after creation. Click **Copy key** before closing the dialog — Pinchy never stores or displays it again. If you lose it, revoke the key and issue a new one.
 :::
 
 Afterward, the key list shows its name, first few characters, scopes, who created it, and its dates — never the secret itself.
@@ -244,7 +249,7 @@ This is the same model as a GCP service account key or a Datadog org API key, an
 
 The plaintext key was shown exactly once, to the person who created it. Pinchy has no copy and can't tell you where theirs ended up — a password manager, a CI secret store, a text file, all three. So when someone leaves, **assume they still have every key they created**, and decide what that's worth to you.
 
-The key list has a **Created by** column for exactly this. It shows who created each key and flags the ones whose creator is no longer active:
+The key list has a **Created by** column for exactly this. It shows who created each key and flags the ones whose creator is no longer active — deactivated, deleted, or demoted from admin:
 
 1. Open **Settings → API Keys** and look for keys flagged **No longer active**.
 2. For each one, issue a replacement key with the same scopes, update whatever consumes it, then revoke the old one — in that order, so nothing goes dark in between.
@@ -260,26 +265,53 @@ Setting an expiry when you create a key puts a ceiling on all of this: an expire
 
 ## Rate limiting
 
-There is no rate limit on `/api/v1/*`. A key that authenticates can call any endpoint it's [scoped](#scopes) for as fast as the client sends requests.
-
 Better Auth's API key plugin ships a per-key limiter, but its default — 10 requests per 24 hours — would throttle a legitimately busy CI pipeline or provisioning script, so Pinchy turns it off. Better Auth's own general-purpose rate limiter doesn't step in either: it guards Better Auth's router, and `/api/v1/*` never passes through it — key verification happens through a direct server-side call instead.
 
-This is a known gap, not a feature. If you expose this API outside a trusted network, put rate limiting in front of it yourself — a reverse proxy is the usual place. The one thing that's bounded regardless is the audit trail itself: a request denied for a missing scope is throttled to one row per key per minute (see [Auditing](#auditing) below), so a client hammering the API can't also turn the audit log into a flood.
+Pinchy applies its own limits instead, in-process, per running container:
+
+| Limiter             | Bucket           | Limit                 | Response when exceeded                         |
+| ------------------- | ---------------- | --------------------- | ---------------------------------------------- |
+| Verified key        | the key's own id | 300 requests / minute | `429 Too Many Requests` with `Retry-After: 60` |
+| Invalid-key attempt | the caller's IP  | 20 attempts / minute  | `429 Too Many Requests` with `Retry-After: 60` |
+
+The per-key limit is deliberately generous — it exists to bound a compromised or malfunctioning key, not to throttle normal automation traffic. The invalid-key limit is deliberately strict: it only ever counts requests that never verified (missing key, malformed key, unknown key, expired/disabled/revoked key), which is the shape of a brute-force or key-guessing attempt, not of legitimate use.
+
+A **malformed** key — anything not starting with `pinchy_`, which is every key Pinchy has ever issued — is rejected on the spot, before the hash and database lookup a real verification costs. It still counts against the limit above; it just doesn't cost us anything to say no. That covers the bulk of what a public endpoint actually receives: scanners spraying other products' token formats.
+
+```json
+{ "error": "Too many requests" }
+```
+
+Both limiters are per-container and reset on restart — the same trade-off Pinchy makes everywhere else it rate-limits in-process (see [Auditing](#auditing) below for how throttled bursts are recorded). If you run multiple replicas, or want a lower bound before traffic reaches Pinchy at all, put a limiter in front of this API too — a reverse proxy is still the usual place for that.
+
+### What the invalid-key limiter assumes
+
+It reads the caller's address from the **last** hop of `X-Forwarded-For` — the one the proxy directly in front of Pinchy appended, rather than the first, which a client can prefix with any value it likes. That is exactly right for the deployments Pinchy ships, where Caddy terminates the connection and observes the peer itself.
+
+Two consequences worth knowing before you rely on it:
+
+- **Expose Pinchy's port directly and the bucket is caller-chosen.** With no proxy in front, `X-Forwarded-For` is whatever the caller wrote, so a determined client picks a fresh bucket per request. Run Pinchy behind the reverse proxy it ships with — the limiter is defense in depth, not a substitute for one at the edge.
+- **Put another proxy in front of Caddy and the bucket collapses.** Behind a CDN, the address Caddy observes is the CDN's, so invalid-key attempts from every client share one budget. Only the invalid-key path is affected — verified keys are bucketed by key id and never touch it.
+
+Pinchy tracks at most 50,000 addresses at a time and reclaims a bucket once its window has elapsed. If a flood ever fills that table, a not-yet-seen address is refused rather than waved through, and already-tracked addresses keep their own budget.
 
 ## Auditing
 
 Every provisioning action taken with a key is written to the [audit trail](/concepts/audit-trail/). So is key lifecycle when an admin drives it — issuing and revoking a key through Settings → API Keys.
 
-| Event               | Actor       | When                                                                                                                                                                                                                                                                                                                             |
-| ------------------- | ----------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `agent.created`     | the API key | `POST /api/v1/agents` succeeds, or fails with `422`                                                                                                                                                                                                                                                                              |
-| `agent.deleted`     | the API key | `DELETE /api/v1/agents/:agentId` succeeds                                                                                                                                                                                                                                                                                        |
-| `config.changed`    | the API key | `POST /api/v1/agents` auto-configures an integration connection's permissions for the agent (`action: "agent_integration_permissions_auto_configured"`), or the agent was created but couldn't be applied to the runtime (`action: "runtime_apply_failed"`, `outcome: failure` — the same condition the `warning` field reports) |
-| `auth.scope_denied` | the API key | A verified key is missing a required [scope](#scopes) (403) — throttled to one row per key per minute                                                                                                                                                                                                                            |
-| `api_key.created`   | the admin   | A key is issued in Settings → API Keys                                                                                                                                                                                                                                                                                           |
-| `api_key.deleted`   | the admin   | A key is revoked in Settings → API Keys                                                                                                                                                                                                                                                                                          |
+| Event               | Actor                                               | When                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
+| ------------------- | --------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `agent.created`     | the API key                                         | `POST /api/v1/agents` succeeds, or fails with `422`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
+| `agent.deleted`     | the API key                                         | `DELETE /api/v1/agents/:agentId` succeeds. `detail.channelLinksCleared` counts the Telegram links that ended with the last bot                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
+| `config.changed`    | the API key                                         | `POST /api/v1/agents` auto-configures an integration connection's permissions for the agent (`action: "agent_integration_permissions_auto_configured"`), the connection could not grant everything the template requires (`action: "agent_integration_permissions_incomplete"`, `outcome: failure`, with `missingModels` and `deniedOperations` — the agent is still created, just not fully capable, and the same summary rides on the response's `warning`), or the agent was created but couldn't be applied to the runtime (`action: "runtime_apply_failed"`, `outcome: failure` — the same condition the `warning` field reports) |
+| `auth.scope_denied` | the API key                                         | A verified key is missing a required [scope](#scopes) (403) — throttled to one row per key per minute                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
+| `auth.rate_limited` | the API key, or `system` for an invalid-key attempt | A [rate limit](#rate-limiting) (429) is hit — the key's own request budget, or an IP's invalid-key-attempt budget. `detail.reason` distinguishes `"api_key"` from `"invalid_api_key"`. Throttled to one row per key per minute for the former; for the latter, one row per minute in total (see below).                                                                                                                                                                                                                                                                                                                                |
+| `api_key.created`   | the admin                                           | A key is issued in Settings → API Keys                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
+| `api_key.deleted`   | the admin                                           | A key is revoked in Settings → API Keys                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
 
-A denial that lands inside an open one-minute window isn't dropped, either — the next `auth.scope_denied` row that does get written carries a `suppressedSinceLastEntry` count of how many were folded into it, so the trail still shows the volume even though it isn't writing a row per attempt.
+A denial that lands inside an open one-minute window isn't dropped, either — the next `auth.scope_denied` or `auth.rate_limited` row that does get written carries a `suppressedSinceLastEntry` count of how many were folded into it, so the trail still shows the volume even though it isn't writing a row per attempt.
+
+An ordinary invalid-key attempt that never crosses the rate limit stays unaudited — same reasoning as a plain `401`: anyone on the internet can present a garbage key, so auditing every one would hand an unauthenticated caller an unbounded write into the audit table. What makes it safe to record a throttled one is the bound, and for this event the bound is **one row per minute across the whole endpoint**, not one per address. The address is chosen by the caller, so a window keyed on it would grow with every new source and stop bounding anything — the same rule the domain lock's `auth.host_blocked` follows. The row that does get written still names the `remoteAddress` it saw, and `suppressedSinceLastEntry` reports how many attempts it stands for. The cost is stated plainly: within a minute, a flood from one source can mask a throttle from another.
 
 Actions taken **with** a key are logged with `actorType: "api_key"` and the key's own id as `actorId` — the key is its own accountable actor, not a stand-in for a person. Each entry's `detail` also carries an `apiKey: { id, name }` snapshot, so the trail still names the key in plain language after the key itself has been revoked and its row is gone.
 

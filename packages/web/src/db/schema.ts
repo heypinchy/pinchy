@@ -15,6 +15,7 @@ import {
   pgView,
   primaryKey,
   check,
+  unique,
 } from "drizzle-orm/pg-core";
 import { isNull, sql, relations } from "drizzle-orm";
 import {
@@ -38,9 +39,14 @@ import {
   type NotificationStatus,
   KB_INDEX_JOB_STATUSES,
   KB_INDEX_JOB_ACTIVE_STATUSES,
+  KB_INDEX_JOB_TRIGGERS,
   type KbIndexJobStatus,
+  type KbIndexJobTrigger,
+  BUDGET_ACTIONS,
+  type BudgetAction,
 } from "./enums";
 import type { EmailWorkflowFilter, ProcessedEmailOutcome } from "@/lib/email-workflows/types";
+import type { FolderPlanSegment } from "@/lib/knowledge/folder-plan";
 import type { IngestResult } from "@/lib/knowledge/ingest";
 import type { ChunkLocator } from "@/lib/knowledge/locator";
 import type { OpenClawModelDefinition } from "@/lib/openclaw-builtin-models";
@@ -76,6 +82,25 @@ export type AgentPluginConfig = {
     language?: string;
     country?: string;
     freshness?: string;
+  };
+  /**
+   * Tools that require an inline human confirmation before the agent may
+   * execute them (#124 Tier 2). The acting user approves their own call;
+   * the gate (pinchy-approvals) enforces it server-side.
+   */
+  "pinchy-approvals"?: {
+    /**
+     * Per tool, optionally per resource: `"odoo_delete"` covers the tool,
+     * `"odoo_delete:account.move"` is an exception for one model (#1133).
+     * See `lib/approvals/policy.ts` for how the two resolve.
+     */
+    confirm?: Record<string, "confirm" | "allow">;
+    /**
+     * Pre-#1133 shape, still READ so an agent configured before the switch
+     * keeps its policy (`getConfirmMap`). Nothing writes it any more; an agent
+     * converges to `confirm` the first time it is saved.
+     */
+    confirmTools?: string[];
   };
 };
 
@@ -126,7 +151,13 @@ export const users = pgTable(
     createdAt: timestamp("created_at").notNull().defaultNow(),
     updatedAt: timestamp("updated_at").notNull().defaultNow(),
   },
-  (table) => [check("users_role_check", sql`${table.role} ${inEnum(USER_ROLES)}`)]
+  (table) => [
+    check("users_role_check", sql`${table.role} ${inEnum(USER_ROLES)}`),
+    // The approvals gate resolves the lowercased session-key principal back to
+    // the case-preserved user id via `lower(id) = ?` (resolveRequesterUserId in
+    // the gate-check route); this keeps that per-gated-call lookup off a seq scan.
+    index("users_lower_id_idx").on(sql`lower(${table.id})`),
+  ]
 );
 
 export const sessions = pgTable(
@@ -142,6 +173,10 @@ export const sessions = pgTable(
     expiresAt: timestamp("expires_at").notNull(),
     ipAddress: text("ip_address"),
     userAgent: text("user_agent"),
+    // Better Auth `admin` plugin column (impersonation). Pinchy never impersonates,
+    // so it stays NULL — but better-auth >=1.7 checks the Drizzle schema against
+    // what its plugins declare at first use and refuses to run with this missing.
+    impersonatedBy: text("impersonated_by"),
     createdAt: timestamp("created_at").notNull().defaultNow(),
     updatedAt: timestamp("updated_at").notNull().defaultNow(),
   },
@@ -266,8 +301,9 @@ export const agents = pgTable(
     visibility: text("visibility").$type<AgentVisibility>().notNull().default("restricted"),
     greetingMessage: text("greeting_message").notNull(),
     tagline: text("tagline"),
-    // Per-agent starter prompts (#570): clickable suggestion chips shown in
-    // the empty chat to lower the entry barrier for role-specific agents.
+    // Per-agent starter prompts (#570): clickable suggestion chips shown below
+    // the greeting of a new conversation to lower the entry barrier for
+    // role-specific agents.
     // Empty array = no chips (the default).
     starterPrompts: jsonb("starter_prompts").$type<string[]>().notNull().default([]),
     avatarSeed: text("avatar_seed"),
@@ -323,6 +359,87 @@ export const agentGroups = pgTable(
   ]
 );
 
+// ── Tool-call approvals (pinchy-approvals, #124) ────────────────────────
+//
+// A durable, server-enforced human-in-the-loop confirmation record. Tier 2
+// (`confirm`) — the acting user approves their own gated tool call inline in
+// chat. `escalate` is reserved for the deferred four-eyes tier and is not yet
+// used. A grant is bound to (agentId, requesterId, argsDigest, sessionKey) and
+// consumed exactly once — never shared across users of a shared agent, and
+// never shared across tools (two gated tools can receive identical params).
+export const approvalTierEnum = pgEnum("approval_tier", ["confirm", "escalate"]);
+export const approvalStatusEnum = pgEnum("approval_status", [
+  "pending",
+  "approved",
+  "denied",
+  "consumed",
+  "expired",
+]);
+
+export const toolApproval = pgTable(
+  "tool_approval",
+  {
+    id: text("id")
+      .primaryKey()
+      .$defaultFn(() => crypto.randomUUID()),
+    agentId: text("agent_id")
+      .notNull()
+      .references(() => agents.id, { onDelete: "cascade" }),
+    // requesterId / approverId are the acting principal derived from the OpenClaw
+    // session key (agent:<id>:direct:<userId>) — the same identity `audit_log`
+    // stores in `actorId`. Like actorId, they are plain text with NO FK to
+    // `user.id`: a chat principal is not guaranteed to be a Better-Auth user row
+    // (Telegram senderId, group principals, …), so an FK here would reject
+    // legitimate confirmations. User-specificity is still enforced by matching
+    // requesterId against approverId (both are `session.user.id`).
+    requesterId: text("requester_id").notNull(),
+    sessionKey: text("session_key").notNull(),
+    toolName: text("tool_name").notNull(),
+    // The OpenClaw tool call this confirmation is holding up. It is what the
+    // `plugin.approval.requested` broadcast is keyed on, so it is how a card
+    // the user clicks finds the suspended call to resume — (agent, requester,
+    // session, tool, argsDigest) cannot do that, because one turn can emit the
+    // same call twice and both would match. Nullable: a run context can carry
+    // no call id, and every row written before #1132 has none.
+    toolCallId: text("tool_call_id"),
+    // OpenClaw's own id for the suspended call, learned from the
+    // `plugin.approval.requested` broadcast. Resolving the run needs it.
+    //
+    // Stored on the row rather than in process memory on purpose: OpenClaw
+    // keeps an accepted approval pending until its timeout and never discards
+    // one because the reviewing connection dropped, and an `operator.admin`
+    // client may resolve it from ANY connection — so a Pinchy restart mid
+    // confirmation stays recoverable, and the card the user is looking at
+    // keeps working.
+    openclawApprovalId: text("openclaw_approval_id"),
+    argsDigest: text("args_digest").notNull(),
+    argsSummary: jsonb("args_summary").$type<Record<string, unknown>>(),
+    tier: approvalTierEnum("tier").notNull().default("confirm"),
+    status: approvalStatusEnum("status").notNull().default("pending"),
+    approverId: text("approver_id"),
+    decisionReason: text("decision_reason"),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    decidedAt: timestamp("decided_at", { withTimezone: true }),
+    consumedAt: timestamp("consumed_at", { withTimezone: true }),
+    expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
+  },
+  (table) => [
+    // The gate's hot path looks up an unconsumed grant for an exact call.
+    index("tool_approval_lookup_idx").on(
+      table.agentId,
+      table.requesterId,
+      table.toolName,
+      table.argsDigest,
+      table.status
+    ),
+    // The chat UI lists a requester's pending confirmations.
+    index("tool_approval_requester_status_idx").on(table.requesterId, table.status),
+    // An arriving `plugin.approval.requested` broadcast carries only the tool
+    // call id, so this is the lookup that turns it into our row.
+    index("tool_approval_call_idx").on(table.toolCallId),
+  ]
+);
+
 export const invites = pgTable(
   "invites",
   {
@@ -366,7 +483,13 @@ export const inviteGroups = pgTable(
       .notNull()
       .references(() => groups.id, { onDelete: "cascade" }),
   },
-  (table) => [primaryKey({ columns: [table.inviteId, table.groupId] })]
+  (table) => [
+    primaryKey({ columns: [table.inviteId, table.groupId] }),
+    // Deleting a group cascades here, and `gated-config.ts` deletes EVERY group
+    // in one statement when the enterprise gate lapses. The PK leads with
+    // inviteId, so each of those deletes scanned the whole table.
+    index("invite_groups_group_idx").on(table.groupId),
+  ]
 );
 
 // ── Relations ───────────────────────────────────────────────────────────
@@ -607,7 +730,15 @@ export const emailWorkflows = pgTable(
     enabled: boolean("enabled").notNull().default(false),
     status: text("status").$type<EmailWorkflowStatus>().notNull().default("pending"),
     openclawJobId: text("openclaw_job_id"),
-    createdBy: text("created_by").references(() => users.id),
+    // `set null` (not cascade): deleting the user who created a workflow must
+    // not take the workflow (and its mailbox connections) down with them —
+    // `loadDispatchableWorkflows` treats a null `createdBy` as "no creator
+    // recipient" and drops the workflow from the shared-agent fan-out rather
+    // than crashing on it. It also *reports* the drop as `unrunnable`, and the
+    // sweep turns that into the workflow's `error` status: the row survives
+    // still `enabled`, so without that this FK would have traded a hard failure
+    // (the old rejected DELETE) for a silent one.
+    createdBy: text("created_by").references(() => users.id, { onDelete: "set null" }),
     createdAt: timestamp("created_at").notNull().defaultNow(),
     updatedAt: timestamp("updated_at").notNull().defaultNow(),
   },
@@ -619,6 +750,11 @@ export const emailWorkflows = pgTable(
     index("email_workflows_enabled_idx")
       .on(table.enabled)
       .where(sql`${table.enabled}`),
+    // `set null` above still has to FIND these rows when a user row goes away,
+    // exactly as a cascade would — and the partial index right above cannot
+    // serve that scan (it covers only enabled rows). Guarded by
+    // cascade-index-coverage.integration.test.ts.
+    index("email_workflows_created_by_idx").on(table.createdBy),
     check("email_workflows_status_check", sql`${table.status} ${inEnum(EMAIL_WORKFLOW_STATUSES)}`),
   ]
 );
@@ -638,7 +774,19 @@ export const emailWorkflowConnections = pgTable(
     sinceTs: timestamp("since_ts").notNull(),
     addedAt: timestamp("added_at").notNull().defaultNow(),
   },
-  (table) => [primaryKey({ columns: [table.workflowId, table.connectionId] })]
+  (table) => [
+    primaryKey({ columns: [table.workflowId, table.connectionId] }),
+    // Disconnecting an integration hard-deletes the connection row
+    // (`DELETE /api/integrations/:connectionId`), cascading here. The PK leads
+    // with workflowId, so that cascade had no usable index.
+    //
+    // That cascade can take away a workflow's LAST connection, leaving it
+    // enabled with nothing to watch. `loadDispatchableWorkflows` LEFT-joins this
+    // table so such a workflow still surfaces (reported `watches-no-mailbox`)
+    // instead of vanishing from the query — an inner join dropped it before the
+    // sweep could mark it, and it went on displaying `active` while idle.
+    index("email_workflow_connections_connection_idx").on(table.connectionId),
+  ]
 );
 
 // The ledger is the source of truth for processed-tracking. A claim is an atomic
@@ -737,6 +885,11 @@ export const notificationRecipients = pgTable(
   (table) => [
     primaryKey({ columns: [table.userId, table.notificationId] }),
     index("notification_recipients_user_unread_idx").on(table.userId, table.readAt),
+    // Deleting a notification cascades here; the PK leads with userId, so that
+    // delete would otherwise fall back to a full-table scan for the matching
+    // notificationId rows. Leading with notificationId gives the cascade a
+    // usable index.
+    index("notification_recipients_notification_idx").on(table.notificationId),
   ]
 );
 
@@ -808,6 +961,38 @@ export const usageRecords = pgTable(
     // pre-#767 gauge rows (also run_id NULL) never collide with a real run id.
     // onConflictDoNothing(target [sessionKey, runId]) relies on this index.
     uniqueIndex("uq_usage_session_run").on(table.sessionKey, table.runId),
+  ]
+);
+
+// ── Cost Budgets (#36) ───────────────────────────────────────────────
+
+// A monthly USD limit on what usage_records says an agent — or, with agent_id
+// NULL, the whole instance — has spent this calendar month (org timezone).
+// Design of record: plans/2026-10-16-cost-governance-design.md.
+//
+// `warned_period` / `exceeded_period` hold the 'YYYY-MM' an alert last fired
+// for. They are claimed with a conditional UPDATE (… WHERE period IS DISTINCT
+// FROM $p RETURNING), so a restart or two overlapping sweeps can never write
+// the same alert twice — the reason budgets are a table and not settings keys.
+export const costBudgets = pgTable(
+  "cost_budgets",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    agentId: text("agent_id").references(() => agents.id, { onDelete: "cascade" }),
+    monthlyLimitUsd: numeric("monthly_limit_usd", { precision: 12, scale: 2 }).notNull(),
+    onExceeded: text("on_exceeded").$type<BudgetAction>().notNull(),
+    warnedPeriod: text("warned_period"),
+    exceededPeriod: text("exceeded_period"),
+    createdAt: timestamp("created_at").notNull().defaultNow(),
+    updatedAt: timestamp("updated_at").notNull().defaultNow(),
+  },
+  (table) => [
+    // One instance budget (agent_id NULL) and one per agent. NULLS NOT
+    // DISTINCT is what makes the first half true: by default Postgres would
+    // accept any number of NULL rows.
+    unique("cost_budgets_agent_id_unique").on(table.agentId).nullsNotDistinct(),
+    check("cost_budgets_on_exceeded_check", sql`${table.onExceeded} ${inEnum(BUDGET_ACTIONS)}`),
+    check("cost_budgets_limit_positive_check", sql`${table.monthlyLimitUsd} > 0`),
   ]
 );
 
@@ -891,6 +1076,10 @@ export const uploadedFiles = pgTable(
   (t) => [
     index("idx_uploaded_files_gc").on(t.status, t.expiresAt),
     index("idx_uploaded_files_user_agent_draft").on(t.userId, t.agentId, t.draftId),
+    // The serving route's authorization lookup: (agentId, filename, userId) —
+    // mirrors idx_agent_delivered_files_lookup below. Leading with agentId also
+    // gives the agent-delete cascade a usable index.
+    index("idx_uploaded_files_lookup").on(t.agentId, t.filename, t.userId),
   ]
 );
 
@@ -931,6 +1120,21 @@ export const agentDeliveredFiles = pgTable(
     sessionKey: text("session_key").notNull(),
     filename: text("filename").notNull(),
     mimeType: text("mime_type").notNull(),
+    // What was delivered, as opposed to what it was called (#903). A grant used
+    // to name a file, while the promise it makes is about bytes: "this user may
+    // fetch the file that was handed to them". On a shared agent every member's
+    // chats write into one workspace, so anything that changes the bytes behind
+    // a granted name serves those new bytes under the old grant — including
+    // another user's. Two reachable paths: `pinchy_write(overwrite=true)` inside
+    // `workbench/`, and plain creation of `workbench/x.pdf` shadowing an
+    // `uploads/x.pdf` delivery, since the serving route searched the zones in
+    // order.
+    //
+    // Both are closed by recording where the file was and what it contained.
+    // Nullable because grants written before this existed cannot be pinned
+    // honestly — see the serving route for what they still get.
+    zone: text("zone"),
+    contentHash: text("content_hash"),
     createdAt: timestamp("created_at").notNull().defaultNow(),
   },
   (t) => [
@@ -938,6 +1142,9 @@ export const agentDeliveredFiles = pgTable(
     index("idx_agent_delivered_files_lookup").on(t.agentId, t.filename, t.userId),
     // History re-attachment reads all grants for one session.
     index("idx_agent_delivered_files_session").on(t.sessionKey),
+    // Neither index above leads with userId, so deleting a user would fall
+    // back to a full-table scan to find their grants for the cascade.
+    index("idx_agent_delivered_files_user").on(t.userId),
   ]
 );
 
@@ -1010,6 +1217,9 @@ export const chatSessionErrors = pgTable(
     index("idx_chat_session_errors_session").on(t.sessionKey, t.createdAt),
     // GC sweep: reap resolved (superseded/dismissed) rows by age.
     index("idx_chat_session_errors_gc").on(t.createdAt),
+    // Both FKs cascade, and neither index above leads with either column.
+    index("idx_chat_session_errors_user").on(t.userId),
+    index("idx_chat_session_errors_agent").on(t.agentId),
   ]
 );
 
@@ -1054,6 +1264,27 @@ export const kbDocuments = pgTable(
     lang: text("lang"),
     pageCount: integer("page_count"),
     mtime: timestamp("mtime"),
+    // Which extractor last read this content and found no text in it, as
+    // "<extractor version>|<reader>" — the reader being "ocr:<model>",
+    // "no-ocr", "sheets" or "converter". Null when the document has chunks,
+    // when its last read is still owed a retry (`incompleteReads`), and on a
+    // row a crash left before its chunks were written or that predates the
+    // column — every case where reading it again could turn out differently.
+    // It is what lets the ingest skip an unchanged blank scan instead of
+    // sending it to the vision model on every run (ingest.ts).
+    emptyExtractionBy: text("empty_extraction_by"),
+    // How many reads in a row did not finish their job: a vision call that
+    // failed, or a conversion that gave up. Such a document is read again on
+    // the next run — chunks or not — until a read finishes or the retries run
+    // out (MAX_INCOMPLETE_READS in ingest.ts). 0 for a read that finished.
+    incompleteReads: integer("incomplete_reads").notNull().default(0),
+    // For an Office document converted to PDF, the artifact format version
+    // (OFFICE_ARTIFACT_FORMAT_VERSION) its chunks were read from; null for
+    // every other format. An unchanged document whose version is not the
+    // current one — including null, on a row written before this was recorded
+    // — is converted and read again, so a change to the conversion rules
+    // reaches documents that never change (ingest.ts).
+    artifactFormatVersion: integer("artifact_format_version"),
     createdAt: timestamp("created_at").notNull().defaultNow(),
   },
   (t) => [
@@ -1067,6 +1298,31 @@ export const kbDocuments = pgTable(
     uniqueIndex("uq_kb_doc_org_path").on(t.orgId, t.sourcePath),
     index("idx_kb_doc_org_hash").on(t.orgId, t.contentHash),
   ]
+);
+
+// kb_unsupported_files is the list behind the "not supported" count (#1267):
+// files under a granted folder whose type the indexer cannot read (an `.rtf`, a
+// binary `.xlsb`). They have no kb_documents row — ingest
+// never opens them — so without this table nothing in the database says they
+// exist, and a gap in the agent's answers reads as a model problem.
+//
+// Current state, not history: each run replaces the rows under the folders it
+// walked (unsupported-files.ts), so the table is as large as the share's
+// unsupported files and never grows by night. A row per file rather than a list
+// on the job or in the audit row, because a real share holds 100k+ such files —
+// far past the 2 KB audit `detail` budget — and the CSV export pages through
+// them by path.
+export const kbUnsupportedFiles = pgTable(
+  "kb_unsupported_files",
+  {
+    orgId: text("org_id").notNull(),
+    sourcePath: text("source_path").notNull(),
+    // The file's extension, lowercased, with its dot (".tif"); "" for a file
+    // with none. What the admin sorts the download by to see what to convert.
+    fileType: text("file_type").notNull(),
+    seenAt: timestamp("seen_at").notNull().defaultNow(),
+  },
+  (t) => [primaryKey({ columns: [t.orgId, t.sourcePath] })]
 );
 
 // kb_chunks denormalizes org_id and source_path from the parent document so
@@ -1127,6 +1383,20 @@ export const kbIndexJobs = pgTable(
     requestedBy: text("requested_by").notNull(),
     paths: jsonb("paths").$type<string[]>().notNull(),
     status: text("status").$type<KbIndexJobStatus>().notNull().default("pending"),
+    // `manual` for an admin's request, `scheduled` for the nightly sweep. The
+    // default is what every job that predates the schedule was.
+    trigger: text("trigger").$type<KbIndexJobTrigger>().notNull().default("manual"),
+    // The nightly sweep this job belongs to; null for a manual job. Ties one
+    // night's per-agent jobs together in the audit trail (the sweepId rule for
+    // batched maintenance), and is how a restarted scheduler recognises an
+    // agent it already queued that night.
+    sweepId: uuid("sweep_id"),
+    // How many folders the run had to leave as they were — granted folders it
+    // could not read, and folders that came up empty while the index still
+    // held their documents (a share that failed to mount). Written when the
+    // run finishes. On the job rather than only the audit row so the Index
+    // section can say a successful run had a hole in it.
+    unavailableFolders: integer("unavailable_folders").notNull().default(0),
     // Progress, in documents. `total` stays null until discovery has walked
     // every root — a total that grew as we went would make the progress bar
     // run backwards, so it is written once, upfront.
@@ -1147,7 +1417,21 @@ export const kbIndexJobs = pgTable(
     // terminal state — on failure too, since partial counts are the operator's
     // only evidence of how far the run got.
     counts: jsonb("counts").$type<IngestResult>(),
+    // Which folder each queued file belongs to, as run-length segments in
+    // queue order (lib/knowledge/folder-plan.ts). Written once, when discovery
+    // has walked every root — the same moment `total` is. It is how the
+    // folder status (#1386) knows how many files a folder holds and which one
+    // the run is in right now, without walking the share on every read. Null
+    // until then, and on every job that ran before it was recorded.
+    folderPlan: jsonb("folder_plan").$type<FolderPlanSegment[]>(),
     error: text("error"),
+    // The Office artifact format version (OFFICE_ARTIFACT_FORMAT_VERSION) the
+    // run converted under, written when it reaches a terminal state; null on a
+    // job that has not, and on every job finished before this was recorded. A
+    // run under earlier rules converted nothing under the current ones, so it
+    // does not excuse its folders from the run a format bump owes them
+    // (office-format-upgrade.ts).
+    artifactFormatVersion: integer("artifact_format_version"),
     createdAt: timestamp("created_at").notNull().defaultNow(),
     startedAt: timestamp("started_at"),
     finishedAt: timestamp("finished_at"),
@@ -1167,5 +1451,6 @@ export const kbIndexJobs = pgTable(
     index("idx_kb_index_jobs_status_created").on(t.status, t.createdAt),
     index("idx_kb_index_jobs_agent_created").on(t.agentId, t.createdAt),
     check("kb_index_jobs_status_check", sql`${t.status} ${inEnum(KB_INDEX_JOB_STATUSES)}`),
+    check("kb_index_jobs_trigger_check", sql`${t.trigger} ${inEnum(KB_INDEX_JOB_TRIGGERS)}`),
   ]
 );

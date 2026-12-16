@@ -1,11 +1,15 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { resolve, dirname } from "node:path";
+import { fileURLToPath } from "node:url";
 import {
   parseAndValidateVersion,
   compareVersions,
   bumpPackageJson,
   buildTagName,
   buildCommitMessage,
+  buildPushCommand,
   assertUpgradingSectionExists,
   extractUpgradeNotes,
   bumpEnvExample,
@@ -14,6 +18,8 @@ import {
   assertNoStaleUpgradeSections,
   deriveStagingChecklist,
   checkReleaseVerification,
+  checkCiGreenForHead,
+  parseVerifiedSha,
   bumpReadmeQuickstartPins,
   isReleasableBranch,
   findSkippedReleases,
@@ -23,7 +29,9 @@ import {
   movingTagForRef,
   stagingImageTagForBranch,
   stagingPinAdvice,
+  nextDevVersion,
 } from "./release-logic.mjs";
+import { checkVersionIdentity } from "./version-identity.mjs";
 
 // parseAndValidateVersion
 
@@ -160,6 +168,17 @@ test("assertVersionMatchesTag rejects a malformed tag", () => {
 
 test("buildCommitMessage follows conventional commit format", () => {
   assert.equal(buildCommitMessage("0.3.0"), "chore: release v0.3.0");
+});
+
+// buildPushCommand
+
+test("buildPushCommand pushes the branch and the tag in one atomic push", () => {
+  // Two separate pushes could land the tag without the -dev commit (or the
+  // reverse) when the second one fails — a release half-published.
+  assert.equal(
+    buildPushCommand("v0.10.3"),
+    "git push --atomic origin HEAD refs/tags/v0.10.3",
+  );
 });
 
 // assertUpgradingSectionExists
@@ -858,6 +877,431 @@ test("checkReleaseVerification rejects a too-short verified SHA", () => {
   assert.equal(r.ok, false);
 });
 
+// parseVerifiedSha — reads the attestation flag off argv.
+
+test("parseVerifiedSha reads --verified=<sha>", () => {
+  assert.equal(
+    parseVerifiedSha(["node", "release.mjs", "0.9.0", "--verified=abc1234def"]),
+    "abc1234def",
+  );
+});
+
+test("parseVerifiedSha reads the space-separated --verified <sha> form", () => {
+  // A plausible typo. Returning undefined here would report "no attestation
+  // provided" at somebody who provided one — the exact confusion this gate
+  // exists to remove.
+  assert.equal(
+    parseVerifiedSha(["node", "release.mjs", "0.9.0", "--verified", "abc1234"]),
+    "abc1234",
+  );
+});
+
+test("parseVerifiedSha returns undefined when the flag is absent", () => {
+  assert.equal(
+    parseVerifiedSha(["node", "release.mjs", "0.9.0", "--skip-audit"]),
+    undefined,
+  );
+});
+
+test("parseVerifiedSha returns empty string for --verified= with no value", () => {
+  assert.equal(
+    parseVerifiedSha(["node", "release.mjs", "0.9.0", "--verified="]),
+    "",
+  );
+});
+
+test("parseVerifiedSha does not swallow the next flag as a value", () => {
+  assert.equal(
+    parseVerifiedSha([
+      "node",
+      "release.mjs",
+      "0.9.0",
+      "--verified",
+      "--skip-audit",
+    ]),
+    "",
+  );
+});
+
+// checkCiGreenForHead — the green run must be HEAD's own run.
+
+const RUN_HEAD = "a".repeat(40);
+const RUN_OLDER = "b".repeat(40);
+
+test("checkCiGreenForHead ok when the newest run for HEAD succeeded", () => {
+  const r = checkCiGreenForHead({
+    runs: [{ conclusion: "success", headSha: RUN_HEAD }],
+    headSha: RUN_HEAD,
+    branch: "main",
+  });
+  assert.equal(r.ok, true);
+});
+
+test("checkCiGreenForHead fails when the green run belongs to an older commit", () => {
+  // The core bug: `gh run list --limit 1` answered "green" for a run that never
+  // saw HEAD's code, so the tag could contain code CI never built.
+  const r = checkCiGreenForHead({
+    runs: [{ conclusion: "success", headSha: RUN_OLDER }],
+    headSha: RUN_HEAD,
+    branch: "main",
+  });
+  assert.equal(r.ok, false);
+  assert.match(r.message, /no ci run/i);
+  assert.match(r.message, new RegExp(RUN_HEAD.slice(0, 12)));
+});
+
+test("checkCiGreenForHead finds HEAD's run behind a newer run for another commit", () => {
+  // A workflow_dispatch or a push that landed after the commit being released
+  // must not hide HEAD's own green run.
+  const r = checkCiGreenForHead({
+    runs: [
+      { conclusion: "failure", headSha: RUN_OLDER },
+      { conclusion: "success", headSha: RUN_HEAD },
+    ],
+    headSha: RUN_HEAD,
+    branch: "main",
+  });
+  assert.equal(r.ok, true);
+});
+
+test("checkCiGreenForHead takes the newest run when HEAD has several", () => {
+  // Runs arrive newest-first. A re-run that went red after a green one is the
+  // verdict that counts.
+  const r = checkCiGreenForHead({
+    runs: [
+      { conclusion: "failure", headSha: RUN_HEAD },
+      { conclusion: "success", headSha: RUN_HEAD },
+    ],
+    headSha: RUN_HEAD,
+    branch: "main",
+  });
+  assert.equal(r.ok, false);
+  assert.match(r.message, /failure/i);
+});
+
+test("checkCiGreenForHead fails while HEAD's run is still in progress", () => {
+  const r = checkCiGreenForHead({
+    runs: [{ conclusion: null, status: "in_progress", headSha: RUN_HEAD }],
+    headSha: RUN_HEAD,
+    branch: "main",
+  });
+  assert.equal(r.ok, false);
+  assert.match(r.message, /still running|in progress|not finished/i);
+});
+
+test("checkCiGreenForHead reports an unfinished run as running, not as failed", () => {
+  // Verified against real `gh run list --json conclusion,status,headSha` on
+  // 2026-08-04: an unfinished run reports conclusion as the EMPTY STRING, not
+  // null. Treating that as a conclusion tells the operator to "fix CI" when the
+  // only thing to do is wait — a gate that names the wrong cause.
+  for (const status of ["pending", "queued", "in_progress"]) {
+    const r = checkCiGreenForHead({
+      runs: [{ conclusion: "", status, headSha: RUN_HEAD }],
+      headSha: RUN_HEAD,
+      branch: "main",
+    });
+    assert.equal(r.ok, false);
+    assert.match(r.message, /still running|not finished/i);
+    assert.match(r.message, new RegExp(status));
+    assert.doesNotMatch(r.message, /fix ci/i);
+  }
+});
+
+test("checkCiGreenForHead fails on an empty run list rather than crashing", () => {
+  // `gh run list --jq .[0]` on a branch with no runs yields `null`, which the
+  // old code dereferenced — a TypeError stack trace instead of a gate verdict.
+  const r = checkCiGreenForHead({
+    runs: [],
+    headSha: RUN_HEAD,
+    branch: "main",
+  });
+  assert.equal(r.ok, false);
+  assert.match(r.message, /no ci run/i);
+});
+
+test("checkCiGreenForHead fails when the run list could not be read", () => {
+  const r = checkCiGreenForHead({
+    runs: null,
+    headSha: RUN_HEAD,
+    branch: "main",
+  });
+  assert.equal(r.ok, false);
+});
+
+test("checkCiGreenForHead fails when HEAD is unknown", () => {
+  // Never let an empty HEAD prefix-match its way to green.
+  const r = checkCiGreenForHead({
+    runs: [{ conclusion: "success", headSha: RUN_HEAD }],
+    headSha: "",
+    branch: "main",
+  });
+  assert.equal(r.ok, false);
+});
+
+test("checkCiGreenForHead names the branch and the commit it wanted", () => {
+  const r = checkCiGreenForHead({
+    runs: [],
+    headSha: RUN_HEAD,
+    branch: "release/0.9",
+  });
+  assert.match(r.message, /release\/0\.9/);
+  assert.match(r.message, /push/i);
+});
+
+test("checkCiGreenForHead picks the newest run by timestamp, not by array position", () => {
+  // The gate must not inherit its judgment from `gh`'s output order. That order
+  // is newest-first today and nothing pins it; if it ever flipped, a red re-run
+  // would be ignored in favour of an earlier green — silently, because a test
+  // that encodes array position would stay green too. So the array here is
+  // deliberately in the WRONG order relative to createdAt.
+  const r = checkCiGreenForHead({
+    runs: [
+      {
+        conclusion: "success",
+        headSha: RUN_HEAD,
+        createdAt: "2026-08-01T10:00:00Z",
+      },
+      {
+        conclusion: "failure",
+        headSha: RUN_HEAD,
+        createdAt: "2026-08-01T12:00:00Z",
+      },
+    ],
+    headSha: RUN_HEAD,
+    branch: "main",
+  });
+  assert.equal(r.ok, false);
+  assert.match(r.message, /failure/i);
+});
+
+test("checkCiGreenForHead falls back to gh's order when createdAt is unreadable", () => {
+  // Pins the contract, not a specific implementation bug: this case passes
+  // both before and after the timestamp ordering landed, because NaN
+  // comparisons are false either way. It is here so a future rewrite to an
+  // explicit sort has to keep answering "unreadable ⇒ keep gh's order"
+  // instead of letting a malformed timestamp reorder the verdict.
+  const r = checkCiGreenForHead({
+    runs: [
+      { conclusion: "failure", headSha: RUN_HEAD },
+      { conclusion: "success", headSha: RUN_HEAD, createdAt: "not-a-date" },
+    ],
+    headSha: RUN_HEAD,
+    branch: "main",
+  });
+  assert.equal(r.ok, false);
+  assert.match(r.message, /failure/i);
+});
+
+test("checkCiGreenForHead links the run the operator has to go look at", () => {
+  // The URL is already in the payload we fetch. Making the operator search the
+  // Actions tab for a run we are holding the link to is a gate that reports a
+  // problem and hides its evidence.
+  const url = "https://github.com/heypinchy/pinchy/actions/runs/30955121313";
+  const red = checkCiGreenForHead({
+    runs: [{ conclusion: "failure", headSha: RUN_HEAD, url }],
+    headSha: RUN_HEAD,
+    branch: "main",
+  });
+  assert.equal(red.ok, false);
+  assert.ok(
+    red.message.includes(url),
+    `expected the run URL in: ${red.message}`,
+  );
+
+  const pending = checkCiGreenForHead({
+    runs: [{ conclusion: "", status: "in_progress", headSha: RUN_HEAD, url }],
+    headSha: RUN_HEAD,
+    branch: "main",
+  });
+  assert.equal(pending.ok, false);
+  assert.ok(
+    pending.message.includes(url),
+    `expected the run URL in: ${pending.message}`,
+  );
+});
+
+// Wiring — the gates above must actually run in release.mjs.
+//
+// This is the load-bearing half. `checkReleaseVerification` shipped fully unit
+// tested and entirely unreachable: release.mjs never imported it and parsed no
+// `--verified`, so the preflight printed a command whose flag was silently
+// swallowed (#1085). A unit test cannot see that; only a wiring assertion can.
+
+const RELEASE_MJS_SRC = readFileSync(
+  resolve(dirname(fileURLToPath(import.meta.url)), "../release.mjs"),
+  "utf8",
+);
+
+test("release.mjs enforces the staging attestation", () => {
+  assert.match(
+    RELEASE_MJS_SRC,
+    /checkReleaseVerification/,
+    "release.mjs must call checkReleaseVerification, or --verified is a no-op",
+  );
+  assert.match(
+    RELEASE_MJS_SRC,
+    /parseVerifiedSha/,
+    "release.mjs must parse --verified off argv",
+  );
+});
+
+test("release.mjs checks CI against HEAD's own run", () => {
+  assert.match(
+    RELEASE_MJS_SRC,
+    /checkCiGreenForHead/,
+    "release.mjs must verify the green CI run belongs to HEAD",
+  );
+  assert.match(
+    RELEASE_MJS_SRC,
+    /headSha/,
+    "release.mjs must ask gh for each run's headSha",
+  );
+  // A field the gate reads but the caller never requests arrives as undefined,
+  // and the ordering silently degrades to whatever order gh happened to send —
+  // this PR's own bug, one level down. Every field the gate reads has to be in
+  // the --json list.
+  for (const field of ["conclusion", "status", "url", "createdAt"]) {
+    assert.match(
+      RELEASE_MJS_SRC,
+      new RegExp(`--json[\\s\\S]{0,80}${field}`),
+      `release.mjs must request "${field}" from gh run list — checkCiGreenForHead reads it`,
+    );
+  }
+});
+
+test("release.mjs fails the release when a gate returns not-ok", () => {
+  // A gate whose verdict is only logged is not a gate.
+  for (const call of ["checkCiGreenForHead", "checkReleaseVerification"]) {
+    const idx = RELEASE_MJS_SRC.indexOf(call + "(");
+    assert.ok(idx > 0, `${call} is not called in release.mjs`);
+    const window = RELEASE_MJS_SRC.slice(idx, idx + 500);
+    assert.match(
+      window,
+      /\.ok\b/,
+      `${call}'s result must be branched on, not just logged`,
+    );
+    assert.match(
+      window,
+      /fail\(/,
+      `${call} must fail() the release when not ok`,
+    );
+  }
+});
+
+// nextDevVersion — what the tree declares right after a release (#1372)
+//
+// Since #1044 every commit that is not a release commit must declare
+// `<next>-dev`. release.mjs used to leave both package.json files at the
+// released version in its post-release commit, so the branch it ran on stayed
+// non-dev and every backport PR after it went red until somebody bumped it by
+// hand (#1371, #1384, #1392).
+
+test("nextDevVersion opens the next patch on a release branch", () => {
+  assert.equal(nextDevVersion("0.10.2", "release/0.10"), "0.10.3-dev");
+  assert.equal(nextDevVersion("0.10.0", "release/0.10"), "0.10.1-dev");
+  assert.equal(nextDevVersion("1.2.9", "release/1.2"), "1.2.10-dev");
+});
+
+test("nextDevVersion opens the next minor on main", () => {
+  // main is trunk and becomes the next minor — patches of this minor come
+  // off a release/X.Y branch, so main never opens X.Y.(Z+1).
+  assert.equal(nextDevVersion("0.11.0", "main"), "0.12.0-dev");
+  assert.equal(nextDevVersion("0.11.3", "main"), "0.12.0-dev");
+  assert.equal(nextDevVersion("0.9.1", "main"), "0.10.0-dev");
+});
+
+test("nextDevVersion refuses a release branch of a different minor", () => {
+  // Releasing 0.11.0 from release/0.10 would tag the wrong line, and the
+  // dev version opened after it would be wrong on either reading.
+  assert.throws(
+    () => nextDevVersion("0.11.0", "release/0.10"),
+    /release\/0\.10.*0\.11\.0|0\.11\.0.*release\/0\.10/,
+  );
+  assert.throws(() => nextDevVersion("1.10.0", "release/1.1"), /release\/1\.1/);
+});
+
+test("nextDevVersion refuses a branch a release may not be cut from", () => {
+  assert.throws(() => nextDevVersion("0.10.0", "feat/x"), /feat\/x/);
+  assert.throws(() => nextDevVersion("0.10.0", ""), /branch/);
+});
+
+test("nextDevVersion refuses a target that is not a release version", () => {
+  assert.throws(() => nextDevVersion("0.10.0-dev", "main"));
+  assert.throws(() => nextDevVersion("v0.10.0", "main"));
+});
+
+test("the tree nextDevVersion leaves behind satisfies the version-identity guard", () => {
+  // Cross-check against the guard that defines "a consistent tree", so the
+  // two cannot disagree about what a post-release commit should look like.
+  const mdx =
+    "## Upgrading from v0.10.2 to %%PINCHY_VERSION%%\n\nx\n\n" +
+    "## Upgrading from v0.10.1 to v0.10.2\n\nx\n";
+  for (const branch of ["main", "release/0.10"]) {
+    const dev = nextDevVersion("0.10.2", branch);
+    assert.deepEqual(
+      checkVersionIdentity({
+        rootVersion: dev,
+        webVersion: dev,
+        envExample: "PINCHY_VERSION=v0.10.2\n",
+        readme:
+          "curl https://raw.githubusercontent.com/heypinchy/pinchy/v0.10.2/docker-compose.yml\n" +
+          'echo "PINCHY_VERSION=v0.10.2" > .env\n',
+        mdx,
+      }),
+      [],
+      `${branch} → ${dev}`,
+    );
+  }
+});
+
+test("release.mjs opens the next -dev version in its post-release commit", () => {
+  const src = RELEASE_MJS_SRC;
+  const derive = src.indexOf("nextDevVersion(");
+  const bump = src.indexOf("Bumping versions");
+  const tagAt = src.indexOf("git tag ${tag}");
+  assert.ok(derive > 0, "release.mjs must call nextDevVersion");
+  assert.ok(
+    bump > 0 && tagAt > 0,
+    "release.mjs layout changed — re-read this test",
+  );
+  // Derived before anything is written, so a branch/version mismatch aborts
+  // the release instead of surfacing after the tag is already pushed.
+  assert.ok(derive < bump, "nextDevVersion must run before the version bumps");
+
+  // Written AFTER the tag: the tagged tree must declare the release itself
+  // (assert-package-version compares package.json against the tag).
+  const afterTag = src.slice(tagAt);
+  for (const path of ["rootPkgPath", "webPkgPath"]) {
+    assert.match(
+      afterTag,
+      new RegExp(
+        `writeFileSync\\(\\s*${path},\\s*bumpPackageJson\\([^;]*devVersion`,
+      ),
+      `release.mjs must write the dev version into ${path} after tagging`,
+    );
+  }
+  assert.match(
+    afterTag,
+    /git add[^\n]*package\.json packages\/web\/package\.json/,
+    "the post-release commit must stage both package.json files",
+  );
+});
+
+test("release-preflight.mjs runs the same branch/version check before the cut", () => {
+  const preflight = readFileSync(
+    resolve(
+      dirname(fileURLToPath(import.meta.url)),
+      "../release-preflight.mjs",
+    ),
+    "utf8",
+  );
+  assert.ok(
+    preflight.includes("nextDevVersion("),
+    "release-preflight.mjs must call nextDevVersion, or a version that does not " +
+      "belong on the branch is only refused by `pnpm release` itself",
+  );
+});
+
 // isReleasableBranch
 
 test("isReleasableBranch accepts main", () => {
@@ -1211,4 +1655,113 @@ test("buildNextUpgradeSkeleton is the single source both callers read", () => {
   // template and silently never fires again.
   const opened = openNextUpgradeSection(OPEN_FIXTURE, "0.8.0", "0.9.0");
   assert.ok(opened.includes(buildNextUpgradeSkeleton("0.9.0")));
+});
+
+// ─── A `## ` inside a code fence is not a section boundary ───────────────────
+//
+// One fixture, every function that cuts upgrading.mdx at a `## `. The defect
+// was fixed once, in the guard's own parser, while six functions here kept the
+// unmasked `^## ` — and one of them writes the GitHub Release body: v0.9.1
+// published with its notes ending at a dangling ```markdown, the remediation
+// the note exists to give missing. Adding a reader without masking must fail
+// here, not in a release.
+
+const FENCED_FIXTURE = [
+  "## Upgrading from v1.0.0 to %%PINCHY_VERSION%%",
+  "",
+  "### Breaking changes",
+  "",
+  "None.",
+  "",
+  "### Upgrade notes",
+  "",
+  "#### Before the fence",
+  "",
+  "Shorten the block to what a new agent gets:",
+  "",
+  "```markdown",
+  "## Document Access",
+  "",
+  "#### Not a note, a sample",
+  "```",
+  "",
+  "#### After the fence",
+  "",
+  "Starting with %%PINCHY_VERSION%% this is on by default.",
+  "",
+  "## Upgrading from v0.9.0 to v1.0.0",
+  "",
+  "Older, and must stay out of every slice above.",
+  "",
+].join("\n");
+
+test("extractUpgradeNotes carries the whole section past a fenced `## `", () => {
+  const body = extractUpgradeNotes(FENCED_FIXTURE, "1.0.0", "1.1.0");
+  assert.match(body, /## Document Access/, "the sample must survive verbatim");
+  assert.match(
+    body,
+    /#### After the fence/,
+    "this is what v0.9.1 published without",
+  );
+  assert.doesNotMatch(body, /Older, and must stay out/);
+});
+
+test("finalizeUpgradeSection freezes a placeholder that sits after a fenced `## `", () => {
+  const frozen = finalizeUpgradeSection(FENCED_FIXTURE, "1.0.0", "1.1.0");
+  const section = frozen.slice(
+    frozen.indexOf("## Upgrading from v1.0.0"),
+    frozen.indexOf("## Upgrading from v0.9.0"),
+  );
+  assert.doesNotMatch(section, /%%PINCHY_VERSION%%/);
+  assert.match(section, /Starting with v1\.1\.0 this is on by default/);
+});
+
+test("assertNoStaleUpgradeSections sees a stale placeholder after a fenced `## `", () => {
+  // The pair above is the one that has to hold together: finalize leaves the
+  // leftover, and this guard is the only thing that would notice. Reading the
+  // truncated body on both sides is symmetric blindness — it reads exactly
+  // like agreement, which is how the v0.5.8 miss shipped in the first place.
+  const frozen = FENCED_FIXTURE.replace(
+    "## Upgrading from v1.0.0 to %%PINCHY_VERSION%%",
+    "## Upgrading from v1.0.0 to v1.1.0",
+  );
+  assert.throws(
+    () => assertNoStaleUpgradeSections(frozen, "1.1.0"),
+    /Stale %%PINCHY_VERSION%% in the frozen/,
+  );
+});
+
+test("deriveStagingChecklist lists the note after a fence and not the fenced sample", () => {
+  const items = deriveStagingChecklist(FENCED_FIXTURE, "1.0.0", "1.1.0").map(
+    (i) => i.title,
+  );
+  assert.deepEqual(items, ["Before the fence", "After the fence"]);
+});
+
+test("assertUpgradingSectionExists is not satisfied by a `###` quoted in a fence", () => {
+  const quotedOnly = [
+    "## Upgrading from v1.0.0 to %%PINCHY_VERSION%%",
+    "",
+    "### Breaking changes",
+    "",
+    "None.",
+    "",
+    "```markdown",
+    "### Upgrade notes",
+    "```",
+    "",
+  ].join("\n");
+  assert.throws(
+    () => assertUpgradingSectionExists(quotedOnly, "1.0.0", "1.1.0"),
+    /Missing 'Upgrade notes' subsection/,
+  );
+  assert.doesNotThrow(() =>
+    assertUpgradingSectionExists(FENCED_FIXTURE, "1.0.0", "1.1.0"),
+  );
+});
+
+test("assertUpgradeNotesWritten reads the full body past a fenced `## `", () => {
+  assert.doesNotThrow(() =>
+    assertUpgradeNotesWritten(FENCED_FIXTURE, "1.0.0", "1.1.0"),
+  );
 });

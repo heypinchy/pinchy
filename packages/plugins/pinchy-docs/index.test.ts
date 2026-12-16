@@ -232,6 +232,11 @@ describe("pinchy-docs plugin", () => {
     const result = await tool.execute("call-1", { path: "nonexistent.mdx" });
     expect(result.content[0].text.toLowerCase()).toMatch(/not found|no such/);
     expect(result.isError).toBe(true);
+    // OpenClaw strips the MCP `isError` flag before forwarding the tool
+    // result to /api/internal/audit/tool-use, so details.error is the audit
+    // route's only remaining failure signal (#404). Without it a failed
+    // docs_read is silently audited as outcome: success.
+    expect(result.details).toEqual({ error: result.content[0].text });
   });
 
   it("docs_read factory returns null for non-allowed agent", async () => {

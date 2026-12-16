@@ -16,6 +16,31 @@ export const MANAGED_KEYS = [
 ];
 
 /**
+ * The values `scripts/worktree-env.mjs` writes into the generated block.
+ *
+ * Note the asymmetry, which is load-bearing rather than untidy: DEV_PINCHY_PORT
+ * carries `127.0.0.1:` INSIDE the value, while DEV_DB_PORT and DEV_CADDY_PORT
+ * are bare numbers whose prefix is hard-coded in `docker-compose.dev.yml`.
+ * Every already-generated `.env` has that shape, so "harmonising" either half
+ * breaks the other: give DEV_DB_PORT the prefix too and the overlay resolves to
+ * `127.0.0.1:127.0.0.1:5444:5432`; drop it from DEV_PINCHY_PORT and every
+ * existing worktree publishes its dev stack on 0.0.0.0. The pairing is pinned
+ * by `compose-port-bindings.test.mjs`, which resolves the dev overlay against
+ * exactly these values.
+ *
+ * @param {{slug: string, ports: {pinchyPort: number, dbPort: number, caddyPort: number}}} allocation
+ * @returns {Record<string, string>}
+ */
+export function managedValues({ slug, ports }) {
+  return {
+    COMPOSE_PROJECT_NAME: slug,
+    DEV_PINCHY_PORT: `127.0.0.1:${ports.pinchyPort}`,
+    DEV_DB_PORT: String(ports.dbPort),
+    DEV_CADDY_PORT: String(ports.caddyPort),
+  };
+}
+
+/**
  * Key names the FIRST version of this script wrote. They were renamed because
  * `PINCHY_PORT`, `DB_PORT` and `CADDY_PORT` are read by `docker-compose.yml`
  * itself, so a dev-stack allocation leaked into every E2E stack layered on it
@@ -108,4 +133,23 @@ export function writeManagedBlock(existing, entries) {
   ].join("\n");
 
   return (kept ? `${kept}\n\n` : "") + block + "\n";
+}
+
+/**
+ * Give the dev stack an image tag. `docker-compose.yml` requires
+ * `PINCHY_VERSION` (`${PINCHY_VERSION:?…}`, deliberately strict for
+ * production) and Compose interpolates every file before merging, so the dev
+ * overlay cannot supply a default — only the environment can. Dev builds its
+ * images locally, so `dev` is just the local tag.
+ *
+ * Deliberately NOT one of MANAGED_KEYS: it is not a per-worktree allocation,
+ * and a developer who pinned a real version keeps it.
+ *
+ * @param {string} text current `.env` contents
+ * @returns {string}
+ */
+export function ensureDevVersion(text) {
+  if ("PINCHY_VERSION" in parseEnvFile(text)) return text;
+  const sep = text === "" || text.endsWith("\n") ? "" : "\n";
+  return `${text}${sep}# Local tag for the images the dev stack builds (docker-compose.yml requires one).\nPINCHY_VERSION=dev\n`;
 }

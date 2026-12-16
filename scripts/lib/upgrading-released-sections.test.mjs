@@ -89,6 +89,69 @@ test("parseUpgradeSections keeps the open placeholder section", () => {
   assert.equal(parseUpgradeSections(mdx)[0].to, "%%PINCHY_VERSION%%");
 });
 
+// The real case: v0.9.1's knowledge-base note quotes an agent's instructions,
+// and that sample contains a line starting `## `. Taken as a heading it ends
+// the section, and the rest of the note stops being compared to the tag — while
+// the guard reports green, because the same parser cuts both sides at the same
+// place. Symmetric blindness reads exactly like agreement.
+test("parseUpgradeSections does not end a section on a `## ` inside a code fence", () => {
+  const mdx = [
+    "## Upgrading from v0.8.0 to v0.9.0",
+    "",
+    "Shorten the block to what a new agent gets:",
+    "",
+    "```markdown",
+    "## Document Access",
+    "",
+    "- `/data/handbook`",
+    "```",
+    "",
+    "Keep whichever paths the old block listed.",
+    "",
+    "## Upgrading from v0.7.0 to v0.8.0",
+    "",
+    "Older.",
+  ].join("\n");
+  const [section] = parseUpgradeSections(mdx);
+  assert.match(section.body, /Keep whichever paths/);
+  assert.doesNotMatch(section.body, /Older\./);
+});
+
+test("noteHeadings ignores a `####` inside a code fence", () => {
+  const body = [
+    "#### A real note",
+    "",
+    "```markdown",
+    "#### Not a note, a sample",
+    "```",
+  ].join("\n");
+  assert.deepEqual(noteHeadings(body), ["A real note"]);
+});
+
+// Prettier writes ````markdown when the sample itself contains ```, so the
+// nesting this file's own fixtures reach is real. The masking itself — fence
+// lengths, `~~~`, the unclosed case, length preservation — is unit-tested in
+// mdx-fences.test.mjs, which is also where the release script reads it from.
+test("parseUpgradeSections is not fooled by a ``` nested inside a ```` fence", () => {
+  const mdx = [
+    "## Upgrading from v0.8.0 to v0.9.0",
+    "",
+    "````markdown",
+    "```",
+    "## Inside",
+    "````",
+    "",
+    "Still v0.9.0.",
+    "",
+    "## Upgrading from v0.7.0 to v0.8.0",
+    "",
+    "Older.",
+  ].join("\n");
+  const [section] = parseUpgradeSections(mdx);
+  assert.match(section.body, /Still v0\.9\.0\./);
+  assert.doesNotMatch(section.body, /Older\./);
+});
+
 // ─── normalizeSectionBody ────────────────────────────────────────────────────
 
 test("normalizeSectionBody resolves the placeholder so pre-auto-finalize tags compare equal", () => {
@@ -455,7 +518,7 @@ test("formatProblems names both authorization routes and excludes stale entries 
 test("formatProblems warns that a label does not survive the merge queue", () => {
   // A merge_group run carries no PR labels, so a label-only authorization is
   // green on the PR and rejected by the queue — the message has to say so where
-  // the person reading it is, not only in AGENTS.md.
+  // the person reading it is, not only in agent-rules/release.md.
   const message = formatProblems([
     { kind: "drift", tag: "v0.9.0", message: "something drifted" },
   ]);

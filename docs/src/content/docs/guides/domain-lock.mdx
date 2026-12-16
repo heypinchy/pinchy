@@ -59,9 +59,9 @@ Caddy automatically provisions Let's Encrypt certificates for your domain. After
   request from the host your reverse proxy forwards (`X-Forwarded-Host` — the
   Caddy config above forwards it by default), and Domain Lock pins which host is
   accepted. The `BETTER_AUTH_URL` env var that older guides mentioned was
-  removed — it had no effect on Pinchy's auth flows (password-reset links are
-  built from the browser's current origin, and origin checks read the Domain
-  Lock value).
+  removed — it had no effect on Pinchy's auth flows (invite and password-reset
+  links are built on the locked domain, and origin checks read the Domain Lock
+  value).
 </Aside>
 
 <details>
@@ -90,6 +90,8 @@ Once HTTPS is working, the next step is locking Pinchy to that domain. Domain Lo
 - Origin checks are enforced on state-changing requests.
 
 You don't have to configure any of these individually — locking the domain flips them all on.
+
+This also covers the WebSocket connection the app uses for chat (`/api/ws`): it's a separate handshake from ordinary HTTP requests, so it gets its own copy of the same two checks — the connecting `Host` must match the locked domain, and if the browser sends an `Origin` header it must match the request's own host. A client with no `Origin` header at all (a non-browser tool) is let through unchecked at this layer; the session cookie remains the actual authorization gate for the connection.
 
 Two kinds of request are deliberately let through on any host: the unauthenticated health and status endpoints (`/api/health`, `/api/setup/status`, `/api/version`), which monitoring needs to reach before a domain even exists, and everything under `/api/internal/`. The latter is how the OpenClaw container talks to Pinchy — over the Docker network as `pinchy:7777`, a hostname that can never match your public domain — and every one of those routes authenticates with the gateway token instead.
 

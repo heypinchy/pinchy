@@ -1,11 +1,14 @@
-import { NextResponse, after } from "next/server";
+import { NextResponse } from "next/server";
 import { revalidatePath } from "next/cache";
 import { withApiKey } from "@/lib/api-auth";
 import { parseRequestBody } from "@/lib/api-validation";
 import { createAgent, listAgents } from "@/lib/agents";
 import { createAgentSchema } from "@/lib/schemas/agents";
-import { appendAuditLog } from "@/lib/audit";
 import { deferAuditLog } from "@/lib/audit-deferred";
+import {
+  incompletePermissionsDetail,
+  incompletePermissionsWarning,
+} from "@/lib/agent-permission-gaps";
 
 /**
  * List every non-deleted shared agent. Key-authenticated counterpart to the
@@ -56,23 +59,21 @@ export const POST = withApiKey(["agents:write"], async (req, _ctx, key) => {
   // instead would lose both records precisely when something went wrong.
   const result = await createAgent(parsed.data, null, {
     onCreated: (agent, audit) =>
-      after(() =>
-        appendAuditLog({
-          actorType: "api_key",
-          actorId: key.keyId,
-          eventType: "agent.created",
-          resource: `agent:${agent.id}`,
-          detail: {
-            name: agent.name,
-            model: agent.model,
-            templateId: parsed.data.templateId,
-            skills: audit.templateSkills,
-            modelSelection: audit.modelSelection,
-            apiKey: { id: key.keyId, name: key.name },
-          },
-          outcome: "success",
-        })
-      ),
+      deferAuditLog({
+        actorType: "api_key",
+        actorId: key.keyId,
+        eventType: "agent.created",
+        resource: `agent:${agent.id}`,
+        detail: {
+          name: agent.name,
+          model: agent.model,
+          templateId: parsed.data.templateId,
+          skills: audit.templateSkills,
+          modelSelection: audit.modelSelection,
+          apiKey: { id: key.keyId, name: key.name },
+        },
+        outcome: "success",
+      }),
     onPermissionsConfigured: (agent, entry) =>
       deferAuditLog({
         actorType: "api_key",
@@ -84,9 +85,24 @@ export const POST = withApiKey(["agents:write"], async (req, _ctx, key) => {
           agentId: agent.id,
           connectionId: entry.connectionId,
           permissions: entry.permissions,
+          ...(entry.skippedTools ? { skippedTools: entry.skippedTools } : {}),
           apiKey: { id: key.keyId, name: key.name },
         },
         outcome: "success",
+      }),
+    // #1208 — same reason as the session route, different actor. The detail
+    // body itself is shared, so the two audit surfaces cannot drift.
+    onPermissionsIncomplete: (agent, entry) =>
+      deferAuditLog({
+        actorType: "api_key",
+        actorId: key.keyId,
+        eventType: "config.changed",
+        resource: `agent:${agent.id}`,
+        detail: {
+          ...incompletePermissionsDetail(agent, entry),
+          apiKey: { id: key.keyId, name: key.name },
+        },
+        outcome: "failure",
       }),
   });
 
@@ -95,7 +111,7 @@ export const POST = withApiKey(["agents:write"], async (req, _ctx, key) => {
     // route (plain 400 validation failures were never logged there either).
     // Both return before the insert, so onCreated above never fired.
     if (result.error.status === 422) {
-      await appendAuditLog({
+      deferAuditLog({
         actorType: "api_key",
         actorId: key.keyId,
         eventType: "agent.created",
@@ -109,7 +125,7 @@ export const POST = withApiKey(["agents:write"], async (req, _ctx, key) => {
     return NextResponse.json(result.error.body, { status: result.error.status });
   }
 
-  const { agent, runtimeWarning, runtimeApplyError } = result;
+  const { agent, runtimeWarning, runtimeApplyError, incompletePermissions } = result;
 
   // The agent row is committed (audited success above) but never reached the
   // runtime (#880). Record a distinct failure event so the trail shows "created
@@ -137,5 +153,15 @@ export const POST = withApiKey(["agents:write"], async (req, _ctx, key) => {
   // session-created one.
   revalidatePath("/", "layout");
 
-  return NextResponse.json({ ...agent, warning: runtimeWarning }, { status: 201 });
+  // One `warning` field, every reason a 201 is not a clean create — the
+  // reference tells callers its presence is the whole check, and this route
+  // has no UI in front of it to catch what the field leaves out. A script
+  // that treats 201 as done would otherwise record a clean create for an
+  // agent whose Odoo tools fail at first use.
+  const warning =
+    [runtimeWarning, incompletePermissionsWarning(incompletePermissions)]
+      .filter(Boolean)
+      .join(" ") || undefined;
+
+  return NextResponse.json({ ...agent, warning }, { status: 201 });
 });

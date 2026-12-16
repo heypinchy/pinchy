@@ -97,9 +97,10 @@ export const pluginConfigSchema = z
           message: "allowed_paths entries must be directories under /data",
         }),
         // Not confined to /data, and it does not have to be: nothing reads a
-        // STORED write_paths. `build.ts` derives the emitted list itself
-        // (workspace uploads/workbench/memory, only when pinchy_write is
-        // granted) and never looks at this field, so it is accepted for
+        // STORED write_paths. `build.ts` derives the emitted list itself, by
+        // zone and per grant (`workbench/` on pinchy_write, `MEMORY.md` +
+        // `memory/` on pinchy_memory; never the user's `uploads/`), and never
+        // looks at this field, so it is accepted for
         // backward compatibility with rows that already carry it rather than
         // as a grant anyone can widen. `write_paths ⊆ allowed_paths` is
         // enforced on that emitted list (validate-built-config.ts) and again
@@ -117,6 +118,22 @@ export const pluginConfigSchema = z
         country: z.string().optional(),
         freshness: z.string().optional(),
       })
+      .optional(),
+    "pinchy-approvals": z
+      .object({
+        /** Per tool, optionally per resource — see lib/approvals/policy.ts. */
+        confirm: z.record(z.string(), z.enum(["confirm", "allow"])).optional(),
+        /**
+         * Pre-#1133. Still accepted because this schema is `.strict()`: an
+         * agent configured before the switch carries this key, and dropping it
+         * would REJECT that agent's next save rather than ignore the field —
+         * an admin editing anything else on the page would get a validation
+         * error about a policy they never touched. Nothing writes it; the
+         * agent converges to `confirm` the first time it is saved.
+         */
+        confirmTools: z.array(z.string()).optional(),
+      })
+      .strict()
       .optional(),
   })
   .strict();

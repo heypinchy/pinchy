@@ -1,7 +1,7 @@
 import { db } from "@/db";
 import { agents } from "@/db/schema";
-import { eq } from "drizzle-orm";
-import { getSettingsByPrefix } from "@/lib/settings";
+import { and, eq, isNull } from "drizzle-orm";
+import { getSettingsByKeys, getSettingsByPrefix } from "@/lib/settings";
 
 interface TelegramValidationSuccess {
   valid: true;
@@ -94,6 +94,28 @@ export async function probeTelegramPollingConflict(token: string): Promise<{ con
 }
 
 /**
+ * Bot tokens of live agents, keyed by agent id.
+ *
+ * A token stored for a soft-deleted agent is no bot: the config build skips
+ * deleted agents, so nothing polls it. Deleting an agent removes its token,
+ * and migration 0085 removed the ones left behind earlier. Should one remain
+ * anyway, counting it would refuse that same bot on another agent.
+ */
+export async function getLiveTelegramBotTokens(): Promise<Map<string, string>> {
+  const liveAgents = await db.query.agents.findMany({
+    where: isNull(agents.deletedAt),
+    columns: { id: true },
+  });
+  const tokens = await getSettingsByKeys(liveAgents.map((a) => `telegram_bot_token:${a.id}`));
+  const byAgent = new Map<string, string>();
+  for (const { id } of liveAgents) {
+    const token = tokens.get(`telegram_bot_token:${id}`);
+    if (token) byAgent.set(id, token);
+  }
+  return byAgent;
+}
+
+/**
  * True when Pinchy's main Telegram bot is configured — i.e. when at least
  * one personal agent (Smithers) has a bot token set. Used as a precondition
  * for per-agent Telegram bot setup: users can only pair via the main bot,
@@ -101,7 +123,9 @@ export async function probeTelegramPollingConflict(token: string): Promise<{ con
  */
 export async function hasMainTelegramBot(): Promise<boolean> {
   const personalAgents = await db.query.agents.findMany({
-    where: eq(agents.isPersonal, true),
+    // A deleted agent's bot is no main bot: a deactivated user's Smithers
+    // must not keep unlocking per-agent bot setup.
+    where: and(eq(agents.isPersonal, true), isNull(agents.deletedAt)),
     columns: { id: true },
   });
   if (personalAgents.length === 0) return false;

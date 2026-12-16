@@ -17,6 +17,7 @@ jobs:
   capture:
     name: Capture screenshots
     runs-on: ubuntu-latest
+    timeout-minutes: 25
     # docker-compose.yml requires PINCHY_VERSION since
     # 0a1e4ebd2 (feat(compose): pin image versions via PINCHY_VERSION env
     # var). The job builds production images locally with tag :latest, so
@@ -31,7 +32,11 @@ jobs:
 
       - uses: ./.github/actions/setup-pnpm
 
+      # Rendered screenshots depend on the fonts `playwright install-deps`
+      # adds, so this job installs them even when Chromium would launch without.
       - uses: ./.github/actions/setup-playwright
+        with:
+          system-deps: always
 
       - name: Install Geist font
         run: |
@@ -62,7 +67,7 @@ jobs:
         # the Knowledge Base — this release's headline feature — gets no
         # picture at all: a chat shot with an empty composer says nothing
         # about what the feature does.
-        run: docker compose -f docker-compose.yml -f docker-compose.screenshots.yml up -d --build
+        run: bash scripts/ci-compose-up.sh --build -f docker-compose.yml -f docker-compose.screenshots.yml
         env:
           BETTER_AUTH_SECRET: screenshot-session-secret
           ENCRYPTION_KEY: 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
@@ -128,6 +133,7 @@ jobs:
     # publish are separate concerns; this splits them.
     if: github.event_name != 'workflow_dispatch'
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
@@ -146,9 +152,9 @@ jobs:
         uses: pnpm/action-setup@v6
 
       - name: Setup Node.js
-        uses: actions/setup-node@v6
+        uses: actions/setup-node@v7
         with:
-          node-version: 22
+          node-version-file: .nvmrc
           cache: pnpm
           cache-dependency-path: docs/pnpm-lock.yaml
 

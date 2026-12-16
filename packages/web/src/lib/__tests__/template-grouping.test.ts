@@ -93,9 +93,66 @@ describe("getAccessBadgeProps", () => {
     );
     expect(result).toEqual({ label: "Email · Read & Draft", variant: "green" });
   });
+
+  it("returns an amber '<Provider> · <n> tools' badge for an MCP template", () => {
+    // An MCP card without a badge silently hides that creating the agent
+    // auto-grants access to an external system, while the Odoo card next to
+    // it honestly advertises "Odoo · Read & Write". The badge IS the
+    // permission-transparency surface — it must never be blank for a
+    // template that grants anything.
+    const result = getAccessBadgeProps({
+      requiresDirectories: false,
+      requiresMcpConnection: "github",
+      mcpRecommendedTools: ["pull_request_read", "list_pull_requests", "pull_request_review_write"],
+    });
+    expect(result).toEqual({ label: "GitHub · 3 tools", variant: "amber" });
+  });
+
+  it("derives the MCP badge provider name from the preset registry, not a hardcoded string", () => {
+    // "HighLevel" only spells that way in mcp-presets.ts — a hardcoded map
+    // here would drift the moment a provider renames itself.
+    const result = getAccessBadgeProps({
+      requiresDirectories: false,
+      requiresMcpConnection: "highlevel",
+      mcpRecommendedTools: ["contacts_get"],
+    });
+    expect(result).toEqual({ label: "HighLevel · 1 tool", variant: "amber" });
+  });
+
+  it("pluralizes the MCP tool count correctly for a single tool", () => {
+    const result = getAccessBadgeProps({
+      requiresDirectories: false,
+      requiresMcpConnection: "linear",
+      mcpRecommendedTools: ["list_issues"],
+    });
+    expect(result?.label).toBe("Linear · 1 tool");
+  });
 });
 
 describe("getPermissionPreviewItems", () => {
+  // #1297: fetch works without a provider; search does not.
+  it("marks web search as not set up when no search provider is configured", () => {
+    const result = getPermissionPreviewItems({
+      requiresDirectories: false,
+      requiresWeb: true,
+      webSearchConfigured: false,
+    });
+    expect(result).toEqual([
+      { icon: "warning", text: "Search the public web (not set up yet)" },
+      { icon: "check", text: "Fetch public web pages" },
+      { icon: "cross", text: "Cannot access your private data or internal systems" },
+    ]);
+  });
+
+  it("lists web search as available when a search provider is configured", () => {
+    const result = getPermissionPreviewItems({
+      requiresDirectories: false,
+      requiresWeb: true,
+      webSearchConfigured: true,
+    });
+    expect(result[0]).toEqual({ icon: "check", text: "Search the public web" });
+  });
+
   it("returns read-only capabilities for Odoo read-only template", () => {
     const result = getPermissionPreviewItems({
       requiresDirectories: false,
@@ -159,6 +216,49 @@ describe("getPermissionPreviewItems", () => {
       { icon: "check", text: "Read emails from the connected mailbox" },
       { icon: "check", text: "Create draft emails" },
       { icon: "cross", text: "Cannot send emails directly" },
+    ]);
+  });
+
+  it("lists the concrete granted tool names for an MCP template", () => {
+    // The preview is where detail is wanted, and these exact names are what
+    // POST /api/agents auto-grants — so name them rather than paraphrasing.
+    const result = getPermissionPreviewItems({
+      requiresDirectories: false,
+      requiresMcpConnection: "github",
+      mcpRecommendedTools: ["pull_request_read", "list_pull_requests", "pull_request_review_write"],
+    });
+    expect(result).toEqual([
+      {
+        icon: "check",
+        text: "Use these GitHub tools: pull_request_read, list_pull_requests, pull_request_review_write",
+      },
+      { icon: "warning", text: "This agent can act in GitHub on your behalf" },
+    ]);
+  });
+
+  it("makes no claim about what an MCP agent cannot reach", () => {
+    // Deliberate honesty guard: what the agent can touch is decided by the
+    // scope of the admin's MCP token, which Pinchy does not know. A
+    // reassuring "Cannot access ..." line here would be a promise we cannot
+    // keep — unlike email/Odoo, whose limits we actually enforce.
+    const result = getPermissionPreviewItems({
+      requiresDirectories: false,
+      requiresMcpConnection: "github",
+      mcpRecommendedTools: ["pull_request_read"],
+    });
+    expect(result.some((i) => i.icon === "cross")).toBe(false);
+    expect(result.some((i) => /cannot/i.test(i.text))).toBe(false);
+  });
+
+  it("omits the tool list item when an MCP template has no recommended tools", () => {
+    // Defensive: never render a dangling "Use these GitHub tools: ".
+    const result = getPermissionPreviewItems({
+      requiresDirectories: false,
+      requiresMcpConnection: "github",
+      mcpRecommendedTools: [],
+    });
+    expect(result).toEqual([
+      { icon: "warning", text: "This agent can act in GitHub on your behalf" },
     ]);
   });
 });
@@ -273,11 +373,83 @@ describe("groupTemplatesByCategory", () => {
     expect(result.categories[0].templates[1].id).toBe("odoo-sales-analyst");
   });
 
-  it("returns categories in stable order: Sales, Finance, HR, Operations, Marketing, Knowledge", () => {
-    // Provide templates from different categories in reverse order
-    const result = groupTemplatesByCategory([knowledgeBase, resumeScreener, salesTemplate]);
+  it("returns runnable categories in stable thematic order, Knowledge & Compliance first", () => {
+    // Provide templates from different categories in scrambled order.
+    // Knowledge & Compliance leads because its templates need no integration
+    // (#1270).
+    const result = groupTemplatesByCategory([resumeScreener, salesTemplate, knowledgeBase]);
     const labels = result.categories.map((c) => c.label);
-    expect(labels).toEqual(["Sales & Customers", "HR & Recruiting", "Knowledge & Compliance"]);
+    expect(labels).toEqual(["Knowledge & Compliance", "Sales & Customers", "HR & Recruiting"]);
+  });
+
+  it("moves categories with nothing runnable after every category that has something (#1270)", () => {
+    // An instance without Odoo: the whole Sales category is unavailable, so
+    // it must not sit above a category the admin can actually use.
+    const unavailableSales = { ...salesTemplate, available: false };
+    const unavailableCrm = { ...crmTemplate, available: false };
+    const unavailableHrAnalyst = { ...hrAnalyst, available: false };
+    const result = groupTemplatesByCategory([
+      unavailableSales,
+      unavailableCrm,
+      unavailableHrAnalyst,
+      resumeScreener,
+      knowledgeBase,
+    ]);
+    expect(result.categories.map((c) => c.label)).toEqual([
+      "Knowledge & Compliance",
+      "HR & Recruiting",
+      "Sales & Customers",
+    ]);
+  });
+
+  it("keeps thematic order among categories that have nothing runnable", () => {
+    const unavailableSales = { ...salesTemplate, available: false };
+    const unavailableKb = { ...knowledgeBase, available: false };
+    const result = groupTemplatesByCategory([unavailableSales, unavailableKb, resumeScreener]);
+    expect(result.categories.map((c) => c.label)).toEqual([
+      "HR & Recruiting",
+      "Knowledge & Compliance",
+      "Sales & Customers",
+    ]);
+  });
+
+  it("treats a disabled template (no model for its capabilities) as not runnable", () => {
+    // A disabled card renders but cannot be clicked, so a category made only
+    // of disabled cards is no more usable than one made of unavailable ones.
+    const disabledKb = { ...knowledgeBase, disabled: true, disabledReason: "Requires vision" };
+    const result = groupTemplatesByCategory([disabledKb, salesTemplate]);
+    expect(result.categories.map((c) => c.label)).toEqual([
+      "Sales & Customers",
+      "Knowledge & Compliance",
+    ]);
+  });
+
+  it("puts Knowledge Base in the first category on an instance with no integrations (#1270)", () => {
+    // The whole real catalogue, availability as /api/templates computes it
+    // with no Odoo and no email connection. A documents-only organisation
+    // must see Knowledge Base without scrolling past Odoo templates.
+    const items: TemplateItem[] = Object.entries(AGENT_TEMPLATES).map(([id, t]) => ({
+      id,
+      name: t.name,
+      description: t.description,
+      requiresDirectories: t.pluginId === "pinchy-files",
+      requiresOdooConnection: t.requiresOdooConnection ?? false,
+      requiresEmailConnection: t.requiresEmailConnection ?? false,
+      defaultTagline: t.defaultTagline,
+      available: !(t.requiresOdooConnection || t.requiresEmailConnection),
+    }));
+
+    const { categories } = groupTemplatesByCategory(items);
+    expect(categories[0].templates[0].id).toBe("knowledge-base");
+
+    const firstUnrunnable = categories.findIndex((c) =>
+      c.templates.every((t) => t.available === false)
+    );
+    const lastRunnable = categories.reduce(
+      (last, c, i) => (c.templates.some((t) => t.available !== false) ? i : last),
+      -1
+    );
+    expect(firstUnrunnable).toBeGreaterThan(lastRunnable);
   });
 
   it("omits categories with no matching templates in the input", () => {
@@ -341,5 +513,28 @@ describe("groupTemplatesByCategory", () => {
     const result = groupTemplatesByCategory([emailTemplate]);
     expect(result.categories).toHaveLength(1);
     expect(result.categories[0].label).toBe("Email");
+  });
+
+  it("assigns github-pr-reviewer and linear-triage to Developer Tools category", () => {
+    const githubTemplate = {
+      id: "github-pr-reviewer",
+      name: "GitHub PR Reviewer",
+      description: "Reviews pull requests",
+      requiresDirectories: false,
+      defaultTagline: "Review and summarize pull requests",
+      available: true,
+    };
+    const linearTemplate = {
+      id: "linear-triage",
+      name: "Linear Triage",
+      description: "Triages incoming issues",
+      requiresDirectories: false,
+      defaultTagline: "Triage and prioritize Linear issues",
+      available: true,
+    };
+    const result = groupTemplatesByCategory([githubTemplate, linearTemplate]);
+    expect(result.categories).toHaveLength(1);
+    expect(result.categories[0].label).toBe("Developer Tools");
+    expect(result.categories[0].templates).toHaveLength(2);
   });
 });

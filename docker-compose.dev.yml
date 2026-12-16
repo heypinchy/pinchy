@@ -17,7 +17,22 @@ services:
     environment:
       - DATABASE_URL=postgresql://pinchy:pinchy_dev@db:5432/pinchy
       - BETTER_AUTH_SECRET=dev-secret-do-not-use-in-production
-      - PINCHY_ENTERPRISE_KEY=${PINCHY_ENTERPRISE_KEY-eyJhbGciOiJFUzI1NiJ9.eyJ0eXBlIjoicGFpZCIsImZlYXR1cmVzIjpbImVudGVycHJpc2UiXSwiaXNzIjoiaGV5cGluY2h5LmNvbSIsInN1YiI6InBpbmNoeS1kZXYiLCJpYXQiOjE3NzM0ODUyMzQsImV4cCI6MjA4ODg0NTIzNH0.h6stBWDrHP2LnXBv18RDk9_y71_b8FvFU6IodCBJkldlLoW6uxX6P7Hr_SL8OM-jhaNqUu7BIMaTYvbqW28buA}
+      # The development license — signed by the DEVELOPMENT key, which only a
+      # non-production build trusts (see src/lib/license-keys.ts). Committing
+      # it is safe for exactly that reason; the production-signed token that
+      # used to sit here was not (#1083). Kept byte-identical to
+      # `DEV_LICENSE_TOKEN` by committed-license-tokens.test.ts.
+      - PINCHY_ENTERPRISE_KEY=${PINCHY_ENTERPRISE_KEY-eyJhbGciOiJFUzI1NiJ9.eyJ0eXBlIjoicGFpZCIsImZlYXR1cmVzIjpbImVudGVycHJpc2UiXSwiaXNzIjoiaGV5cGluY2h5LmNvbSIsInN1YiI6InBpbmNoeS1kZXYiLCJpYXQiOjE3NzM0ODUyMzQsImV4cCI6NDkyNzA4NTIzNH0.x6YibNzmaMdiWJb4GjksKqfvJ1y-Tu0cv-iSZWdPW5fPQIzzJyed4b8oMlBbdQN_CkRFOisjYe9Q75PC6OEZxA}
+      # MCP integration is feature-flagged behind a single server-side runtime
+      # flag (src/lib/feature-flags.ts) — no build-time / NEXT_PUBLIC_
+      # counterpart, so passing it through here (default off) is enough for a
+      # developer to exercise the native-MCP + credential-proxy flow in the
+      # dev stack without a rebuild:
+      #   PINCHY_MCP_ENABLED=1 docker compose ... up --build
+      # ALLOW_PRIVATE_URLS opts out of the SSRF guard for internal/self-hosted
+      # MCP servers; leave it off to test the guard against external servers.
+      - PINCHY_MCP_ENABLED=${PINCHY_MCP_ENABLED:-}
+      - ALLOW_PRIVATE_URLS=${ALLOW_PRIVATE_URLS:-}
     volumes:
       - ./packages/web:/app/packages/web
       - /app/packages/web/node_modules
@@ -40,6 +55,29 @@ services:
       # the workspace-file serve route in web resolve the same paths an agent's
       # allowed_paths reference.
       - ./sample-data:/data/sample-docs:ro
+      # A spool of its own, for both services (same target, so it replaces
+      # the base file's mount). Dev runs them as root, and a capability-less
+      # root converter cannot write a spool the production image prepared —
+      # owned by 999, sticky, its socket owned by 998 — in the same project.
+      - pinchy-office-spool-dev:/var/spool/pinchy-office
+  office-converter:
+    # No image override needed: `pinchy` above builds the image the base file
+    # names, and Compose runs this service on that local build.
+    #
+    # Root, because the dev image has no `pinchy` user and the dev web process
+    # stages its batches as root — the production converter's uid (998, group
+    # 999) could not write the PDFs back. Still no network, no capabilities,
+    # read-only root filesystem.
+    user: "0:0"
+    volumes:
+      # Live source, like the pinchy service, so a change to the converter is
+      # one `docker compose restart office-converter` away.
+      - ./packages/web/src:/app/packages/web/src:ro
+      # log-line.ts (imported by the sidecar) reaches outside web/ for
+      # ../../../plugins/pinchy-files/docx-zip-guard; production COPYs that file
+      # into the image, dev has to mount it. Read-only, like the source.
+      - ./packages/plugins:/app/packages/plugins:ro
+      - pinchy-office-spool-dev:/var/spool/pinchy-office
   openclaw:
     build:
       context: .
@@ -63,6 +101,7 @@ services:
       - ./packages/plugins/pinchy-email:/root/.openclaw/extensions/pinchy-email
       - ./packages/plugins/pinchy-docs:/root/.openclaw/extensions/pinchy-docs
       - ./packages/plugins/pinchy-knowledge:/root/.openclaw/extensions/pinchy-knowledge
+      - ./packages/plugins/pinchy-approvals:/root/.openclaw/extensions/pinchy-approvals
       - ./sample-data:/data/sample-docs
       # Shadow volumes: mounted ON TOP of the node_modules path of the four
       # plugins that have baked /opt/<plugin>-deps bundles (pinchy-files,
@@ -88,13 +127,15 @@ services:
     environment:
       - POSTGRES_PASSWORD=pinchy_dev
     ports:
-      # Overridable so two worktrees can run a dev stack at once.
-      # `pnpm worktree:env` writes a free block into .env.
-      - "${DEV_DB_PORT:-5434}:5432"
+      # Overridable so two worktrees can run a dev stack at once. Host IP is
+      # hard-coded (not part of the variable) because DEV_DB_PORT is written
+      # as a bare number by `pnpm worktree:env` (scripts/worktree-env.mjs);
+      # binding all interfaces would expose the dev DB on the network.
+      - "127.0.0.1:${DEV_DB_PORT:-5434}:5432"
   caddy:
     image: caddy:2
     ports:
-      - "${DEV_CADDY_PORT:-8443}:443"
+      - "127.0.0.1:${DEV_CADDY_PORT:-8443}:443"
     volumes:
       - ./Caddyfile.dev:/etc/caddy/Caddyfile:ro
       - caddy_data_dev:/data
@@ -103,6 +144,7 @@ services:
 
 volumes:
   caddy_data_dev:
+  pinchy-office-spool-dev:
   dev-pinchy-files-node-modules:
   dev-pinchy-odoo-node-modules:
   dev-pinchy-web-node-modules:

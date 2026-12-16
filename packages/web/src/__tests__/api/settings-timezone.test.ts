@@ -36,10 +36,11 @@ vi.mock("@/lib/audit", () => ({
   appendAuditLog: vi.fn().mockResolvedValue(undefined),
 }));
 
+vi.mock("@/lib/audit-deferred", () => ({ deferAuditLog: vi.fn() }));
+
 import { auth } from "@/lib/auth";
 import * as tz from "@/lib/settings-timezone";
-import * as audit from "@/lib/audit";
-import { after } from "next/server";
+import * as audit from "@/lib/audit-deferred";
 
 describe("POST /api/settings — timezone", () => {
   let POST: typeof import("@/app/api/settings/route").POST;
@@ -68,8 +69,7 @@ describe("POST /api/settings — timezone", () => {
     expect(res.status).toBe(200);
     expect(await res.json()).toEqual({ success: true });
     expect(tz.setOrgTimezone).toHaveBeenCalledWith("Europe/Vienna");
-    expect(after).toHaveBeenCalledTimes(1);
-    expect(audit.appendAuditLog).toHaveBeenCalledWith(
+    expect(audit.deferAuditLog).toHaveBeenCalledWith(
       expect.objectContaining({
         eventType: "settings.updated",
         detail: { changes: { timezone: { from: "UTC", to: "Europe/Vienna" } } },
@@ -121,7 +121,6 @@ describe("POST /api/settings — timezone", () => {
     expect(res.status).toBe(200);
     expect(await res.json()).toEqual({ success: true });
     // A no-op save (same value) must not spam the audit log with from===to rows.
-    expect(after).not.toHaveBeenCalled();
-    expect(audit.appendAuditLog).not.toHaveBeenCalled();
+    expect(audit.deferAuditLog).not.toHaveBeenCalled();
   });
 });

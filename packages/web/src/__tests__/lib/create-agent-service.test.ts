@@ -57,8 +57,8 @@ vi.mock("@/server/openclaw-client", () => ({
 }));
 
 const mockWaitForAgentInRuntime = vi.fn().mockResolvedValue(true);
-vi.mock("@/lib/wait-for-agent-in-runtime", () => ({
-  waitForAgentInRuntime: (...args: unknown[]) => mockWaitForAgentInRuntime(...args),
+vi.mock("@/server/agent-readiness", () => ({
+  waitForAgentInRuntimeOnClient: (...args: unknown[]) => mockWaitForAgentInRuntime(...args),
 }));
 
 vi.mock("@/lib/path-validation", () => ({
@@ -108,10 +108,23 @@ vi.mock("@/lib/integrations/odoo-template-validation", () => ({
   validateOdooTemplate: vi.fn(),
 }));
 
+// A custom default provider is checked against the SSRF guard before a
+// template resolves onto it (usable-default-provider.ts). The fixtures use
+// address literals, which the guard classifies without DNS.
+vi.mock("@/lib/openai-compatible-providers", () => ({
+  listOpenAiCompatibleProviders: vi.fn().mockResolvedValue([]),
+}));
+
 import { createAgent } from "@/lib/agents";
+import { listOpenAiCompatibleProviders } from "@/lib/openai-compatible-providers";
+import { getDefaultModel } from "@/lib/provider-models";
 import { appendAuditLog } from "@/lib/audit";
+import { db } from "@/db";
+import { validateOdooTemplate } from "@/lib/integrations/odoo-template-validation";
 import { regenerateOpenClawConfig } from "@/lib/openclaw-config";
 import { TemplateCapabilityUnavailableError } from "@/lib/model-resolver";
+import { getSetting } from "@/lib/settings";
+import { BALANCED_ANCHORS } from "@/lib/provider-model-constants";
 
 describe("createAgent() service", () => {
   beforeEach(() => {
@@ -226,6 +239,258 @@ describe("createAgent() service", () => {
     expect(calls).toEqual(["permissions", "regen"]);
   });
 
+  // ── The incomplete-permissions contract (#1208) ─────────────────────────
+  //
+  // `validateOdooTemplate` reports the required models a connection could not
+  // grant, and `createAgent` used to read `availableModels` and nothing else —
+  // `warnings` and `missingModels` were computed and dropped on the floor.
+  //
+  // On production that silence cost the whole reconciliation feature: the
+  // connection's model catalogue is only ever synced by hand, so a model a
+  // later release added to a template was simply not in it. Every bookkeeper
+  // agent — including ones created after the feature shipped — came out
+  // without the grant, and nobody was told. `tool.odoo_reconcile` has never
+  // been called on that instance.
+  //
+  // The agent is still created: a partly-capable agent beats a failed create,
+  // and the admin can grant the rest by hand. What is not acceptable is doing
+  // it quietly.
+
+  function mockOdooConnectionRow(name = "My Odoo") {
+    vi.mocked(db.select).mockReturnValueOnce({
+      from: vi.fn().mockReturnValue({
+        where: vi
+          .fn()
+          .mockResolvedValue([
+            { id: "conn-1", name, data: { models: [{ model: "account.move" }] } },
+          ]),
+      }),
+    } as unknown as ReturnType<typeof db.select>);
+  }
+
+  /** The shape `validateOdooTemplate` really returns, with the gap filled in. */
+  function validationWith(
+    gap: Partial<ReturnType<typeof validateOdooTemplate>> = {}
+  ): ReturnType<typeof validateOdooTemplate> {
+    return {
+      valid: true,
+      warnings: [],
+      availableModels: [{ model: "account.move", operations: ["read"] }],
+      missingModels: [],
+      deniedOperations: [],
+      ...gap,
+    };
+  }
+
+  it("reports required models the connection could not grant", async () => {
+    const onPermissionsIncomplete = vi.fn();
+    mockOdooConnectionRow();
+    vi.mocked(validateOdooTemplate).mockReturnValue(
+      validationWith({
+        valid: false,
+        warnings: [
+          "account.bank.statement.line: model not available",
+          "sale.subscription.plan: model not available",
+        ],
+        missingModels: ["account.bank.statement.line"],
+      })
+    );
+
+    const result = await createAgent(
+      { name: "Books", templateId: "odoo-bookkeeper", connectionId: "conn-1" },
+      "user-1",
+      { onPermissionsIncomplete }
+    );
+
+    expect(result.ok).toBe(true);
+    expect(onPermissionsIncomplete).toHaveBeenCalledTimes(1);
+    expect(onPermissionsIncomplete).toHaveBeenCalledWith(
+      expect.objectContaining({ id: "new-agent-id" }),
+      {
+        connectionId: "conn-1",
+        connectionName: "My Odoo",
+        missingModels: ["account.bank.statement.line"],
+        deniedOperations: [],
+        warnings: [
+          "account.bank.statement.line: model not available",
+          "sale.subscription.plan: model not available",
+        ],
+      }
+    );
+  });
+
+  // The sibling hole, and the one the first cut of #1208 left open: a model
+  // the connection HAS, but may not write. Same runtime symptom ("Permission
+  // denied: write on account.bank.statement.line"), and `missingModels` is
+  // empty, so keying the report on that alone reported nothing.
+  it("reports required operations the connection denied on a model it does have", async () => {
+    const onPermissionsIncomplete = vi.fn();
+    mockOdooConnectionRow();
+    vi.mocked(validateOdooTemplate).mockReturnValue(
+      validationWith({
+        warnings: ["account.bank.statement.line: write not available"],
+        availableModels: [{ model: "account.bank.statement.line", operations: ["read"] }],
+        deniedOperations: [{ model: "account.bank.statement.line", operations: ["write"] }],
+      })
+    );
+
+    const result = await createAgent(
+      { name: "Books", templateId: "odoo-bookkeeper", connectionId: "conn-1" },
+      "user-1",
+      { onPermissionsIncomplete }
+    );
+
+    expect(result.ok).toBe(true);
+    expect(onPermissionsIncomplete).toHaveBeenCalledWith(
+      expect.objectContaining({ id: "new-agent-id" }),
+      {
+        connectionId: "conn-1",
+        connectionName: "My Odoo",
+        missingModels: [],
+        deniedOperations: [{ model: "account.bank.statement.line", operations: ["write"] }],
+        warnings: ["account.bank.statement.line: write not available"],
+      }
+    );
+  });
+
+  // A connectionId naming no row is the loudest instance of the same class:
+  // NOTHING is grantable. The guard used to skip the whole block, so the agent
+  // came out with zero Odoo permissions and a clean 201. Validating against an
+  // empty catalogue makes every required model report itself.
+  it("reports every required model when the connection row is gone", async () => {
+    const onPermissionsIncomplete = vi.fn();
+    // No mockOdooConnectionRow() — the default db.select resolves to [].
+    vi.mocked(validateOdooTemplate).mockReturnValue(
+      validationWith({
+        valid: false,
+        warnings: ["account.move: model not available"],
+        availableModels: [],
+        missingModels: ["account.move"],
+      })
+    );
+
+    const result = await createAgent(
+      { name: "Books", templateId: "odoo-bookkeeper", connectionId: "gone" },
+      "user-1",
+      { onPermissionsIncomplete }
+    );
+
+    expect(result.ok).toBe(true);
+    // Validated against an empty catalogue rather than skipped.
+    expect(vi.mocked(validateOdooTemplate)).toHaveBeenCalledWith(expect.anything(), []);
+    expect(onPermissionsIncomplete).toHaveBeenCalledWith(
+      expect.objectContaining({ id: "new-agent-id" }),
+      expect.objectContaining({
+        connectionId: "gone",
+        connectionName: null,
+        missingModels: ["account.move"],
+        // The trail must not read as "the connection lacks these models" when
+        // the connection is not there at all.
+        warnings: [
+          "connection not found — no model catalogue to grant from",
+          "account.move: model not available",
+        ],
+      })
+    );
+  });
+
+  // The timing IS the contract, exactly as for the other two hooks: the gap is
+  // recorded before the grants commit and before the tail that can throw, so a
+  // failing insert or a failing regen cannot lose the one fact worth keeping.
+  it("fires onPermissionsIncomplete BEFORE the grants commit and before the regen", async () => {
+    const calls: string[] = [];
+    mockOdooConnectionRow();
+    vi.mocked(validateOdooTemplate).mockReturnValue(
+      validationWith({
+        valid: false,
+        warnings: ["account.bank.statement.line: model not available"],
+        missingModels: ["account.bank.statement.line"],
+      })
+    );
+    vi.mocked(regenerateOpenClawConfig).mockImplementationOnce(async () => {
+      calls.push("regen");
+    });
+
+    await createAgent(
+      { name: "Books", templateId: "odoo-bookkeeper", connectionId: "conn-1" },
+      "user-1",
+      {
+        onPermissionsIncomplete: () => void calls.push("incomplete"),
+        // Fires the instant the grant rows commit, so it stands in for the
+        // insert itself.
+        onPermissionsConfigured: () => void calls.push("grants"),
+      }
+    );
+
+    expect(calls).toEqual(["incomplete", "grants", "regen"]);
+  });
+
+  it("carries the same data on the result, for callers that do not use hooks", async () => {
+    mockOdooConnectionRow();
+    vi.mocked(validateOdooTemplate).mockReturnValue(
+      validationWith({
+        valid: false,
+        warnings: ["account.bank.statement.line: model not available"],
+        missingModels: ["account.bank.statement.line"],
+      })
+    );
+
+    const result = await createAgent(
+      { name: "Books", templateId: "odoo-bookkeeper", connectionId: "conn-1" },
+      "user-1"
+    );
+
+    expect(result.ok).toBe(true);
+    if (!result.ok) throw new Error("expected success");
+    expect(result.incompletePermissions).toEqual([
+      {
+        connectionId: "conn-1",
+        connectionName: "My Odoo",
+        missingModels: ["account.bank.statement.line"],
+        deniedOperations: [],
+        warnings: ["account.bank.statement.line: model not available"],
+      },
+    ]);
+  });
+
+  it("stays quiet when every required model and operation was granted", async () => {
+    const onPermissionsIncomplete = vi.fn();
+    mockOdooConnectionRow();
+    vi.mocked(validateOdooTemplate).mockReturnValue(validationWith());
+
+    const result = await createAgent(
+      { name: "Books", templateId: "odoo-bookkeeper", connectionId: "conn-1" },
+      "user-1",
+      { onPermissionsIncomplete }
+    );
+
+    expect(result.ok).toBe(true);
+    if (!result.ok) throw new Error("expected success");
+    expect(onPermissionsIncomplete).not.toHaveBeenCalled();
+    expect(result.incompletePermissions).toEqual([]);
+  });
+
+  // An OPTIONAL required model that is unavailable is an ordinary fact, not a
+  // hole — `validateOdooTemplate` keeps it out of both `missingModels` and
+  // `deniedOperations` for exactly that reason. Reporting those too would
+  // train an admin to ignore the signal, which is how a warning becomes
+  // decoration.
+  it("does not report a warning that names no missing model or denied operation", async () => {
+    const onPermissionsIncomplete = vi.fn();
+    mockOdooConnectionRow();
+    vi.mocked(validateOdooTemplate).mockReturnValue(
+      validationWith({ warnings: ["sale.subscription.plan: model not available"] })
+    );
+
+    await createAgent(
+      { name: "Books", templateId: "odoo-bookkeeper", connectionId: "conn-1" },
+      "user-1",
+      { onPermissionsIncomplete }
+    );
+
+    expect(onPermissionsIncomplete).not.toHaveBeenCalled();
+  });
+
   it("does not fire onCreated when it fails before inserting", async () => {
     const onCreated = vi.fn();
 
@@ -243,6 +508,126 @@ describe("createAgent() service", () => {
   it("works without any hooks (they're optional)", async () => {
     const result = await createAgent({ name: "Test Agent", templateId: "custom" }, "user-1");
     expect(result.ok).toBe(true);
+  });
+
+  // Before the setup wizard has stored a provider there is nothing to resolve
+  // against, so the agent gets Anthropic's default — which has to be a model
+  // the curated catalog declares, or OpenClaw is handed an id it has no
+  // definition for.
+  it("falls back to Anthropic's balanced model when no default provider is configured", async () => {
+    vi.mocked(getSetting).mockImplementation(async (key: string) =>
+      key === "default_provider" ? null : "anthropic"
+    );
+    try {
+      const result = await createAgent({ name: "Test Agent", templateId: "custom" }, "user-1");
+
+      expect(result.ok).toBe(true);
+      expect(insertValuesMock).toHaveBeenCalledWith(
+        expect.objectContaining({ model: BALANCED_ANCHORS.anthropic })
+      );
+    } finally {
+      vi.mocked(getSetting).mockResolvedValue("anthropic");
+    }
+  });
+
+  // Config emission points such a provider at a reserved address and drops it
+  // as the runtime default, so an agent built on it would fail every run. With
+  // no other usable provider configured, a template treats it like no default
+  // at all — the fallback above.
+  it("treats a default provider whose saved base URL is now refused like no default provider when nothing else is usable", async () => {
+    vi.mocked(getSetting).mockImplementation(async (key: string) =>
+      key === "default_provider" ? "imds" : null
+    );
+    vi.mocked(listOpenAiCompatibleProviders).mockResolvedValue([
+      {
+        id: "row-imds",
+        slug: "imds",
+        displayName: "Rebound",
+        baseUrl: "http://100.100.100.200/v1",
+        models: [],
+        createdAt: new Date("2026-01-01T00:00:00Z"),
+        updatedAt: new Date("2026-01-01T00:00:00Z"),
+      },
+    ]);
+    try {
+      const custom = await createAgent({ name: "Plain", templateId: "custom" }, "user-1");
+      expect(custom.ok).toBe(true);
+      expect(getDefaultModel).not.toHaveBeenCalledWith("imds");
+      expect(insertValuesMock).toHaveBeenLastCalledWith(
+        expect.objectContaining({ model: BALANCED_ANCHORS.anthropic })
+      );
+
+      // knowledge-base carries a modelHint, so the template resolver is
+      // reached on this path — and must not be asked about the refused slug.
+      const hinted = await createAgent(
+        {
+          name: "Contract Bot",
+          templateId: "knowledge-base",
+          pluginConfig: { "pinchy-files": { allowed_paths: ["/data/contracts/"] } },
+        },
+        "user-1"
+      );
+      expect(hinted.ok).toBe(true);
+      expect(mockResolveAvailableModelForTemplate).not.toHaveBeenCalledWith(
+        expect.objectContaining({ provider: "imds" })
+      );
+    } finally {
+      vi.mocked(getSetting).mockResolvedValue("anthropic");
+      vi.mocked(listOpenAiCompatibleProviders).mockResolvedValue([]);
+    }
+  });
+
+  // The anchor fallback above names Anthropic whether or not it is configured.
+  // When the refused default leaves another usable provider behind, a new agent
+  // should land on that one — the same first usable provider a removal would
+  // migrate agents onto (built-ins first) — rather than on a model it can't run.
+  it("uses the first usable provider when the default provider's saved base URL is now refused", async () => {
+    vi.mocked(getSetting).mockImplementation(async (key: string) => {
+      if (key === "default_provider") return "imds";
+      if (key === "openai_api_key") return "sk-openai";
+      return null;
+    });
+    vi.mocked(listOpenAiCompatibleProviders).mockResolvedValue([
+      {
+        id: "row-imds",
+        slug: "imds",
+        displayName: "Rebound",
+        baseUrl: "http://100.100.100.200/v1",
+        models: [],
+        createdAt: new Date("2026-01-01T00:00:00Z"),
+        updatedAt: new Date("2026-01-01T00:00:00Z"),
+      },
+    ]);
+    vi.mocked(getDefaultModel).mockImplementation(async (provider: string) => `${provider}/pick`);
+    try {
+      const custom = await createAgent({ name: "Plain", templateId: "custom" }, "user-1");
+      expect(custom.ok).toBe(true);
+      expect(getDefaultModel).toHaveBeenCalledWith("openai");
+      expect(getDefaultModel).not.toHaveBeenCalledWith("imds");
+      expect(insertValuesMock).toHaveBeenLastCalledWith(
+        expect.objectContaining({ model: "openai/pick" })
+      );
+
+      const hinted = await createAgent(
+        {
+          name: "Contract Bot",
+          templateId: "knowledge-base",
+          pluginConfig: { "pinchy-files": { allowed_paths: ["/data/contracts/"] } },
+        },
+        "user-1"
+      );
+      expect(hinted.ok).toBe(true);
+      expect(mockResolveAvailableModelForTemplate).toHaveBeenCalledWith(
+        expect.objectContaining({ provider: "openai" })
+      );
+      expect(mockResolveAvailableModelForTemplate).not.toHaveBeenCalledWith(
+        expect.objectContaining({ provider: "imds" })
+      );
+    } finally {
+      vi.mocked(getSetting).mockResolvedValue("anthropic");
+      vi.mocked(listOpenAiCompatibleProviders).mockResolvedValue([]);
+      vi.mocked(getDefaultModel).mockResolvedValue("anthropic/claude-haiku-4-5-20251001");
+    }
   });
 
   it("accepts a null ownerId, for agents created by an org-owned API key", async () => {

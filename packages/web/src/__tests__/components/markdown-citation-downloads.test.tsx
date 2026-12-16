@@ -47,6 +47,31 @@ vi.mock("@/components/assistant-ui/attachment-preview", () => ({
   ),
 }));
 
+vi.mock("@/components/assistant-ui/sheet-dialog", () => ({
+  SheetDialog: ({
+    url,
+    sheet,
+    startRow,
+    endRow,
+    children,
+  }: {
+    url: string;
+    sheet?: string;
+    startRow?: number;
+    endRow?: number;
+    children: React.ReactNode;
+  }) => (
+    <span
+      data-testid="sheet-dialog"
+      data-url={url}
+      data-sheet={sheet ?? ""}
+      data-rows={startRow !== undefined ? `${startRow}-${endRow}` : ""}
+    >
+      {children}
+    </span>
+  ),
+}));
+
 import { MarkdownText } from "@/components/assistant-ui/markdown-text";
 import { AgentIdContext } from "@/components/chat";
 
@@ -68,26 +93,59 @@ async function downloadsOf(text: string): Promise<Array<{ label: string; url: st
 
 describe("what the renderer hands the viewer for a citation", () => {
   it("supplies both representations of an Office source", async () => {
-    const downloads = await downloadsOf("- [1] noack/QF_2012/Angebot.doc — S. 3");
+    const downloads = await downloadsOf("- [1] customer/archive-2012/Angebot.doc — S. 3");
 
-    expect(downloads?.map((d) => d.label)).toEqual(["Angebot.doc", "Angebot.pdf"]);
+    expect(downloads?.map((d) => d.label)).toEqual(["Original (.doc)", "PDF"]);
+  });
+
+  it("marks the converted PDF, which is what tells the dialog to check it exists", async () => {
+    const downloads = (await downloadsOf(
+      "- [1] customer/archive-2012/Angebot.doc — S. 3"
+    )) as Array<{ variant?: string }> | null;
+
+    expect(downloads?.map((d) => d.variant)).toEqual(["original", "converted"]);
   });
 
   it("supplies exactly one for a PDF, which has only one representation", async () => {
-    const downloads = await downloadsOf("- [1] noack/PPR/document.pdf — p. 510");
+    const downloads = await downloadsOf("- [1] customer/PPR/document.pdf — p. 510");
 
     expect(downloads?.map((d) => d.label)).toEqual(["document.pdf"]);
   });
 
-  it("opens the viewer at the citation's own url, unchanged by any of this", async () => {
-    // The preview url is what carries `#page=N`, and the download urls are
-    // derived FROM it. If this ever drifted, a reader would be shown one
-    // document and handed another.
-    renderAnswer("- [1] noack/QF_2012/Angebot.doc — S. 3");
+  it("opens the viewer at the citation's own document and page, under the document's name", async () => {
+    // The preview url carries `#page=N` and the same `path` the download urls
+    // are derived from — if those drifted, a reader would be shown one
+    // document and handed another. Its last path segment is the name of the
+    // PDF being shown, which is what a browser's viewer titles it by; the
+    // bare route would title it "workspace-file" (#1268).
+    renderAnswer("- [1] customer/archive-2012/Angebot.doc — S. 3");
 
     const dialog = await screen.findByTestId("pdf-dialog");
     expect(dialog.getAttribute("data-url")).toBe(
-      "/api/agents/agent-1/workspace-file?path=%2Fdata%2Fnoack%2FQF_2012%2FAngebot.doc#page=3"
+      "/api/agents/agent-1/workspace-file/Angebot.pdf?path=%2Fdata%2Fcustomer%2Farchive-2012%2FAngebot.doc#page=3"
     );
+  });
+});
+
+describe("which dialog a citation opens", () => {
+  it("hands a spreadsheet citation to the sheet dialog, at its cited rows", async () => {
+    renderAnswer("- [1] lieferanten/preise.xlsx (Suppliers, rows 5-12)");
+
+    const dialog = await screen.findByTestId("sheet-dialog");
+    expect(dialog.getAttribute("data-sheet")).toBe("Suppliers");
+    expect(dialog.getAttribute("data-rows")).toBe("5-12");
+  });
+
+  it("hands a BARE spreadsheet mention to the sheet dialog too, not the PDF lightbox", async () => {
+    // The regression this test pins: a workbook named without rows used to fall
+    // through to PdfDialog, whose <embed type="application/pdf"> of a .xlsx is
+    // the pane that can never render — the exact thing #940 exists to replace.
+    // With no range to name, the dialog opens the top of the workbook.
+    renderAnswer("siehe lieferanten/preise.xlsx hier");
+
+    const dialog = await screen.findByTestId("sheet-dialog");
+    expect(dialog.getAttribute("data-sheet")).toBe("");
+    expect(dialog.getAttribute("data-rows")).toBe("");
+    expect(screen.queryByTestId("pdf-dialog")).not.toBeInTheDocument();
   });
 });

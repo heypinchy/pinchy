@@ -12,12 +12,18 @@
 
 import { appendFileSync } from "node:fs";
 import {
+  annotateWriteAccess,
   findUnansweredIssues,
   formatOverdueSummary,
+  isExternalIssue,
   parseIssuesResponse,
   parsePageInfo,
 } from "./lib/issue-triage.mjs";
-import { currentRepo, graphql } from "./lib/github-api.mjs";
+import {
+  createWriteAccessResolver,
+  currentRepo,
+  graphql,
+} from "./lib/github-api.mjs";
 
 /**
  * Passed on as given, not pre-converted: findUnansweredIssues rejects anything
@@ -99,12 +105,24 @@ async function main() {
     `Checked ${issues.length} open issues in ${repo.owner}/${repo.name}.`,
   );
 
-  const overdue = findUnansweredIssues(issues, {
+  // The association this token was given is not the last word on who is on
+  // the team — see createWriteAccessResolver. Without this step the sweep
+  // reports the whole tracker.
+  const known = await annotateWriteAccess(
+    issues,
+    createWriteAccessResolver(repo),
+  );
+
+  const overdue = findUnansweredIssues(known, {
     now: new Date(),
     graceHours: GRACE_HOURS,
   });
 
-  report(formatOverdueSummary(overdue));
+  // Reported even when nothing is overdue: a sweep that classifies nobody as
+  // external also finds nothing waiting, and the two look identical from the
+  // outside. This number is what makes a quiet run checkable.
+  const externalCount = known.filter(isExternalIssue).length;
+  report(formatOverdueSummary(overdue, { externalCount }));
 
   if (overdue.length > 0) {
     console.error(
