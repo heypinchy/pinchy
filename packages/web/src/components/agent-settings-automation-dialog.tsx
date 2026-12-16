@@ -119,6 +119,10 @@ export function AgentSettingsAutomationDialog({
   const [toDomain, setToDomain] = useState(initial.toDomain);
   const [subjectContains, setSubjectContains] = useState(initial.subjectContains);
   const [hasAttachment, setHasAttachment] = useState(initial.hasAttachment);
+  // The checkbox is two-state but the stored filter is three: absent, true, false
+  // ("only mail without attachments"). Until the user touches it, the stored
+  // value goes back as it was, so a rename cannot widen the trigger.
+  const [hasAttachmentTouched, setHasAttachmentTouched] = useState(false);
   const [attachmentType, setAttachmentType] = useState(initial.attachmentType);
   const [folder, setFolder] = useState(initial.folder);
   const [sweepWindowDays, setSweepWindowDays] = useState(initial.sweepWindowDays);
@@ -141,6 +145,7 @@ export function AgentSettingsAutomationDialog({
       setToDomain(seed.toDomain);
       setSubjectContains(seed.subjectContains);
       setHasAttachment(seed.hasAttachment);
+      setHasAttachmentTouched(false);
       setAttachmentType(seed.attachmentType);
       setFolder(seed.folder);
       setSweepWindowDays(seed.sweepWindowDays);
@@ -217,7 +222,11 @@ export function AgentSettingsAutomationDialog({
     if (toDomainList.length) filter.toDomain = toDomainList;
     const subjectList = listValue("subjectContains", subjectContains);
     if (subjectList.length) filter.subjectContains = subjectList;
-    if (hasAttachment) filter.hasAttachment = true;
+    if (!hasAttachmentTouched && workflow?.filter?.hasAttachment === false) {
+      filter.hasAttachment = false;
+    } else if (hasAttachment) {
+      filter.hasAttachment = true;
+    }
     if (attachmentType.trim()) filter.attachmentType = attachmentType.trim();
     if (folder.trim()) filter.folder = folder.trim();
     return filter;
@@ -357,7 +366,10 @@ export function AgentSettingsAutomationDialog({
               <Checkbox
                 id="automation-has-attachment"
                 checked={hasAttachment}
-                onCheckedChange={(c) => setHasAttachment(c === true)}
+                onCheckedChange={(c) => {
+                  setHasAttachmentTouched(true);
+                  setHasAttachment(c === true);
+                }}
               />
               <Label htmlFor="automation-has-attachment" className="font-normal">
                 Has an attachment

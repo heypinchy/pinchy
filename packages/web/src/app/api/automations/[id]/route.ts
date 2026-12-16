@@ -185,10 +185,10 @@ export const PATCH = withAuth<RouteContext>(async (request, { params }, session)
  * Connection reconciliation is a DIFF, not a rewrite: a mailbox kept across the
  * edit keeps its `sinceTs` watermark (rewriting it would make an enabled
  * reconciler re-list or skip mail across the gap) unless the trigger filter
- * changed, in which case it restarts at `now` (mail the old filter rejected has
- * no ledger row, so a widened filter would otherwise act on old mail), a newly added mailbox is
- * stamped at `now` (never retroactively sweeps history, same rule as create),
- * and a removed one is dropped.
+ * changed. Then it restarts at `now`: mail the old filter rejected has no
+ * ledger row, so a widened filter would otherwise act on old mail. A newly
+ * added mailbox is stamped at `now` (never retroactively sweeps history, same
+ * rule as create), and a removed one is dropped.
  */
 export const PUT = withAuth<RouteContext>(async (request, { params }, session) => {
   const { id } = await params;

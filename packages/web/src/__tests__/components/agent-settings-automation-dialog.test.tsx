@@ -498,6 +498,33 @@ describe("AgentSettingsAutomationDialog", () => {
       });
     });
 
+    it("keeps a stored hasAttachment: false (only mail without attachments) on a rename-only save", async () => {
+      mockEditHappyPath();
+      const user = userEvent.setup();
+      const workflow = { ...EXISTING_WORKFLOW, filter: { hasAttachment: false } };
+      render(
+        <AgentSettingsAutomationDialog
+          agentId={AGENT_ID}
+          open={true}
+          onOpenChange={vi.fn()}
+          onSaved={vi.fn()}
+          workflow={workflow}
+        />
+      );
+      await waitFor(() =>
+        expect(screen.getByRole("checkbox", { name: /Invoices mailbox/i })).toBeInTheDocument()
+      );
+      const nameInput = screen.getByLabelText(/^Name/i);
+      await user.clear(nameInput);
+      await user.type(nameInput, "Renamed");
+      await user.click(screen.getByRole("button", { name: /save changes/i }));
+
+      const url = `/api/automations/${EXISTING_WORKFLOW.id}`;
+      await waitFor(() => expect(findPut(url)).toBeTruthy());
+      const body = JSON.parse((findPut(url)![1] as RequestInit).body as string);
+      expect(body.filter).toEqual({ hasAttachment: false });
+    });
+
     it("surfaces the API error and stays open when the edit fails", async () => {
       vi.mocked(global.fetch).mockImplementation(async (input, init) => {
         const url = String(input);

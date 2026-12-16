@@ -331,6 +331,25 @@ describe("PUT /api/automations/[id]", () => {
     for (const c of conns) expect(c.sinceTs.getTime()).toBeGreaterThanOrEqual(before - 1000);
   });
 
+  it("resets a kept mailbox's watermark when only the folder filter changes", async () => {
+    asMember(OWNER);
+    const agent = await seedAgent({ isPersonal: true, ownerId: OWNER });
+    await seedConnection("conn-a");
+    await grantEmailRead(agent.id, "conn-a");
+    const wf = await seedWorkflow(agent.id, { createdBy: OWNER, filter: { folder: "INBOX" } });
+    await linkConnection(wf.id, "conn-a", new Date("2020-06-15T12:00:00Z"));
+
+    const before = Date.now();
+    const res = await PUT(
+      put(wf.id, editBody({ filter: { folder: "Archive" } })),
+      routeContext({ id: wf.id })
+    );
+    expect(res.status).toBe(200);
+
+    const conns = await loadConnections(wf.id);
+    expect(conns[0].sinceTs.getTime()).toBeGreaterThanOrEqual(before - 1000);
+  });
+
   it("rejects a connection the agent may not read — the same gate the create route enforces", async () => {
     asMember(OWNER);
     const agent = await seedAgent({ isPersonal: true, ownerId: OWNER });
