@@ -131,6 +131,7 @@ Useful web package commands:
 pnpm -C packages/web lint
 pnpm -C packages/web db:generate
 pnpm -C packages/web test
+pnpm -C packages/web test:coverage
 pnpm -C packages/web test:db
 pnpm -C packages/web test:e2e
 pnpm -C packages/web test:e2e:telegram
@@ -142,6 +143,8 @@ pnpm -C packages/web test:integration
 ```
 
 `test:e2e` needs a Postgres on port 5433. If something else owns it, set `E2E_DB_PORT` (`agent-rules/testing.md` § "The Standard E2E Suite's Postgres Port").
+
+`test:coverage` runs the same suite as `test` with `@vitest/coverage-v8` instrumentation, for on-demand local investigation of untested code. It is not wired into CI — a coverage percentage is a signal to look at, not a threshold to gate on.
 
 Docs commands:
 
