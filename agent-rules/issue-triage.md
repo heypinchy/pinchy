@@ -1,6 +1,6 @@
 # Issue Triage
 
-Read this before changing `.github/workflows/issue-triage.yml`, `scripts/lib/issue-triage.mjs` or the in-app bug-report link. Part of the agent rules indexed in `AGENTS.md` § "Topic Rules".
+Read this before changing `.github/workflows/issue-triage.yml`, `scripts/lib/issue-triage.mjs`, `scripts/triage-sweep.mjs`, `scripts/lib/triage-sweep.mjs` or the in-app bug-report link. Part of the agent rules indexed in `AGENTS.md` § "Topic Rules".
 
 ## An Outside Reporter Never Waits Silently
 
