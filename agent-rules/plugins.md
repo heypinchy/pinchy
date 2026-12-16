@@ -1,6 +1,6 @@
 # Plugins
 
-Read this before changing anything under `packages/plugins/`, or adding a plugin or a tool. Part of the agent rules indexed in `AGENTS.md` § "Topic Rules".
+Read this before changing anything under `packages/plugins/`, adding a plugin or a tool, or writing an externally-named file into an agent workspace. Part of the agent rules indexed in `AGENTS.md` § "Topic Rules".
 
 ## Plugin Integration Contract
 
@@ -104,7 +104,7 @@ A dedicated guard, `odoo-ref-tool-e2e-coverage.test.ts` (pinchy#791), enforces t
 
 ## Workspace Filenames Are NFC At Every Write Boundary
 
-Any code path that turns an **externally-supplied name** into a file in an agent workspace must `.normalize("NFC")` the basename before it becomes a path. External means: a browser upload, an email attachment, a channel document, a name the model typed — anything Pinchy did not spell itself.
+Any code path that turns an **externally-supplied name** into a file in an agent workspace must `.normalize("NFC")` the basename before it becomes a path. External means: a browser upload, an email attachment, a channel document, a name the model typed into a tool that generates files — anything Pinchy did not spell itself. The one exception is `pinchy_write`: it writes the path the caller passed rather than minting a name, and it resolves that path through `resolveOnDiskPath` so an NFC request lands on a legacy NFD file instead of duplicating it. Normalizing there would defeat that overwrite, so `pinchy-files/index.ts` is a boundary only through `pinchy_generate_file` (see the read-fallback paragraph below).
 
 macOS emits filenames decomposed (NFD): `ä` arrives as `a` + U+0308. The workspace volume is Linux and does **no** Unicode folding, so the NFD bytes are what land on disk — while every path that round-trips through JSON and the agent's own model comes back **composed** (NFC). The two never match, and the file the user just uploaded is unreadable to the agent (`ENOENT`, prod incident 2026-07-14). Composing at the boundary makes the bytes on disk, the DB row, and the path the model sees the same string.
 
