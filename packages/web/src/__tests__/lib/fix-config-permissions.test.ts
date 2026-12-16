@@ -9,6 +9,7 @@ import {
   statSync,
   writeFileSync,
   chmodSync,
+  utimesSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve, delimiter } from "node:path";
@@ -560,6 +561,107 @@ describe("restore_gateway_lock_ownership", () => {
   });
 });
 
+// OpenClaw 2026.12 decides whether the holder of its gateway lock is gone from
+// the processNamespace the holder wrote into the lock. OpenClaw 2026.9 (Pinchy
+// v0.11) wrote no such field, so 2026.12 can never rule its lock stale: it
+// refuses to start ("cannot verify Gateway ownership from this process …
+// holder N at unknown host"), however old the lock is, and the container
+// crash-loops on the first boot after the upgrade. The old gateway died with
+// its container, so its lock is clutter; a lock in the current format is
+// OpenClaw's own business and stays.
+describe("clear_unverifiable_gateway_lock", () => {
+  const LEGACY_LOCK = {
+    pid: 1333,
+    ownerId: "4f0c2a8e-1d7b-4a55-9a51-1b1f6f0b2c11",
+    cronOwnerProjection: "dynamic-default-v1",
+    createdAt: "2026-12-15T16:33:56.000Z",
+    configPath: "/root/.openclaw/openclaw.json",
+    stateDir: "/root/.openclaw",
+    port: 18789,
+    startTime: 123456,
+  };
+
+  function writeLock(payload: unknown, ageSeconds: number): string {
+    const lockDir = join(stateDir, "tmp", "openclaw-0");
+    mkdirSync(lockDir, { recursive: true });
+    const lock = join(lockDir, "gateway.state.lock");
+    writeFileSync(lock, typeof payload === "string" ? payload : JSON.stringify(payload));
+    const at = Date.now() / 1000 - ageSeconds;
+    utimesSync(lock, at, at);
+    return lock;
+  }
+
+  // Under `set -e`, as start-openclaw.sh runs: a failure inside the helper must
+  // not abort the entrypoint. The marker proves the caller kept going.
+  function runClear(): string {
+    const out = execFileSync(
+      "bash",
+      [
+        "-c",
+        `set -e; source '${SCRIPT}'; clear_unverifiable_gateway_lock 2>&1; echo CALLER-CONTINUED`,
+      ],
+      {
+        env: { ...process.env, OPENCLAW_STATE_DIR: stateDir },
+        stdio: ["ignore", "pipe", "pipe"],
+        encoding: "utf8",
+      }
+    );
+    expect(out).toContain("CALLER-CONTINUED");
+    return out;
+  }
+
+  it("removes a lock left by OpenClaw 2026.9 and says so", () => {
+    const lock = writeLock(LEGACY_LOCK, 15 * 3600);
+
+    const out = runClear();
+
+    expect(existsSync(lock)).toBe(false);
+    expect(out).toContain(lock);
+  });
+
+  it("keeps a legacy lock renewed within the last 90 seconds", () => {
+    // OpenClaw's own staleness window (GATEWAY_OWNER_HEARTBEAT_STALE_MS). The
+    // watchdog loop retries, so a lock this fresh is cleared on a later pass.
+    const lock = writeLock(LEGACY_LOCK, 30);
+
+    runClear();
+
+    expect(existsSync(lock)).toBe(true);
+  });
+
+  it("keeps a lock that names its holder's process namespace", () => {
+    // 2026.12 writes this field and judges such a lock itself.
+    const lock = writeLock(
+      {
+        ...LEGACY_LOCK,
+        processNamespace: {
+          platform: "linux",
+          identity: "2d0f6b1e-3c1a-4c7e-8d6f-0a1b2c3d4e5f",
+          host: "78177d64d7df",
+          pidNsInode: "4026532451",
+        },
+      },
+      15 * 3600
+    );
+
+    runClear();
+
+    expect(existsSync(lock)).toBe(true);
+  });
+
+  it("keeps a lock it cannot read as JSON", () => {
+    const lock = writeLock("not json", 15 * 3600);
+
+    runClear();
+
+    expect(existsSync(lock)).toBe(true);
+  });
+
+  it("tolerates a missing tmp/ (first boot)", () => {
+    expect(runClear()).not.toContain("gateway.state.lock");
+  });
+});
+
 // Up to OpenClaw 2026.8 the tick opened credentials/ to everyone (a+rX), and
 // the pinchy entrypoint handed it to uid 999 with the rest of the volume.
 // Neither does so any more; this is the migration half for a volume an earlier
@@ -755,6 +857,22 @@ describe("fix_config_permissions — wiring", () => {
     for (const start of starts) {
       const before = lines.slice(Math.max(0, start - 15), start).join("\n");
       expect(before).toContain("restore_gateway_lock_ownership");
+    }
+  });
+
+  it("clears an unverifiable gateway lock before every gateway start and every migration", () => {
+    // The state migration's doctor run checks the same lock as the gateway, so
+    // the lock has to go before either of them.
+    const startScript = readFileSync(resolve(REPO_ROOT, "config/start-openclaw.sh"), "utf8");
+    const lines = startScript.split("\n");
+    const starts = lines.flatMap((line, i) => (/^\s*openclaw gateway\b/.test(line) ? [i] : []));
+    expect(starts.length).toBeGreaterThan(0);
+    for (const start of starts) {
+      const before = lines.slice(Math.max(0, start - 15), start);
+      const clear = before.findIndex((l) => l.trim() === "clear_unverifiable_gateway_lock");
+      const migrate = before.findIndex((l) => l.trim() === "migrate_legacy_openclaw_state");
+      expect(clear).toBeGreaterThanOrEqual(0);
+      expect(migrate).toBeGreaterThan(clear);
     }
   });
 
