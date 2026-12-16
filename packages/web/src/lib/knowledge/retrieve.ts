@@ -15,16 +15,20 @@
  * so the integration suite stays hermetic — no Ollama required.
  */
 import { sql } from "drizzle-orm";
-import { sep } from "node:path";
 
 import { db } from "@/db";
+import { readFromSupersededArtifact } from "./office-format-upgrade";
+import { buildPathFilter } from "./path-filter";
+
+import type { ChunkLocator } from "./locator";
 
 export interface RetrievedChunk {
   chunkId: string;
   documentId: string;
   text: string;
   sourcePath: string;
-  page: number | null;
+  /** Where in the document this chunk sits (page / slide / heading path / sheet+rows). Null when the format offers no stable anchor. */
+  locator: ChunkLocator | null;
   /** Fused RRF score (higher is more relevant). Not a probability or a distance. */
   score: number;
 }
@@ -51,7 +55,7 @@ export interface RetrieveOptions {
   includeArchived?: boolean;
   /**
    * Crowding cap: at most this many chunks per DOCUMENT survive the fused
-   * ranking before the top-k slice. Fixes the measured Noack failure where
+   * ranking before the top-k slice. Fixes the measured customer failure where
    * one 549-chunk compilation binder occupied the whole result list and
    * crowded the clean 8-page datasheet out of the top-k (#858). With k=8 and
    * the default cap of 3 the result list always spans ≥3 distinct documents.
@@ -82,36 +86,8 @@ interface RetrieveRow extends Record<string, unknown> {
   document_id: string;
   chunk_text: string;
   source_path: string;
-  page: number | null;
+  locator: ChunkLocator | null;
   score: string | number;
-}
-
-/**
- * Escapes Postgres LIKE metacharacters (`\`, `%`, `_`) in a path segment
- * before it's used as a LIKE prefix pattern. Without this, an allowed path
- * that happens to contain a literal `_` (a single-character LIKE wildcard,
- * common in real folder names like "my_folder") would silently widen the
- * match to unrelated paths — a security-relevant boundary bypass.
- */
-function escapeLikePattern(value: string): string {
-  return value.replace(/\\/g, "\\\\").replace(/%/g, "\\%").replace(/_/g, "\\_");
-}
-
-/**
- * Builds the WHERE fragment scoping retrieval to `allowedPaths`. A chunk
- * (aliased `c` in the caller's query) qualifies iff its `source_path`
- * equals an allowed path exactly, or sits under an allowed directory. The
- * path separator is appended to the allowed path before prefix-matching so
- * "/data/foo" never matches "/data/foobar/x.pdf" — the same boundary
- * reasoning as ingest.ts's removal pass.
- */
-function buildPathFilter(allowedPaths: string[]) {
-  const conditions = allowedPaths.map((allowedPath) => {
-    const prefix = allowedPath.endsWith(sep) ? allowedPath : allowedPath + sep;
-    const likePattern = `${escapeLikePattern(prefix)}%`;
-    return sql`(c.source_path = ${allowedPath} OR c.source_path LIKE ${likePattern} ESCAPE '\\')`;
-  });
-  return sql.join(conditions, sql` OR `);
 }
 
 /**
@@ -138,9 +114,16 @@ export async function retrieve(
   // pgvector's textual literal is the same `[1,2,3]` form JSON.stringify
   // produces for a number array (see db/vector.ts's customType).
   const queryVectorLiteral = JSON.stringify(queryVector);
-  const pathFilter = buildPathFilter(allowedPaths);
+  const pathFilter = buildPathFilter(allowedPaths, sql`c.source_path`);
   const statusFilter = opts.includeArchived ? sql`` : sql`AND d.status = 'active'`;
-  const baseFilter = sql`c.org_id = ${orgId} ${statusFilter} AND (${pathFilter})`;
+  // An Office document whose chunks came from an artifact of an earlier
+  // format answers nothing until it is converted again: the rules changed
+  // because of what such an artifact may hold (office-format-upgrade.ts).
+  const supersededFilter = sql`AND NOT ${readFromSupersededArtifact(
+    sql`d.source_path`,
+    sql`d.artifact_format_version`
+  )}`;
+  const baseFilter = sql`c.org_id = ${orgId} ${statusFilter} ${supersededFilter} AND (${pathFilter})`;
 
   return db.transaction(async (tx) => {
     // Filtered HNSW recall for the vector arm's index scan: without this,
@@ -208,7 +191,7 @@ export async function retrieve(
              c.document_id AS document_id,
              c.chunk_text AS chunk_text,
              c.source_path AS source_path,
-             c.page AS page,
+             c.locator AS locator,
              r.score AS score
       FROM ranked r
       JOIN kb_chunks c ON c.id = r.chunk_id
@@ -222,7 +205,7 @@ export async function retrieve(
       documentId: row.document_id,
       text: row.chunk_text,
       sourcePath: row.source_path,
-      page: row.page,
+      locator: row.locator,
       score: Number(row.score),
     }));
   });

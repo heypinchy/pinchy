@@ -1,3 +1,4 @@
+// @vitest-environment jsdom
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -20,6 +21,7 @@ vi.mock("@/lib/api-client", async (importOriginal) => {
 });
 
 import { apiGet } from "@/lib/api-client";
+import { jsonResponse } from "@/test-helpers/fetch";
 
 function resolveUrl(url: string | URL | Request): string {
   return typeof url === "string" ? url : url instanceof URL ? url.toString() : url.url;
@@ -29,20 +31,23 @@ function mockListDatabases(databases: string[], success = true) {
   return vi.spyOn(global, "fetch").mockImplementation((url) => {
     const urlStr = resolveUrl(url);
     if (urlStr.includes("/api/integrations/list-databases")) {
-      return Promise.resolve({
-        ok: true,
-        json: async () => (success ? { success: true, databases } : { success: false }),
-      } as Response);
+      return Promise.resolve(
+        jsonResponse(success ? { success: true, databases } : { success: false })
+      );
     }
-    return Promise.resolve({ ok: true, json: async () => ({}) } as Response);
+    return Promise.resolve(jsonResponse({}));
   });
 }
 
 describe("AddIntegrationDialog", () => {
+  // These suites cover the odoo/google/microsoft/imap flows, none of which
+  // touch MCP. Passing the flag explicitly (rather than relying on a default)
+  // keeps the dialog's MCP gate an intentional decision at every render site.
   const defaultProps = {
     open: true,
     onOpenChange: vi.fn(),
     onSuccess: vi.fn(),
+    mcpEnabled: false,
   };
 
   beforeEach(() => {
@@ -135,10 +140,64 @@ describe("AddIntegrationDialog", () => {
       fetchSpy.mockRestore();
     });
 
+    it("says why the databases could not be listed, in the route's words", async () => {
+      const user = userEvent.setup();
+      const reason =
+        "Odoo did not answer within 60 seconds. The server took the connection but sent no reply.";
+      const fetchSpy = vi
+        .spyOn(global, "fetch")
+        .mockImplementation((url) =>
+          Promise.resolve(
+            resolveUrl(url).includes("/api/integrations/list-databases")
+              ? jsonResponse({ success: false, error: reason })
+              : jsonResponse({})
+          )
+        );
+
+      render(<AddIntegrationDialog {...defaultProps} />);
+      await selectOdooType(user);
+
+      await user.type(screen.getByLabelText("URL"), "https://odoo.example.com");
+      await user.tab();
+
+      await waitFor(() => {
+        expect(screen.getByText(reason)).toBeInTheDocument();
+      });
+      expect(screen.getByLabelText("Database").tagName).toBe("INPUT");
+
+      fetchSpy.mockRestore();
+    });
+
+    it("says why the databases could not be listed when the route refuses the URL", async () => {
+      const user = userEvent.setup();
+      const reason = "This address points at a private network.";
+      const fetchSpy = vi
+        .spyOn(global, "fetch")
+        .mockImplementation((url) =>
+          Promise.resolve(
+            resolveUrl(url).includes("/api/integrations/list-databases")
+              ? jsonResponse({ error: reason }, { status: 400 })
+              : jsonResponse({})
+          )
+        );
+
+      render(<AddIntegrationDialog {...defaultProps} />);
+      await selectOdooType(user);
+
+      await user.type(screen.getByLabelText("URL"), "https://odoo.example.com");
+      await user.tab();
+
+      await waitFor(() => {
+        expect(screen.getByText(reason)).toBeInTheDocument();
+      });
+
+      fetchSpy.mockRestore();
+    });
+
     it("should not show database field when URL is invalid", async () => {
       const user = userEvent.setup();
       const fetchSpy = vi.spyOn(global, "fetch").mockImplementation(() => {
-        return Promise.resolve({ ok: true, json: async () => ({}) } as Response);
+        return Promise.resolve(jsonResponse({}));
       });
 
       render(<AddIntegrationDialog {...defaultProps} />);
@@ -473,7 +532,12 @@ describe("AddIntegrationDialog", () => {
       const onSuccess = vi.fn();
       const user = userEvent.setup();
       render(
-        <AddIntegrationDialog open={true} onOpenChange={onOpenChange} onSuccess={onSuccess} />
+        <AddIntegrationDialog
+          open={true}
+          onOpenChange={onOpenChange}
+          onSuccess={onSuccess}
+          mcpEnabled={false}
+        />
       );
       await selectImapType(user);
 
@@ -489,25 +553,13 @@ describe("AddIntegrationDialog", () => {
       const fetchSpy = vi.spyOn(global, "fetch").mockImplementation((input) => {
         const urlStr = resolveUrl(input as string | URL | Request);
         if (urlStr.includes("/api/integrations/imap/test")) {
-          return Promise.resolve({
-            ok: true,
-            text: async () => JSON.stringify({ ok: true }),
-            json: async () => ({ ok: true }),
-          } as Response);
+          return Promise.resolve(jsonResponse({ ok: true }));
         }
         if (urlStr.includes("/api/integrations/imap")) {
           const body = { id: "conn-imap-1", name: "me@example.com" };
-          return Promise.resolve({
-            ok: true,
-            text: async () => JSON.stringify(body),
-            json: async () => body,
-          } as Response);
+          return Promise.resolve(jsonResponse(body));
         }
-        return Promise.resolve({
-          ok: true,
-          text: async () => "{}",
-          json: async () => ({}),
-        } as Response);
+        return Promise.resolve(jsonResponse({}));
       });
 
       await user.click(screen.getByRole("button", { name: /test & save/i }));
@@ -525,7 +577,12 @@ describe("AddIntegrationDialog", () => {
       const onSuccess = vi.fn();
       const user = userEvent.setup();
       render(
-        <AddIntegrationDialog open={true} onOpenChange={onOpenChange} onSuccess={onSuccess} />
+        <AddIntegrationDialog
+          open={true}
+          onOpenChange={onOpenChange}
+          onSuccess={onSuccess}
+          mcpEnabled={false}
+        />
       );
       await selectImapType(user);
 
@@ -540,26 +597,14 @@ describe("AddIntegrationDialog", () => {
       const fetchSpy = vi.spyOn(global, "fetch").mockImplementation((input, init) => {
         const urlStr = resolveUrl(input as string | URL | Request);
         if (urlStr.includes("/api/integrations/imap/test")) {
-          return Promise.resolve({
-            ok: true,
-            text: async () => JSON.stringify({ ok: true }),
-            json: async () => ({ ok: true }),
-          } as Response);
+          return Promise.resolve(jsonResponse({ ok: true }));
         }
         if (urlStr.includes("/api/integrations/imap")) {
           createBody = JSON.parse((init?.body as string) ?? "{}");
           const body = { id: "conn-imap-1", name: "me@example.com" };
-          return Promise.resolve({
-            ok: true,
-            text: async () => JSON.stringify(body),
-            json: async () => body,
-          } as Response);
+          return Promise.resolve(jsonResponse(body));
         }
-        return Promise.resolve({
-          ok: true,
-          text: async () => "{}",
-          json: async () => ({}),
-        } as Response);
+        return Promise.resolve(jsonResponse({}));
       });
 
       await user.click(screen.getByRole("button", { name: /test & save/i }));
@@ -580,7 +625,14 @@ describe("AddIntegrationDialog", () => {
     it("closes the dialog when Cancel is clicked from the IMAP connect step", async () => {
       const onOpenChange = vi.fn();
       const user = userEvent.setup();
-      render(<AddIntegrationDialog open={true} onOpenChange={onOpenChange} onSuccess={vi.fn()} />);
+      render(
+        <AddIntegrationDialog
+          open={true}
+          onOpenChange={onOpenChange}
+          onSuccess={vi.fn()}
+          mcpEnabled={false}
+        />
+      );
       await selectImapType(user);
 
       await user.click(screen.getByRole("button", { name: /cancel/i }));
@@ -611,6 +663,7 @@ describe("AddIntegrationDialog", () => {
           onOpenChange={onOpenChange}
           onSuccess={vi.fn()}
           initialType="google"
+          mcpEnabled={false}
         />
       );
 

@@ -1,3 +1,4 @@
+// @vitest-environment jsdom
 import { describe, it, expect, vi } from "vitest";
 import { render, screen, fireEvent } from "@testing-library/react";
 import "@testing-library/jest-dom";
@@ -8,12 +9,15 @@ vi.mock("@/components/markdown-editor", () => ({
     value,
     onChange,
     className,
+    placeholder,
   }: {
+    placeholder?: string;
     value: string;
     onChange: (v: string) => void;
     className?: string;
   }) => (
     <textarea
+      placeholder={placeholder}
       className={`font-mono ${className ?? ""}`}
       value={value}
       onChange={(e) => onChange(e.target.value)}
@@ -77,6 +81,20 @@ describe("AgentSettingsFile", () => {
     });
   });
 
+  describe("example guidance", () => {
+    it.each([
+      ["AGENTS.md", /HR policies/],
+      ["SOUL.md", /project manager/],
+    ] as const)("shows the %s example as a placeholder, not as content", (filename, example) => {
+      render(<AgentSettingsFile agentId="a" filename={filename} content="" onChange={vi.fn()} />);
+
+      const textarea = screen.getByRole("textbox") as HTMLTextAreaElement;
+      expect(textarea.placeholder).toMatch(example);
+      expect(textarea.placeholder).not.toContain("<!--");
+      expect(textarea).toHaveValue("");
+    });
+  });
+
   describe("onChange behavior", () => {
     it("should NOT render a Save button", () => {
       const onChange = vi.fn();
@@ -114,5 +132,99 @@ describe("AgentSettingsFile", () => {
       );
       expect(onChange).toHaveBeenCalledWith("Initial", false);
     });
+  });
+});
+
+// #1144: "Save as instruction" carries a draft from a chat message into this
+// editor. The subtlety is the BASELINE — the tab has to open dirty, or the
+// user's Save is skipped as a no-op and the draft is silently lost.
+describe("AgentSettingsFile with a carried-over draft", () => {
+  it("appends the draft to the saved content rather than replacing it", () => {
+    render(
+      <AgentSettingsFile
+        agentId="agent-1"
+        filename="AGENTS.md"
+        content="Answer in English."
+        appendDraft="Score leads by VUE."
+        onChange={vi.fn()}
+      />
+    );
+
+    const editor = screen.getByRole("textbox") as HTMLTextAreaElement;
+    expect(editor.value).toBe("Answer in English.\n\nScore leads by VUE.\n");
+  });
+
+  it("opens dirty, so the pending Save actually writes", () => {
+    const onChange = vi.fn();
+
+    render(
+      <AgentSettingsFile
+        agentId="agent-1"
+        filename="AGENTS.md"
+        content="Answer in English."
+        appendDraft="Score leads by VUE."
+        onChange={onChange}
+      />
+    );
+
+    expect(onChange).toHaveBeenCalledWith(
+      "Answer in English.\n\nScore leads by VUE.\n",
+      /* isDirty */ true
+    );
+  });
+
+  it("keeps the SAVED content as the baseline, so deleting the draft is clean again", () => {
+    // The regression this guards: folding the draft into the baseline would
+    // make the appended text read as always-having-been-there — and then
+    // reverting it by hand would look like an edit rather than an undo.
+    const onChange = vi.fn();
+
+    render(
+      <AgentSettingsFile
+        agentId="agent-1"
+        filename="AGENTS.md"
+        content="Answer in English."
+        appendDraft="Score leads by VUE."
+        onChange={onChange}
+      />
+    );
+
+    fireEvent.change(screen.getByRole("textbox"), {
+      target: { value: "Answer in English." },
+    });
+
+    expect(onChange).toHaveBeenLastCalledWith("Answer in English.", false);
+  });
+
+  it("behaves exactly as before when no draft was carried in", () => {
+    const onChange = vi.fn();
+
+    render(
+      <AgentSettingsFile
+        agentId="agent-1"
+        filename="AGENTS.md"
+        content="Answer in English."
+        onChange={onChange}
+      />
+    );
+
+    expect(screen.getByRole("textbox")).toHaveValue("Answer in English.");
+    expect(onChange).toHaveBeenCalledWith("Answer in English.", false);
+  });
+});
+
+describe("AgentSettingsFile baseline after a save", () => {
+  it("reports dirty when the editor is cleared after the saved content has come back", () => {
+    const onChange = vi.fn();
+    const props = { agentId: "a", filename: "AGENTS.md" as const, onChange };
+    const { rerender } = render(<AgentSettingsFile {...props} content="" />);
+
+    fireEvent.change(screen.getByRole("textbox"), { target: { value: "Answer in German." } });
+    // The page saves, refetches and hands the tab the saved content. The tab
+    // stays mounted throughout (`keepMounted`).
+    rerender(<AgentSettingsFile {...props} content="Answer in German." />);
+    fireEvent.change(screen.getByRole("textbox"), { target: { value: "" } });
+
+    expect(onChange).toHaveBeenLastCalledWith("", true);
   });
 });

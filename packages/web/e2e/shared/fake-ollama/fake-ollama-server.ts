@@ -26,6 +26,48 @@ function recordAdvertisedTools(payload: Record<string, unknown>): void {
     if (typeof name === "string") advertisedToolNames.add(name);
   }
 }
+// The full text of the most recent chat request — every message, system prompt
+// included — joined. Lets a test assert what OpenClaw actually put in front of
+// the model (e.g. that an agent's skill index reached its system prompt), which
+// no response or audit row can show.
+let lastRequestText = "";
+
+function recordRequestText(messages: unknown[]): void {
+  lastRequestText = messages.map(messageContent).join("\n");
+}
+
+// Skill-read probe: on the trigger, the fake model does what the `## Skills`
+// block (pinchy-files/skills-prompt.ts) tells a real one to — reads the first
+// skill's SKILL.md with `pinchy_read` at the exact <location> its system prompt
+// lists — then answers once the body comes back. With no skill in the prompt it
+// answers SKILL_READ_PROBE_NO_SKILLS instead of calling a tool.
+const SKILL_READ_PROBE_TRIGGER = "E2E_SKILL_READ_PROBE";
+const SKILL_READ_PROBE_DONE = "Skill instructions loaded.";
+const SKILL_READ_PROBE_NO_SKILLS = "No skill is listed in my system prompt.";
+
+// Searches every message rather than role "system" alone: OpenAI-style
+// requests may carry the system prompt as role "developer".
+function firstSkillLocation(messages: unknown[]): string | undefined {
+  return messages
+    .map(messageContent)
+    .join("\n")
+    .match(/<location>([^<]+)<\/location>/)?.[1];
+}
+
+export type SkillReadProbeReply =
+  { toolCall: { name: "pinchy_read"; arguments: { path: string } } } | { text: string };
+
+/** What the fake model answers a skill-read probe; shared by both chat surfaces. */
+export function skillReadProbeReply(
+  messages: unknown[],
+  hasToolResult: boolean
+): SkillReadProbeReply {
+  const location = firstSkillLocation(messages);
+  if (!location) return { text: SKILL_READ_PROBE_NO_SKILLS };
+  if (hasToolResult) return { text: SKILL_READ_PROBE_DONE };
+  return { toolCall: { name: "pinchy_read", arguments: { path: location } } };
+}
+
 // Default response asserted by the integration test suite. The setup-wizard
 // E2E container overrides this via FAKE_OLLAMA_RESPONSE so its spec can
 // assert the same canonical "Sure, happy to help..." reply as the other
@@ -70,8 +112,41 @@ function getUsageTokens(_userMessageCount = 1): {
   return { promptTokens: basePrompt, completionTokens: baseCompletion };
 }
 
+// OpenClaw 2026.12 sends the turn's runtime context ("OpenClaw runtime
+// context:\n…") and, once a session's prompt sections changed, a "System prompt
+// update." as user messages of their own, after the prompt the person typed;
+// releases before folded the context into the prompt. Neither is something the
+// person said, so every "latest user message" lookup here skips them.
+const OPENCLAW_CARRIER_PREFIXES = ["OpenClaw runtime context:", "System prompt update."];
+
+// After a model call that failed part-way through a reply, 2026.12 also asks
+// the model to carry on, in a time-stamped user message. The turn is still the
+// person's prompt, so a provider scripted to fail keeps failing.
+const OPENCLAW_CONTINUATION =
+  /^(\[[^\]]*\] )?Continue the current task from the existing transcript/;
+
+function isOpenClawMessage(message: unknown): boolean {
+  if ((message as { role?: unknown })?.role !== "user") return false;
+  const content = messageContent(message);
+  return (
+    OPENCLAW_CARRIER_PREFIXES.some((prefix) => content.startsWith(prefix)) ||
+    OPENCLAW_CONTINUATION.test(content)
+  );
+}
+
+function isPromptMessage(message: unknown): boolean {
+  return (message as { role?: unknown })?.role === "user" && !isOpenClawMessage(message);
+}
+
+function lastPromptIndex(messages: unknown[]): number {
+  for (let i = messages.length - 1; i >= 0; i--) {
+    if (isPromptMessage(messages[i])) return i;
+  }
+  return -1;
+}
+
 function countUserMessages(messages: unknown[]): number {
-  return messages.filter((m) => (m as { role?: unknown })?.role === "user").length;
+  return messages.filter(isPromptMessage).length;
 }
 const DOMAIN_LOCK_TOOL_TRIGGER = "E2E_DOMAIN_LOCK_DOCS_TOOL";
 const DOMAIN_LOCK_TOOL_RESPONSE = "Domain lock docs tool call completed.";
@@ -305,11 +380,22 @@ const WORKSPACE_READ_TRIGGER = "E2E_WORKSPACE_READ_TOOL";
 const WORKSPACE_READ_RESPONSE = "File read: coverage probe complete.";
 const WORKSPACE_WRITE_TRIGGER = "E2E_WORKSPACE_WRITE_TOOL";
 const WORKSPACE_WRITE_RESPONSE = "File written: coverage probe complete.";
+// pinchy_delete: retiring a file the agent wrote. It exists because OpenClaw
+// memory is plain files the agent maintains itself, and without a delete the
+// only way to retire a topic note is a tombstone that stays indexed forever.
+// The probe deletes what the write probe just created, so the two run in order
+// within one spec and the delete has a real target rather than a seeded one.
+const WORKSPACE_DELETE_TRIGGER = "E2E_WORKSPACE_DELETE_TOOL";
+const WORKSPACE_DELETE_RESPONSE = "File deleted: coverage probe complete.";
 // pinchy_generate_file (#788): renders tabular data into a CSV/XLSX/PDF file
 // under the agent's workbench and hands it back to the user as a download via
 // the #703 delivery path. The probe args below render a 1-row CSV.
 const GENERATE_FILE_TRIGGER = "E2E_GENERATE_FILE_TOOL";
-const GENERATE_FILE_RESPONSE = "File generated: coverage probe complete.";
+// The second line is what a real model writes after handing over a file:
+// OpenClaw's system prompt asks for a `MEDIA:<path>` line per attachment. The
+// chat must not show it (#1298) — the spec asserts that, live and on reload.
+const GENERATE_FILE_RESPONSE =
+  "File generated: coverage probe complete.\nMEDIA:/root/.openclaw/workspaces/e2e/workbench/e2e-export.csv";
 // An uploaded PDF must be analyzed via pinchy_read (pinchy-files' own PDF
 // subsystem), NOT OpenClaw's built-in `pdf` tool — which fails "Unknown model"
 // because it resolves only against the per-agent catalog (v0.5.8 finding).
@@ -333,9 +419,9 @@ const KNOWLEDGE_SEARCH_RESPONSE = "Knowledge base searched: coverage probe compl
 //   KB_UNLISTED_CITATION_TRIGGER     | citation-unresolved   | /data/vacation-policy-en.md
 //   KB_UNCITED_SOURCE_TRIGGER        | source-uncited        | /data/vacation-policy-en.md,
 //                                     |                       | /data/quality-file.md
-//   KB_BARE_FILENAME_TRIGGER         | path-not-cited        | product-insert.md (bare filename;
+//   KB_BARE_FILENAME_TRIGGER         | path-not-cited        | policy.md (bare basename;
 //                                     |                       | full path would be
-//                                     |                       | /data/product-insert.md)
+//                                     |                       | /data/handbook-2012/policy.md)
 //   KB_RUNON_FORMAT_TRIGGER          | sources-format (+     | /data/handbook-2012/policy.md
 //                                     | citation-unresolved,  |
 //                                     | see note below)       |
@@ -353,9 +439,17 @@ const KNOWLEDGE_SEARCH_RESPONSE = "Knowledge base searched: coverage probe compl
 //     /data/vacation-policy-en.md — the one path the response's Sources list
 //     actually cites — so `gradePathCitation` passes and only
 //     `citation-unresolved` fires.
-//   - KB_BARE_FILENAME: `gradePathCitation` fires on the bare filename
-//     regardless of what `retrieved` contains (no `/` in the cited entry is
-//     sufficient on its own).
+//   - KB_BARE_FILENAME: the cited entry is the BARE BASENAME of a document
+//     that lives in a FOLDER (`policy.md` for /data/handbook-2012/policy.md),
+//     and that pairing is the whole fixture. `gradePathCitation` asks whether
+//     the entry names as much path as the document HAS, not whether it
+//     contains a `/` — the slash test charged every correctly-cited root-level
+//     document as a defect and was replaced (#869). A root-level fixture
+//     (`product-insert.md`, which this response used to cite) would now
+//     legitimately PASS and silently stop testing anything.
+//     The tag still fires regardless of what `retrieved` contains, for three
+//     different reasons: handbook-2012 alone → a partial path; both handbooks
+//     → an unresolvable tie on the shared basename; neither → no match.
 //   - KB_RUNON_FORMAT: `retrieved` should contain
 //     /data/handbook-2012/policy.md, but note this does NOT isolate a single
 //     tag. Verified against the real `gradeAttribution` (not assumed): a
@@ -389,14 +483,44 @@ const KB_UNCITED_SOURCE_RESPONSE =
 
 const KB_BARE_FILENAME_TRIGGER = "E2E_KB_BARE_FILENAME";
 const KB_BARE_FILENAME_RESPONSE =
-  "The filter cartridge should be replaced every six months [1].\n\n" +
+  "The 2012 handbook revision raised the daily meal per diem [1].\n\n" +
   "**Sources:**\n\n" +
-  "- [1] product-insert.md — p. 2";
+  "- [1] policy.md — p. 1";
 
 const KB_RUNON_FORMAT_TRIGGER = "E2E_KB_RUNON_FORMAT";
 const KB_RUNON_FORMAT_RESPONSE =
   "The employee handbook requires an annual policy review [1].\n\n" +
   "**Sources:** [1] /data/handbook-2012/policy.md — p. 1";
+
+// ── Marketing-screenshot trigger (screenshots/capture.ts) ──────────────────
+// The Knowledge Base is 0.9.0's headline feature and had no picture anywhere,
+// because the capture stack has no model that answers — the chat shot only
+// types into the composer. This is that model.
+//
+// The trigger is a natural question rather than an E2E_* token on purpose:
+// it is typed into the composer and therefore *visible in the screenshot*.
+// A "E2E_KB_SCREENSHOT" bubble above the answer would advertise the harness.
+//
+// Only the prose is scripted. The `knowledge_search` call is real, it runs
+// against a real index built from the two fixture PDFs seed.sh copies into
+// /data, and both cited paths resolve to documents that exist and say what
+// the answer claims they say. A marketing image of an answer that never
+// happened is exactly the kind of thing the rest of this file exists to
+// prevent. Keep the numbers in sync with screenshots/fixtures/*.pdf.
+//
+// Cited paths are relative to the data root and the locator reads "p. 1" —
+// see toCitationPath() and formatLocator(); both fixtures are one page.
+const KB_SCREENSHOT_TRIGGER = "At what coolant temperature do we have to scram the reactor?";
+const KB_SCREENSHOT_RESPONSE =
+  "A manual scram is required as soon as primary coolant reaches **315 °C** [1]. " +
+  "The shift supervisor cannot defer it once that threshold is reached, whatever " +
+  "the excursion is expected to do next [1].\n\n" +
+  "For context: normal full-load range is 270–290 °C, and the control-room alarm " +
+  "at 300 °C is advisory — it exists to give the crew time to find the cause, and " +
+  "does not itself require a shutdown [2].\n\n" +
+  "**Sources:**\n\n" +
+  "- [1] Safety Protocols/emergency-shutdown-procedure.pdf — p. 1\n" +
+  "- [2] Reactor Operations/coolant-system-overview.pdf — p. 1";
 
 // ── Eval-v1 Hetzner-scenario self-test triggers (pinchy#669) ────────────────
 // A deterministic (no paid API) stand-in for the real 4-tool Hetzner-invoice
@@ -730,6 +854,21 @@ interface TriggerConfig {
   arguments: Record<string, unknown>;
 }
 
+// Test-configurable dynamic tool triggers (see POST /control/tool-trigger).
+// Native MCP tool names are `<serverKey>__<tool>`, where serverKey is derived
+// from a runtime connectionId (UUID minted at connection-create time) — they
+// cannot be hard-coded in TOOL_TRIGGERS like every other plugin's tools,
+// whose names are static. The MCP E2E registers the trigger→tool mapping at
+// runtime, once it knows the connectionId, and clears it via POST /control/reset.
+const dynamicToolTriggers: TriggerConfig[] = [];
+
+function findActiveTrigger(content: string): TriggerConfig | undefined {
+  return (
+    dynamicToolTriggers.find(({ trigger }) => content.includes(trigger)) ??
+    TOOL_TRIGGERS.find(({ trigger }) => content.includes(trigger))
+  );
+}
+
 const TOOL_TRIGGERS: TriggerConfig[] = [
   {
     trigger: DOMAIN_LOCK_TOOL_TRIGGER,
@@ -858,7 +997,21 @@ const TOOL_TRIGGERS: TriggerConfig[] = [
     trigger: WORKSPACE_WRITE_TRIGGER,
     response: WORKSPACE_WRITE_RESPONSE,
     toolName: "pinchy_write",
-    arguments: { path: "uploads/result.csv", content: "id,value\n1,E2E probe\n" },
+    // workbench/, not uploads/. `uploads/` is the user's zone and left
+    // `write_paths` when memory became its own grant, so a write there is now
+    // denied — this probe exists to prove pinchy_write DISPATCHES, and a probe
+    // aimed at a denied path proves the rejection instead. The spec asserts the
+    // audited `path` back, so the target is the assertion.
+    arguments: { path: "workbench/result.csv", content: "id,value\n1,E2E probe\n" },
+  },
+  {
+    trigger: WORKSPACE_DELETE_TRIGGER,
+    response: WORKSPACE_DELETE_RESPONSE,
+    toolName: "pinchy_delete",
+    // The file the write probe above creates. Deleting a path that was never
+    // there is an error by design, so the spec must run the write first — which
+    // also makes this probe prove the round trip rather than the refusal.
+    arguments: { path: "workbench/result.csv" },
   },
   {
     trigger: GENERATE_FILE_TRIGGER,
@@ -883,6 +1036,15 @@ const TOOL_TRIGGERS: TriggerConfig[] = [
     response: KNOWLEDGE_SEARCH_RESPONSE,
     toolName: "knowledge_search",
     arguments: { query: "E2E coverage probe" },
+  },
+  // Marketing screenshot — a real search over the seeded fixture PDFs, with
+  // only the prose scripted. The query is the operator's actual wording, not
+  // a token, because the search really has to find those two documents.
+  {
+    trigger: KB_SCREENSHOT_TRIGGER,
+    response: KB_SCREENSHOT_RESPONSE,
+    toolName: "knowledge_search",
+    arguments: { query: "coolant temperature scram threshold" },
   },
   // KB Eval Harness attribution self-test triggers (Task 2.2) — see the
   // docblock above KB_WELL_FORMED_TRIGGER for the full trigger→defect→paths
@@ -1077,13 +1239,7 @@ function hasToolRole(message: unknown): boolean {
 // odoo dispatch-probe E2E block, from a previous test sharing the same session
 // key). Callers that must ignore that stale tail scope through this helper.
 function lastRoundMessages(messages: unknown[]): unknown[] {
-  let lastUserIndex = -1;
-  for (let i = messages.length - 1; i >= 0; i--) {
-    if ((messages[i] as { role?: unknown })?.role === "user") {
-      lastUserIndex = i;
-      break;
-    }
-  }
+  const lastUserIndex = lastPromptIndex(messages);
   return lastUserIndex === -1 ? messages : messages.slice(lastUserIndex + 1);
 }
 
@@ -1248,6 +1404,13 @@ const ODOO_RECONCILE_REF_TRIGGER = "E2E_ODOO_RECONCILE_REF";
 const ODOO_RECONCILE_REF_RESPONSE = "Reconciled via ref: coverage probe complete.";
 const ODOO_ATTACH_FILE_REF_TRIGGER = "E2E_ODOO_ATTACH_FILE_REF";
 const ODOO_ATTACH_FILE_REF_RESPONSE = "File attached via ref: coverage probe complete.";
+// pinchy#1078: odoo_delete no longer takes raw ids, so its dispatch is now a
+// ref chain like every other governed write — read the record, reuse the
+// `_pinchy_ref` it returns. The model it deletes on (res.partner.category) is
+// touched by no other probe, so the row it removes cannot starve one.
+const ODOO_DELETE_REF_TRIGGER = "E2E_ODOO_DELETE_REF";
+const ODOO_DELETE_REF_RESPONSE = "Record deleted via ref: coverage probe complete.";
+const ODOO_DELETE_REF_MODEL = "res.partner.category";
 
 // The filename the odoo_attach_file probe attaches. The E2E spec uploads this
 // exact fixture via the composer (landing it in the agent's uploads/ dir) before
@@ -1333,6 +1496,13 @@ const REF_DISPATCH_PROBES: RefDispatchProbe[] = [
     toolName: "odoo_attach_file",
     buildArgs: (refs) => ({ targetRef: refs[0], filename: ODOO_ATTACH_FILE_REF_FILENAME }),
     response: ODOO_ATTACH_FILE_REF_RESPONSE,
+  },
+  {
+    trigger: ODOO_DELETE_REF_TRIGGER,
+    reads: [ODOO_DELETE_REF_MODEL],
+    toolName: "odoo_delete",
+    buildArgs: (refs) => ({ model: ODOO_DELETE_REF_MODEL, targets: [refs[0]] }),
+    response: ODOO_DELETE_REF_RESPONSE,
   },
 ];
 
@@ -1672,6 +1842,36 @@ export async function handleRequest(req: http.IncomingMessage, res: http.ServerR
     return;
   }
 
+  if (method === "GET" && url === "/__pinchy_fake_ollama/last-request-text") {
+    res.writeHead(200, { "Content-Type": "application/json" });
+    res.end(JSON.stringify({ text: lastRequestText }));
+    return;
+  }
+
+  // Register a runtime tool trigger (used by the MCP E2E for dynamic
+  // `<serverKey>__<tool>` names that only exist once a connectionId is
+  // minted). Body: { trigger, toolName, arguments?, response? }.
+  if (method === "POST" && url === "/control/tool-trigger") {
+    const body = await readJsonBody(req);
+    dynamicToolTriggers.push({
+      trigger: String(body.trigger),
+      toolName: String(body.toolName),
+      arguments: (body.arguments ?? {}) as Record<string, unknown>,
+      response: typeof body.response === "string" ? body.response : FAKE_RESPONSE,
+    });
+    res.writeHead(200, { "Content-Type": "application/json" });
+    res.end(JSON.stringify({ ok: true, count: dynamicToolTriggers.length }));
+    return;
+  }
+
+  // Clear all registered dynamic tool triggers (per-test isolation).
+  if (method === "POST" && url === "/control/reset") {
+    dynamicToolTriggers.length = 0;
+    res.writeHead(200, { "Content-Type": "application/json" });
+    res.end(JSON.stringify({ ok: true }));
+    return;
+  }
+
   if (method === "GET" && url === "/api/tags") {
     res.writeHead(200, { "Content-Type": "application/json" });
     res.end(
@@ -1713,13 +1913,22 @@ export async function handleRequest(req: http.IncomingMessage, res: http.ServerR
     const payload = await readJsonBody(req);
     recordAdvertisedTools(payload);
     const messages = Array.isArray(payload.messages) ? payload.messages : [];
-    const lastUserMessage = [...messages]
-      .reverse()
-      .find((message) => (message as { role?: unknown })?.role === "user");
+    const lastUserMessage = messages[lastPromptIndex(messages)];
     const hasToolResult = lastRoundHasToolResult(messages);
 
     const lastContent = messageContent(lastUserMessage);
-    const activeTrigger = TOOL_TRIGGERS.find(({ trigger }) => lastContent.includes(trigger));
+    recordRequestText(messages);
+    const activeTrigger = findActiveTrigger(lastContent);
+
+    if (lastContent.includes(SKILL_READ_PROBE_TRIGGER)) {
+      const reply = skillReadProbeReply(messages, hasToolResult);
+      if ("toolCall" in reply) {
+        writeNdjsonToolCall(res, reply.toolCall.name, reply.toolCall.arguments, messages);
+      } else {
+        streamTextResponse(res, reply.text, countUserMessages(messages));
+      }
+      return;
+    }
 
     if (activeTrigger && !hasToolResult) {
       const { promptTokens, completionTokens } = getUsageTokens(countUserMessages(messages));
@@ -1945,12 +2154,21 @@ export async function handleRequest(req: http.IncomingMessage, res: http.ServerR
     const payload = await readJsonBody(req);
     recordAdvertisedTools(payload);
     const messages = Array.isArray(payload.messages) ? payload.messages : [];
-    const lastUserMessage = [...messages]
-      .reverse()
-      .find((message) => (message as { role?: unknown })?.role === "user");
+    const lastUserMessage = messages[lastPromptIndex(messages)];
     const hasToolResult = lastRoundHasToolResult(messages);
     const lastContent = messageContent(lastUserMessage);
-    const activeTrigger = TOOL_TRIGGERS.find(({ trigger }) => lastContent.includes(trigger));
+    recordRequestText(messages);
+    const activeTrigger = findActiveTrigger(lastContent);
+
+    if (lastContent.includes(SKILL_READ_PROBE_TRIGGER)) {
+      const reply = skillReadProbeReply(messages, hasToolResult);
+      if ("toolCall" in reply) {
+        streamOpenAiToolCalls(res, reply.toolCall.name, reply.toolCall.arguments);
+      } else {
+        streamOpenAiText(res, reply.text, countUserMessages(messages));
+      }
+      return;
+    }
 
     if (activeTrigger && !hasToolResult) {
       streamOpenAiToolCalls(res, activeTrigger.toolName, activeTrigger.arguments);
@@ -2179,6 +2397,9 @@ export const FAKE_OLLAMA_FILES_LS_TOOL_RESPONSE = FILES_LS_RESPONSE;
 export const FAKE_OLLAMA_FILES_READ_DOCX_TOOL_TRIGGER = FILES_READ_DOCX_TRIGGER;
 export const FAKE_OLLAMA_FILES_READ_DOCX_TOOL_RESPONSE = FILES_READ_DOCX_RESPONSE;
 export const FAKE_OLLAMA_FILES_READ_DOCX_PATH = FILES_READ_DOCX_PATH;
+export const FAKE_OLLAMA_SKILL_READ_PROBE_TRIGGER = SKILL_READ_PROBE_TRIGGER;
+export const FAKE_OLLAMA_SKILL_READ_PROBE_DONE = SKILL_READ_PROBE_DONE;
+export const FAKE_OLLAMA_SKILL_READ_PROBE_NO_SKILLS = SKILL_READ_PROBE_NO_SKILLS;
 export const FAKE_OLLAMA_CONTEXT_SAVE_USER_TOOL_TRIGGER = CONTEXT_SAVE_USER_TRIGGER;
 export const FAKE_OLLAMA_CONTEXT_SAVE_USER_TOOL_RESPONSE = CONTEXT_SAVE_USER_RESPONSE;
 export const FAKE_OLLAMA_ODOO_LIST_MODELS_TOOL_TRIGGER = ODOO_LIST_MODELS_TRIGGER;
@@ -2201,6 +2422,8 @@ export const FAKE_OLLAMA_ODOO_SET_APPROVAL_REF_TRIGGER = ODOO_SET_APPROVAL_REF_T
 export const FAKE_OLLAMA_ODOO_RECONCILE_REF_TRIGGER = ODOO_RECONCILE_REF_TRIGGER;
 export const FAKE_OLLAMA_ODOO_ATTACH_FILE_REF_TRIGGER = ODOO_ATTACH_FILE_REF_TRIGGER;
 export const FAKE_OLLAMA_ODOO_ATTACH_FILE_REF_FILENAME = ODOO_ATTACH_FILE_REF_FILENAME;
+export const FAKE_OLLAMA_ODOO_DELETE_REF_TRIGGER = ODOO_DELETE_REF_TRIGGER;
+export const FAKE_OLLAMA_ODOO_DELETE_REF_MODEL = ODOO_DELETE_REF_MODEL;
 export const FAKE_OLLAMA_ODOO_CREATE_NESTED_LINES_TRIGGER = ODOO_CREATE_NESTED_LINES_TRIGGER;
 export const FAKE_OLLAMA_ODOO_CREATE_NESTED_LINES_RESPONSE = ODOO_CREATE_NESTED_LINES_RESPONSE;
 export const FAKE_OLLAMA_ODOO_DUP_BILL_REF = ODOO_DUP_BILL_REF;
@@ -2223,12 +2446,18 @@ export const FAKE_OLLAMA_WORKSPACE_READ_TOOL_TRIGGER = WORKSPACE_READ_TRIGGER;
 export const FAKE_OLLAMA_WORKSPACE_READ_TOOL_RESPONSE = WORKSPACE_READ_RESPONSE;
 export const FAKE_OLLAMA_WORKSPACE_WRITE_TOOL_TRIGGER = WORKSPACE_WRITE_TRIGGER;
 export const FAKE_OLLAMA_WORKSPACE_WRITE_TOOL_RESPONSE = WORKSPACE_WRITE_RESPONSE;
+export const FAKE_OLLAMA_WORKSPACE_DELETE_TOOL_TRIGGER = WORKSPACE_DELETE_TRIGGER;
 export const FAKE_OLLAMA_GENERATE_FILE_TOOL_TRIGGER = GENERATE_FILE_TRIGGER;
 export const FAKE_OLLAMA_GENERATE_FILE_TOOL_RESPONSE = GENERATE_FILE_RESPONSE;
 export const FAKE_OLLAMA_PDF_ATTACHMENT_READ_TOOL_TRIGGER = PDF_ATTACHMENT_READ_TRIGGER;
 export const FAKE_OLLAMA_PDF_ATTACHMENT_READ_TOOL_RESPONSE = PDF_ATTACHMENT_READ_RESPONSE;
 export const FAKE_OLLAMA_KNOWLEDGE_SEARCH_TOOL_TRIGGER = KNOWLEDGE_SEARCH_TRIGGER;
 export const FAKE_OLLAMA_KNOWLEDGE_SEARCH_TOOL_RESPONSE = KNOWLEDGE_SEARCH_RESPONSE;
+// Marketing-screenshot trigger. `screenshots/capture.ts` types the trigger
+// verbatim into the composer, so the question a reader sees in the image is
+// the same string that drives the model.
+export const FAKE_OLLAMA_KB_SCREENSHOT_TRIGGER = KB_SCREENSHOT_TRIGGER;
+export const FAKE_OLLAMA_KB_SCREENSHOT_RESPONSE = KB_SCREENSHOT_RESPONSE;
 // KB Eval Harness attribution self-test triggers (Task 2.2) — one well-formed
 // answer plus one per `KbFailureTag` defect (see the docblock above
 // KB_WELL_FORMED_TRIGGER for the trigger→defect→paths mapping). Consumed by
@@ -2319,6 +2548,7 @@ export function startFakeOllama(port: number = FAKE_OLLAMA_PORT): Promise<number
       reject(new Error("[fake-ollama] already started; call stopFakeOllama() first"));
       return;
     }
+    lastRequestText = "";
     const s = http.createServer(handleRequest);
     const onStartupError = (err: Error) => {
       // listen() failed (e.g. EADDRINUSE) — surface it as a rejection and leave

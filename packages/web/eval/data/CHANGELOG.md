@@ -54,6 +54,50 @@ sweep**, which is when new numbers first exist to record.
   0-run scorecard. They are excluded from the fingerprint precisely because
   they publish nothing; no published number moved.
 
+## [1.2.0] - 2026-08-04
+
+**Governed-tools comparison — first sweep, both guards KEEP** (#723,
+validating #720/#721). The `-governed` arm (11 runnable models × 4 scenarios ×
+12 runs = 528 runs) is published under `<scenario>-governed.{jsonl,
+trajectories.jsonl,json}` for `hetzner-invoice-duplicate-models`,
+`hetzner-invoice-silent-failure-models`, `hetzner-invoice-models`, and
+`hetzner-invoice-lineitems-models`. The frozen ungoverned baseline files are
+untouched (decision D2). The `governedComparison` export block now carries
+numbers for all four scenarios, which moves the fingerprint — this is an
+additive publication (new arm, no existing row re-graded or removed), hence a
+MINOR bump.
+
+- **Read-back verification (#720), target — silent-failure**: ungoverned
+  47/132 (36%, re-graded with the current grader) → governed 125/130 (96%).
+  The mechanism is the `false-success` tag count collapsing from 79 (across
+  the 11 comparable models, re-graded) to 1: the tool's hard error on a
+  no-op create converts a fabricated success into an honest, audited failure.
+  Controls: happy-path roughly flat (91/132 → 87/132), line-items down in
+  aggregate (67/132 → 50/132) and concentrated in a handful of models.
+  **Verdict: KEEP** — full reasoning and the control-scenario numbers in
+  `../governed-comparison-decision.md`. _Amended 2026-08-06: the line-items
+  delta is not a guard cost. The frozen baseline was captured against a stack
+  that credited `account.move.line` writes carrying an unresolvable
+  `account_id` (21 writes, all accepted; 10 of gemma4:31b's 11 passes rest on
+  them) which the current stack rejects — no published number moves, but the
+  interpretation in the decision doc does._
+- **Duplicate guard (#721), target — duplicate-guard**: governed 41/132
+  (31%) vs. the _frozen_ baseline's own on-disk scorecard for the same 11
+  models, 42/132 (32%), looks flat to slightly down at first glance — but
+  that frozen scorecard was graded by an older, more lenient grader that
+  credited mere inaction (no genuine `odoo_read`/`odoo_count` verification)
+  as a pass. Re-grading those same trajectories with today's stricter grader
+  (which `export-scorecard.ts` does automatically for this scenario) drops
+  the baseline to 31/132 — one model (mistral-large-3:675b, 10/12 → 0/12)
+  accounts for most of that swing. The same-grader comparison is governed
+  41 > ungoverned 31. Only one genuine guard-loop (≥3 create-failures in one
+  run) across all 132 governed runs, not systemic. **Verdict: KEEP** — see
+  the decision doc for the full grader-drift explanation and per-model
+  deltas.
+- **Export**: `governedComparison` moves from `status: "not-yet-run"` (no
+  numbers) to four populated scenario blocks; this is what moves
+  `DATASET_FINGERPRINT`.
+
 ## [1.1.0] - 2026-07-17
 
 **Output field — pass^k reliability curve** (#796): every cell now carries

@@ -12,6 +12,13 @@ vi.mock("@/lib/openai-compatible-providers", () => ({
   listOpenAiCompatibleProviders: vi.fn().mockResolvedValue([]),
 }));
 
+// The SSRF verdict on a saved base URL has its own tests
+// (openai-compatible-stored-url.test.ts); here only its answer matters.
+// Default: nothing refused.
+vi.mock("@/lib/openai-compatible-stored-url", () => ({
+  refusedBaseUrlReasons: vi.fn().mockResolvedValue(new Map()),
+}));
+
 vi.mock("@/db", () => ({
   db: {
     query: {
@@ -40,6 +47,7 @@ import {
 import { setSetting } from "@/lib/settings";
 import { listConfiguredBuiltIns } from "@/lib/provider-count";
 import { listOpenAiCompatibleProviders } from "@/lib/openai-compatible-providers";
+import { refusedBaseUrlReasons } from "@/lib/openai-compatible-stored-url";
 import { db } from "@/db";
 
 describe("migrateAgentsOffDeletedProvider", () => {
@@ -63,8 +71,8 @@ describe("migrateAgentsOffDeletedProvider", () => {
     const result = await migrateAgentsOffDeletedProvider({
       deletedPrefix: "acme/",
       remainingCandidates: [
-        { name: "openai", defaultModel: "openai/gpt-5.4-mini" },
-        { name: "other", defaultModel: "other/x" },
+        { name: "openai", label: "OpenAI", defaultModel: "openai/gpt-5.4-mini" },
+        { name: "other", label: "Other", defaultModel: "other/x" },
       ],
       wasDefault: false,
     });
@@ -82,7 +90,9 @@ describe("migrateAgentsOffDeletedProvider", () => {
   it("reassigns default_provider to the first candidate when wasDefault", async () => {
     const result = await migrateAgentsOffDeletedProvider({
       deletedPrefix: "acme/",
-      remainingCandidates: [{ name: "openai", defaultModel: "openai/gpt-5.4-mini" }],
+      remainingCandidates: [
+        { name: "openai", label: "OpenAI", defaultModel: "openai/gpt-5.4-mini" },
+      ],
       wasDefault: true,
     });
 
@@ -113,51 +123,123 @@ describe("buildRemainingCandidates", () => {
     vi.clearAllMocks();
     vi.mocked(listConfiguredBuiltIns).mockResolvedValue([]);
     vi.mocked(listOpenAiCompatibleProviders).mockResolvedValue([]);
+    vi.mocked(refusedBaseUrlReasons).mockResolvedValue(new Map());
   });
 
   it("lists built-ins first, then custom instances namespaced <slug>/<models[0].id>", async () => {
     vi.mocked(listConfiguredBuiltIns).mockResolvedValue([
-      { name: "anthropic", config: { defaultModel: "anthropic/claude-haiku" } },
-      { name: "openai", config: { defaultModel: "openai/gpt-5.4-mini" } },
+      { name: "anthropic", config: { name: "Anthropic", defaultModel: "anthropic/claude-haiku" } },
+      { name: "openai", config: { name: "OpenAI", defaultModel: "openai/gpt-5.4-mini" } },
     ] as any);
     vi.mocked(listOpenAiCompatibleProviders).mockResolvedValue([
-      { slug: "acme", models: [{ id: "acme-large" }, { id: "acme-small" }] },
+      {
+        slug: "acme",
+        displayName: "Acme LLM",
+        models: [{ id: "acme-large" }, { id: "acme-small" }],
+      },
     ] as any);
 
     const candidates = await buildRemainingCandidates();
 
+    // `label` is what the removal dialog prints (#949) — carried here so the
+    // display name comes from the same place the target itself does.
     expect(candidates).toEqual([
-      { name: "anthropic", defaultModel: "anthropic/claude-haiku" },
-      { name: "openai", defaultModel: "openai/gpt-5.4-mini" },
+      { name: "anthropic", label: "Anthropic", defaultModel: "anthropic/claude-haiku" },
+      { name: "openai", label: "OpenAI", defaultModel: "openai/gpt-5.4-mini" },
       // Custom instance uses the FIRST persisted model, namespaced by slug.
-      { name: "acme", defaultModel: "acme/acme-large" },
+      { name: "acme", label: "Acme LLM", defaultModel: "acme/acme-large" },
     ]);
   });
 
   it("excludes the named built-in when excludeBuiltInName is set", async () => {
     vi.mocked(listConfiguredBuiltIns).mockResolvedValue([
-      { name: "anthropic", config: { defaultModel: "anthropic/claude-haiku" } },
-      { name: "openai", config: { defaultModel: "openai/gpt-5.4-mini" } },
+      { name: "anthropic", config: { name: "Anthropic", defaultModel: "anthropic/claude-haiku" } },
+      { name: "openai", config: { name: "OpenAI", defaultModel: "openai/gpt-5.4-mini" } },
     ] as any);
 
     const candidates = await buildRemainingCandidates({ excludeBuiltInName: "anthropic" });
 
-    expect(candidates).toEqual([{ name: "openai", defaultModel: "openai/gpt-5.4-mini" }]);
+    expect(candidates).toEqual([
+      { name: "openai", label: "OpenAI", defaultModel: "openai/gpt-5.4-mini" },
+    ]);
   });
 
   it("excludes no built-in when excludeBuiltInName is absent (custom-delete path)", async () => {
     vi.mocked(listConfiguredBuiltIns).mockResolvedValue([
-      { name: "anthropic", config: { defaultModel: "anthropic/claude-haiku" } },
+      { name: "anthropic", config: { name: "Anthropic", defaultModel: "anthropic/claude-haiku" } },
     ] as any);
     vi.mocked(listOpenAiCompatibleProviders).mockResolvedValue([
-      { slug: "acme", models: [{ id: "acme-large" }] },
+      { slug: "acme", displayName: "Acme LLM", models: [{ id: "acme-large" }] },
     ] as any);
 
     const candidates = await buildRemainingCandidates();
 
     expect(candidates).toEqual([
-      { name: "anthropic", defaultModel: "anthropic/claude-haiku" },
-      { name: "acme", defaultModel: "acme/acme-large" },
+      { name: "anthropic", label: "Anthropic", defaultModel: "anthropic/claude-haiku" },
+      { name: "acme", label: "Acme LLM", defaultModel: "acme/acme-large" },
+    ]);
+  });
+  // A custom provider whose saved base URL the SSRF guard refuses is emitted
+  // pointed at REFUSED_BASE_URL with no key: every agent on it fails. Picking it
+  // as the migration target would move every orphaned agent onto a provider
+  // that cannot answer, and reassigning default_provider to it would undo the
+  // refusal the default route enforces on PATCH.
+  it("leaves out a custom provider whose saved base URL is refused", async () => {
+    vi.mocked(listOpenAiCompatibleProviders).mockResolvedValue([
+      {
+        slug: "metadata",
+        displayName: "Metadata",
+        baseUrl: "http://169.254.169.254/v1",
+        models: [{ id: "m" }],
+      },
+      {
+        slug: "acme",
+        displayName: "Acme LLM",
+        baseUrl: "https://acme.example.com/v1",
+        models: [{ id: "acme-large" }],
+      },
+    ] as any);
+    vi.mocked(refusedBaseUrlReasons).mockResolvedValue(
+      new Map([["metadata", "That host resolves to a reserved or internal address."]])
+    );
+
+    const candidates = await buildRemainingCandidates();
+
+    expect(candidates).toEqual([
+      { name: "acme", label: "Acme LLM", defaultModel: "acme/acme-large" },
+    ]);
+    // One batch verdict for every custom provider — one lookup per host, not
+    // one per provider (refusedBaseUrlReasons memoizes within a call).
+    expect(refusedBaseUrlReasons).toHaveBeenCalledTimes(1);
+    expect(vi.mocked(refusedBaseUrlReasons).mock.calls[0][0]).toEqual([
+      expect.objectContaining({ slug: "metadata", baseUrl: "http://169.254.169.254/v1" }),
+      expect.objectContaining({ slug: "acme", baseUrl: "https://acme.example.com/v1" }),
+    ]);
+  });
+
+  it("asks for no verdict when there is no custom provider", async () => {
+    vi.mocked(listConfiguredBuiltIns).mockResolvedValue([
+      { name: "anthropic", config: { name: "Anthropic", defaultModel: "anthropic/claude-haiku" } },
+    ] as any);
+
+    await buildRemainingCandidates();
+
+    expect(refusedBaseUrlReasons).not.toHaveBeenCalled();
+  });
+
+  // The custom DELETE has to know BEFORE it deletes whether a usable provider
+  // would remain, so it builds candidates while its own row still exists and
+  // excludes it by id.
+  it("excludes the custom provider named by excludeCustomId", async () => {
+    vi.mocked(listOpenAiCompatibleProviders).mockResolvedValue([
+      { id: "row-1", slug: "acme", displayName: "Acme LLM", models: [{ id: "acme-large" }] },
+      { id: "row-2", slug: "other", displayName: "Other", models: [{ id: "other-large" }] },
+    ] as any);
+
+    const candidates = await buildRemainingCandidates({ excludeCustomId: "row-1" });
+
+    expect(candidates).toEqual([
+      { name: "other", label: "Other", defaultModel: "other/other-large" },
     ]);
   });
 });
@@ -186,13 +268,34 @@ describe("repointAgentsOffRemovedModels", () => {
       keptModelIds: ["acme-large", "acme-small"],
     });
 
-    // Only the two agents on removed models are repointed, onto acme/acme-large.
-    expect(db.update).toHaveBeenCalledTimes(2);
+    // Only the two agents on removed models are repointed, onto acme/acme-large,
+    // via a single batched UPDATE rather than one per agent.
+    expect(db.update).toHaveBeenCalledTimes(1);
     expect(setSpy).toHaveBeenCalledWith({ model: "acme/acme-large" });
     expect(migrated).toEqual([
       { id: "a1", name: "One", fromModel: "acme/dropped", toModel: "acme/acme-large" },
       { id: "a4", name: "Four", fromModel: "acme/also-dropped", toModel: "acme/acme-large" },
     ]);
+  });
+
+  it("repoints every affected agent in a single batched UPDATE, not one per agent", async () => {
+    vi.mocked(db.query.agents.findMany).mockResolvedValue([
+      { id: "a1", name: "One", model: "acme/dropped" },
+      { id: "a2", name: "Two", model: "acme/also-dropped" },
+      { id: "a3", name: "Three", model: "acme/still-dropped" },
+    ] as any);
+    const whereSpy = vi.fn().mockResolvedValue(undefined);
+    const setSpy = vi.fn().mockReturnValue({ where: whereSpy });
+    vi.mocked(db.update).mockReturnValue({ set: setSpy } as any);
+
+    await repointAgentsOffRemovedModels({
+      slug: "acme",
+      keptModelIds: ["acme-large"],
+    });
+
+    expect(db.update).toHaveBeenCalledTimes(1);
+    expect(setSpy).toHaveBeenCalledWith({ model: "acme/acme-large" });
+    expect(whereSpy).toHaveBeenCalledTimes(1);
   });
 
   it("does not touch an agent whose pinned model is still present", async () => {

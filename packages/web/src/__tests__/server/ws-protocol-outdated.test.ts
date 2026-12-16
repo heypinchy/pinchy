@@ -30,6 +30,10 @@ const {
   mockMaterializeAttachments: vi.fn().mockResolvedValue({ chatAttachments: [], workspaceRefs: [] }),
 }));
 
+vi.mock("@/lib/budgets", () => ({
+  getExhaustedBlockingBudget: vi.fn().mockResolvedValue(null),
+}));
+
 vi.mock("@/lib/agent-access", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/lib/agent-access")>();
   return {
@@ -59,6 +63,8 @@ vi.mock("@/db/schema", () => ({
 
 vi.mock("drizzle-orm", () => ({
   eq: vi.fn((col, val) => ({ col, val })),
+  and: vi.fn((...conds) => ({ and: conds })),
+  isNull: vi.fn((col) => ({ isNull: col })),
 }));
 
 vi.mock("@/lib/audit", () => ({

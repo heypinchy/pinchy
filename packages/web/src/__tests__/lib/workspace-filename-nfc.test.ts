@@ -3,7 +3,7 @@
 // (This guard only reads source files; the default jsdom environment costs
 // ~35s of setup per run for a DOM nothing here touches.)
 //
-// Drift guard for AGENTS.md § "Workspace Filenames Are NFC At Every Write
+// Drift guard for agent-rules/plugins.md § "Workspace Filenames Are NFC At Every Write
 // Boundary" (#829).
 //
 // Five fixes since v0.8.0 converged on one convention: a filename that comes
@@ -89,12 +89,30 @@ const NFC_BOUNDARIES: Record<string, { why: string; via?: string }> = {
  * that the module still writes at all.
  */
 const NOT_A_NAME_BOUNDARY: Record<string, string> = {
-  "packages/web/src/lib/encryption.ts":
-    "persists an auto-generated key at a fixed key-file path; the content is random hex and the name comes from config, never from a request.",
-  "packages/web/src/lib/openclaw-config/agent-auth-profiles.ts":
-    "rewrites the fixed auth-profiles JSON through a tmp path + rename.",
-  "packages/web/src/lib/openclaw-config/build.ts":
-    "parks a rejected config payload at `<CONFIG_PATH>.regenerate-rejected.<ISO timestamp>` for postmortem — a constant plus a timestamp.",
+  "packages/web/src/lib/openclaw-config/agent-settings.ts":
+    "rewrites OpenClaw's fixed per-agent settings JSON through a tmp path + rename.",
+  "packages/web/src/lib/openclaw-config/last-good-bound.ts":
+    "writes the fixed last-good-bound marker at a constant path; the content is a byte count.",
+  "packages/web/src/lib/openclaw-config/rejected-payload.ts":
+    "parks a rejected config payload at `<CONFIG_PATH>.regenerate-rejected.<ISO timestamp>` for postmortem — a constant plus a timestamp — through a fresh random tmp name + rename.",
+  "packages/web/src/lib/approvals/intent.ts":
+    "no file is written: a local function named `writeFile` builds the approval card for the pinchy_write tool, which the write-call pattern matches by name.",
+  "packages/web/src/lib/knowledge/office-artifacts.ts":
+    "the converted-artifact store: files live at a content-hash path (`pathFor`), and the staged source it renames or copies in was named by Pinchy, not by the user.",
+  "packages/web/src/lib/knowledge/office-convert.ts":
+    "stages each source under a private `<index><extension>` name in the converter's spool; the user's basename never becomes a path.",
+  "packages/web/src/lib/knowledge/office-converter-sidecar.ts":
+    "renames the converter's listening socket into its fixed socket path.",
+  "packages/web/src/lib/knowledge/office-preflight.ts":
+    "writes the checked copy to the `dest` the caller chose in the converter's private spool; no external name reaches it.",
+  "packages/web/src/lib/knowledge/office-soffice.ts":
+    "writes LibreOffice's locked-down profile as the literal `registrymodifications.xcu` in a private profile directory.",
+  "packages/web/src/lib/knowledge/tiff-pdf.ts":
+    "writes the converted PDF to the caller's private destination path, never a user-supplied name.",
+  "packages/web/src/lib/knowledge/xlsx-isolated-child.ts":
+    "writes `/proc/self/oom_score_adj` to make the isolated child the OOM killer's first pick; not a workspace file.",
+  "packages/plugins/pinchy-files/docx-reader-child.ts":
+    "writes `/proc/self/oom_score_adj` to make the isolated child the OOM killer's first pick; not a workspace file.",
   "packages/web/src/lib/openclaw-config/write.ts":
     "writes openclaw.json through a fixed tmp path + rename.",
   "packages/web/src/lib/openclaw-migration.ts": "writes a fixed migration marker file.",
@@ -103,8 +121,6 @@ const NOT_A_NAME_BOUNDARY: Record<string, string> = {
   "packages/web/src/lib/secure-cookies.ts":
     "writes the cookie-domain file at a fixed path; the external string is the file's CONTENT, not its name.",
   "packages/web/src/lib/session-migration.ts": "rewrites OpenClaw's fixed sessions.json in place.",
-  "packages/web/src/lib/telegram-allow-store.ts":
-    "rewrites the fixed allow-store JSON through a tmp path + rename.",
   "packages/web/src/lib/workspace.ts":
     "writes agent bootstrap files under literal basenames (AGENTS.md, SOUL.md, USER.md, IDENTITY.md, TOOLS.md, skills/<skillId>/SKILL.md). agentId and skillId are format-validated, and writeWorkspaceFile additionally allowlists the basename via assertAllowedFile.",
   "packages/plugins/pinchy-transcript/index.ts":
@@ -202,7 +218,7 @@ describe("workspace filenames are NFC at every write boundary", () => {
       "These modules write files but are not classified in workspace-filename-nfc.test.ts.\n" +
         "If the module turns an external name into a workspace filename, NFC-normalize it and add it to\n" +
         "NFC_BOUNDARIES. If it doesn't, add it to NOT_A_NAME_BOUNDARY with the reason.\n" +
-        "See AGENTS.md § 'Workspace Filenames Are NFC At Every Write Boundary'."
+        "See agent-rules/plugins.md § 'Workspace Filenames Are NFC At Every Write Boundary'."
     ).toEqual([]);
   });
 

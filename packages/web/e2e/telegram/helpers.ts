@@ -7,9 +7,9 @@
  * - Docker exec for reading pairing files from shared volumes
  */
 
-import { execSync } from "child_process";
 import { WebSocket } from "ws";
 import { stackDbUrl } from "../shared/stack-db";
+import { settleOpenClawBestEffort } from "../shared/dispatch-probe";
 
 const PINCHY_URL = process.env.PINCHY_URL || "http://localhost:7777";
 const MOCK_TELEGRAM_URL = process.env.MOCK_TELEGRAM_URL || "http://localhost:9001";
@@ -68,6 +68,14 @@ export async function pinchyPost(path: string, body: unknown): Promise<Response>
   });
 }
 
+export async function pinchyPatch(path: string, body: unknown): Promise<Response> {
+  return fetch(`${PINCHY_URL}${path}`, {
+    method: "PATCH",
+    headers: authHeaders(),
+    body: JSON.stringify(body),
+  });
+}
+
 export async function pinchyDelete(path: string): Promise<Response> {
   return fetch(`${PINCHY_URL}${path}`, {
     method: "DELETE",
@@ -120,6 +128,19 @@ export async function deleteCapturedTelegramMessages(peerId: string): Promise<vo
     DELETE FROM channel_messages WHERE channel = 'telegram' AND peer_id = ${peerId.toLowerCase()}
   `;
   await sql.end();
+}
+
+/** How many messages Pinchy's own store holds for a Telegram peer. */
+export async function countCapturedTelegramMessages(peerId: string): Promise<number> {
+  const dbUrl = process.env.DATABASE_URL || stackDbUrl(5434);
+  const { default: postgres } = await import("postgres");
+  const sql = postgres(dbUrl);
+  const [row] = await sql<{ count: number }[]>`
+    SELECT count(*)::int AS count FROM channel_messages
+    WHERE channel = 'telegram' AND peer_id = ${peerId.toLowerCase()}
+  `;
+  await sql.end();
+  return row.count;
 }
 
 // ── Bot setup helpers ──────────────────────────────────────────────────
@@ -383,18 +404,6 @@ export function withConflictError(e: AuditEntry): boolean {
 
 // ── Pairing code helpers ───────────────────────────────────────────────
 
-export function readPairingFile(): Record<string, unknown> | null {
-  try {
-    const output = execSync(
-      "docker compose -f docker-compose.yml -f docker-compose.test.yml exec -T pinchy cat /openclaw-config/credentials/telegram-pairing.json 2>/dev/null",
-      { encoding: "utf-8", cwd: process.cwd() }
-    );
-    return JSON.parse(output);
-  } catch {
-    return null;
-  }
-}
-
 export function extractPairingCode(botResponseText: string): string | null {
   // OpenClaw pairing messages typically contain a code like "XXXX-XXXX" or similar
   // Try common patterns
@@ -449,8 +458,10 @@ export async function seedSetup(): Promise<void> {
     throw new Error(`Setup failed: ${setupRes.status} ${text}`);
   }
 
-  // Wait for setup to complete
-  await new Promise((r) => setTimeout(r, 2000));
+  // No wait needed here: POST /api/setup awaits createAdmin() and
+  // regenerateOpenClawConfig() before responding, so setupRes.ok already
+  // guarantees those writes landed. The settings insert below is an
+  // independent write with nothing async left to wait for.
 
   // Seed provider config directly in DB (encrypted=false since key is fake).
   // OpenClaw 2026.3.24 runs model prewarm before starting channels — a fake
@@ -468,7 +479,16 @@ export async function seedSetup(): Promise<void> {
   `;
 
   await sql.end();
-  await new Promise((r) => setTimeout(r, 3000));
+
+  // Same reasoning as web/odoo/email seedSetup: /api/setup's regenerate hands
+  // the config to a fire-and-forget pushConfigInBackground(), and OpenClaw
+  // stays `connected` for the whole 33–53 s a rate-limited config.apply can
+  // be parked — so `configPushesPending === 0` is the signal, not `connected`.
+  // Best-effort; every Telegram spec re-gates before it dispatches.
+  await settleOpenClawBestEffort(
+    () => fetch(`${PINCHY_URL}/api/health/openclaw`),
+    "[telegram-setup]"
+  );
 }
 
 // Admin credentials — set by seedSetup, used by login
@@ -683,32 +703,54 @@ export async function createMemberUser(
 }
 
 /**
- * Make an existing agent SHARED and "all"-visibility directly in the DB, so a
- * second member user can access it. Pinchy's access check (`getAgentWithAccess`
- * / `assertAgentAccess`) reads `is_personal` + `visibility` from the agent row
- * on every request, so this takes effect immediately with NO OpenClaw config
- * regenerate — which is exactly why we use it instead of creating a new agent.
+ * Push an ownership change made by direct SQL to the OpenClaw runtime, using the
+ * session of `login()`. Saving the agent's unchanged name is the product call
+ * that regenerates `openclaw.json` for personal and shared agents alike.
  *
- * Why not create a fresh agent: the only way to get an agent into OpenClaw's
- * `agents.list` (so it's chat-dispatchable) is a full `regenerateOpenClawConfig`
- * (a targeted channel write from connectBot does NOT). But on the production
- * E2E image (uid 999), once OpenClaw has written an agent's session dir as root,
- * a full regen EACCES-fails on `agents/<id>/agent` (writeAgentAuthProfiles
- * mkdir). Reusing the already-dispatchable seeded agent sidesteps that entirely.
+ * Without it OpenClaw keeps the plugin set of the old ownership (`pinchy-docs`
+ * and `pinchy-context` are emitted for personal agents only), and the next
+ * config push from anywhere reloads its plugins in the middle of a test. A
+ * reload that overlaps OpenClaw's channel health check restarts the gateway,
+ * and requests needing it answer 502 meanwhile.
+ *
+ * The push is asynchronous, so this waits (best effort) until OpenClaw has
+ * settled. A suite that dispatches next still gates with `waitForOpenClawStable`.
+ */
+async function applyAgentOwnership(agentId: string, name: string): Promise<void> {
+  const res = await pinchyPatch(`/api/agents/${agentId}`, { name });
+  if (!res.ok) {
+    throw new Error(`applyAgentOwnership failed: ${res.status} ${await res.text()}`);
+  }
+  await settleOpenClawBestEffort(
+    () => fetch(`${PINCHY_URL}/api/health/openclaw`),
+    "[agent ownership]",
+    // A gateway restart caused by that overlap starts seconds after the reload.
+    { stableForMs: 10_000 }
+  );
+}
+
+/**
+ * Make an existing agent SHARED and "all"-visibility, so a second member user
+ * can access it. There is no product API for this flip, hence the direct SQL
+ * write followed by `applyAgentOwnership`. Requires `login()`.
  */
 export async function makeAgentShared(agentId: string): Promise<void> {
   const dbUrl = process.env.DATABASE_URL || stackDbUrl(5434);
   const { default: postgres } = await import("postgres");
   const sql = postgres(dbUrl);
+  let name: string;
   try {
-    await sql`
+    const rows = await sql<{ name: string }[]>`
       UPDATE agents
       SET is_personal = false, visibility = 'all', owner_id = NULL
       WHERE id = ${agentId}
+      RETURNING name
     `;
+    name = rows[0].name;
   } finally {
     await sql.end();
   }
+  await applyAgentOwnership(agentId, name);
 }
 
 /**
@@ -717,24 +759,30 @@ export async function makeAgentShared(agentId: string): Promise<void> {
  * connecting a bot to a NON-personal agent when no main bot exists yet, and the
  * seeded Smithers agent IS the main bot. Since `makeAgentShared` persists, a
  * prior run can leave Smithers shared — call this FIRST so connectBot succeeds,
- * then flip to shared again. Returns the admin id used as owner.
+ * then flip to shared again. Requires `login()`. Returns the admin id used as
+ * owner.
  */
 export async function setAgentPersonalOwnedByAdmin(agentId: string): Promise<string> {
   const dbUrl = process.env.DATABASE_URL || stackDbUrl(5434);
   const { default: postgres } = await import("postgres");
   const sql = postgres(dbUrl);
+  let adminId: string | undefined;
+  let name: string;
   try {
     const admins = await sql<{ id: string }[]>`SELECT id FROM "user" WHERE role = 'admin' LIMIT 1`;
-    const adminId = admins[0]?.id;
-    await sql`
+    adminId = admins[0]?.id;
+    const rows = await sql<{ name: string }[]>`
       UPDATE agents
       SET is_personal = true, visibility = 'restricted', owner_id = ${adminId ?? null}
       WHERE id = ${agentId}
+      RETURNING name
     `;
-    return adminId ?? "";
+    name = rows[0].name;
   } finally {
     await sql.end();
   }
+  await applyAgentOwnership(agentId, name);
+  return adminId ?? "";
 }
 
 /**
@@ -942,9 +990,22 @@ export async function sendWebChatMessage(opts: {
   let created = await attempt();
   if (!created) {
     // Cold-start / reconnect churn (a config.apply from connectBot drops the
-    // openclaw-node bridge). Retry once after a short backoff — the exact
-    // transient the rest of the Telegram suite absorbs with generous waits.
-    await new Promise((r) => setTimeout(r, 5000));
+    // openclaw-node bridge). Wait for OpenClaw to settle before retrying,
+    // instead of a fixed backoff: it returns as soon as the bridge is usable
+    // (no wasted wait on a fast host) and can wait longer than a fixed 5 s
+    // when reconnect is slow. The predicate has to be the settled one, not
+    // bare `connected` — connectBot's config.apply is exactly the parked-push
+    // case where OC reports `connected: true` while the change it just made
+    // is still not in its runtime. `attempt()` below still owns the real
+    // pass/fail check (its own `thinking`-frame wait with `timeout`), so a
+    // timeout here only means the retry starts against a bridge that may
+    // still be down — same fallback as the sleep it replaces, never a weaker
+    // assertion.
+    await settleOpenClawBestEffort(
+      () => fetch(`${PINCHY_URL}/api/health/openclaw`),
+      "[telegram-webchat-retry]",
+      { deadlineMs: 30_000, stableForMs: 2_000 }
+    );
     created = await attempt();
   }
   if (!created) {
@@ -953,7 +1014,9 @@ export async function sendWebChatMessage(opts: {
     );
   }
 
-  // Settle: OpenClaw persists the user turn into the session JSONL just after
-  // dispatch; a small wait avoids reading `sessions.list` before it lands.
-  await new Promise((r) => setTimeout(r, 1500));
+  // No settle wait here: the only caller (chats.spec.ts) immediately polls
+  // `waitForChats()` for the session to surface in `sessions.list` — a
+  // genuine condition poll that already absorbs the same persistence lag
+  // this sleep used to paper over, so the sleep added latency without
+  // strengthening any assertion.
 }

@@ -1,3 +1,4 @@
+// @vitest-environment jsdom
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import { render, screen } from "@testing-library/react";
 
@@ -63,6 +64,20 @@ describe("InsecureBanner", () => {
     const banner = screen.getByRole("alert");
     expect(banner.className).not.toContain("text-white");
     expect(banner.className).toContain("text-amber-950");
+  });
+
+  // The app's default focus ring is half-transparent orange, which all but
+  // vanishes on amber.
+  it("draws a dark focus ring around its settings link", async () => {
+    vi.mocked(isInsecureMode).mockResolvedValue(true);
+    const Component = await InsecureBanner({ isAdmin: true });
+    render(Component);
+    expect(screen.getByRole("alert").className.split(" ")).toEqual(
+      expect.arrayContaining([
+        "[&_:focus-visible]:outline-2",
+        "[&_:focus-visible]:outline-amber-950",
+      ])
+    );
   });
 
   it("exposes a stable data-testid so screenshot tooling can hide it", async () => {

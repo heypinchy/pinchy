@@ -1,12 +1,21 @@
 import { defineConfig, passthroughImageService } from "astro/config";
 import starlight from "@astrojs/starlight";
-import starlightClientMermaid from "@pasqal-io/starlight-client-mermaid";
+import starlightMermaid from "./src/integrations/mermaid/index.mjs";
 
 export default defineConfig({
   site: "https://docs.heypinchy.com",
   image: {
     service: passthroughImageService(),
   },
+  // No `markdown.gfm` here, on purpose. Under astro@6 it had to be stated:
+  // @astrojs/mdx@5 read the deprecated option, got `undefined`, and every .mdx
+  // table shipped as a paragraph of literal `|` characters (v0.9.0). Under
+  // astro@7 both `.md` and `.mdx` go through Sätteri, whose MDX renderer
+  // resolves an unset gfm to `true` — and astro@7 warns on the option. Measured
+  // when it was removed (#851): without it every table renders; with
+  // `gfm: false` check:rendered fails on 47 pages, so the guard still sees it.
+  // `pnpm -C docs check:rendered` is the proof either way; run it after any
+  // change to how markdown is processed.
   redirects: {
     // Brief-lived alternate URL added by the openclaw-tmpfs PR before
     // v0.5.0 shipped. Content was consolidated into /guides/upgrading/.
@@ -18,7 +27,7 @@ export default defineConfig({
   integrations: [
     starlight({
       title: "Pinchy",
-      plugins: [starlightClientMermaid()],
+      plugins: [starlightMermaid()],
       head: [
         ...(process.env.UMAMI_WEBSITE_ID
           ? [
@@ -133,6 +142,10 @@ export default defineConfig({
           items: [
             { label: "Introduction", slug: "" },
             { label: "Quick Start", slug: "getting-started" },
+            {
+              label: "Your First Governed Agent",
+              slug: "tutorials/first-governed-agent",
+            },
             { label: "Installation", slug: "installation" },
             { label: "Releases", slug: "releases" },
           ],
@@ -149,10 +162,18 @@ export default defineConfig({
               slug: "guides/create-market-monitor-agent",
             },
             {
+              label: "Require Tool Confirmation",
+              slug: "guides/tool-confirmation",
+            },
+            {
               label: "Mount Data Directories",
               slug: "guides/mount-data-directories",
             },
             { label: "User Management", slug: "guides/user-management" },
+            {
+              label: "Send Invitations by Email",
+              slug: "guides/email-delivery",
+            },
             {
               label: "Smithers Onboarding",
               slug: "guides/smithers-onboarding",
@@ -163,6 +184,10 @@ export default defineConfig({
             {
               label: "Usage & Costs Dashboard",
               slug: "guides/usage-dashboard",
+            },
+            {
+              label: "Keep Costs Predictable",
+              slug: "guides/cost-governance",
             },
             { label: "Enterprise Setup", slug: "guides/enterprise-setup" },
             { label: "VPS Deployment", slug: "guides/vps-deployment" },
@@ -196,7 +221,18 @@ export default defineConfig({
                 },
               ],
             },
+            {
+              label: "Set Up Email Automations",
+              slug: "guides/email-automations",
+            },
             { label: "Connect Odoo", slug: "guides/connect-odoo" },
+            {
+              label: "Connect an MCP Server",
+              items: [
+                { label: "Overview", slug: "guides/connect-mcp" },
+                { label: "GitHub", slug: "guides/connect-mcp-github" },
+              ],
+            },
             { label: "Upload Files in Chat", slug: "guides/file-uploads" },
             { label: "Install as an App", slug: "guides/install-as-app" },
             {
@@ -230,6 +266,10 @@ export default defineConfig({
             {
               label: "Chat Connection States",
               slug: "explanation/chat-states",
+            },
+            {
+              label: "The MCP Security Boundary",
+              slug: "explanation/mcp-security-boundary",
             },
             { label: "Agent Settings", slug: "concepts/agent-settings" },
             { label: "Agent Permissions", slug: "concepts/agent-permissions" },
@@ -288,10 +328,24 @@ export default defineConfig({
           items: [
             { label: "API Reference", slug: "reference/api" },
             {
+              label: "Environment Variables",
+              slug: "reference/environment-variables",
+            },
+            {
+              label: "Network Address Checks",
+              slug: "reference/network-address-checks",
+            },
+            {
+              label: "Agent Provisioning API",
+              slug: "reference/agent-provisioning-api",
+            },
+            {
               label: "Organization Timezone",
               slug: "reference/organization-timezone",
             },
+            { label: "MCP Integrations", slug: "reference/mcp" },
             { label: "SBOM", slug: "reference/sbom" },
+            { label: "Secret Handling", slug: "security/secrets" },
           ],
         },
       ],

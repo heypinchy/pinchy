@@ -1,4 +1,9 @@
 {
+  "meta": {
+    "migrations": {
+      "skillWorkshopPlugin": true
+    }
+  },
   "gateway": {
     "mode": "local",
     "bind": "lan",
@@ -7,6 +12,9 @@
       "allowedOrigins": ["http://localhost:18789", "http://127.0.0.1:18789"]
     },
     "terminal": {
+      "enabled": false
+    },
+    "cliAgents": {
       "enabled": false
     }
   },
@@ -18,7 +26,51 @@
   "update": {
     "checkOnStart": false
   },
-  "canvasHost": {
-    "enabled": false
+  "plugins": {
+    "allow": ["document-extract", "llama-cpp", "memory-core"],
+    "entries": {
+      "memory-core": {
+        "config": {
+          "dreaming": {
+            "enabled": false
+          }
+        }
+      },
+      "skill-workshop": {
+        "config": {
+          "autonomous": {
+            "mode": "off"
+          }
+        }
+      },
+      "canvas": {
+        "config": {
+          "host": {
+            "enabled": false
+          }
+        }
+      }
+    }
+  },
+  "session": {
+    "notifyOnCreate": false
+  },
+  "tools": {
+    "sessions": {
+      "visibility": "self"
+    },
+    "toolSearch": false,
+    "codeMode": false
+  },
+  "attachments": {
+    "ttlHours": 48
+  },
+  "memory": {
+    "search": {
+      "provider": "local",
+      "local": {
+        "modelPath": "/opt/embedding-models/embeddinggemma-300m-qat-Q8_0.gguf"
+      }
+    }
   }
 }

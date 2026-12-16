@@ -1,66 +1,300 @@
 # OSV Scanner configuration
 # https://google.github.io/osv-scanner/configuration/
 
-# Vulnerabilities in devDependencies that do not ship in the production Docker
-# image. These packages are only present in the lockfile because
-# openclaw (added as a devDependency for the schema-validation
-# integration test) pulls them in. They have no impact on Pinchy users.
+# openclaw is in the lockfile twice over: as a devDependency of packages/web
+# (the schema-validation integration test) and as the only dependency of
+# packages/openclaw-runtime, which IS the runtime of the OpenClaw image —
+# Dockerfile.openclaw installs it from this lockfile with --frozen-lockfile. So
+# a finding routed through openclaw ships in production, and a root
+# `pnpm.overrides` entry is a real fix for what openclaw IMPORTS: the image gets
+# the overridden version. Bound such an override to the dependent's major
+# (openclaw-runtime-closure.test.ts fails otherwise).
+#
+# It is NOT a fix for what openclaw BUNDLES. openclaw's dist/ is a rolldown
+# bundle that inlines some of its dependencies (`//#region node_modules/<pkg>/`
+# in dist/*.js) — zod, protobufjs, semver, qs, @smithy/core and others. The
+# lockfile still lists them, so an override turns this scanner green, but the
+# inlined copy is the code the gateway runs and no override reaches it. Check
+# `grep -rho '^//#region node_modules/[^/]*' <openclaw>/dist | sort -u` before
+# reading a green scan as a fixed gateway.
+#
+# Known open case, tar: openclaw@2026.12.1 dropped tar from its dependencies and
+# inlines 7.5.22 instead (dist/esm-*.mjs, marked `//!node_modules/.pnpm/tar@`).
+# No override reaches it and no scanner sees it, so it also lacks the 7.5.24 fix
+# for GHSA-ph3c-p786-j4rp and the tar 8 fixes below. Its importers are backup
+# create/restore/verify, bundle, project build and the worker/node bootstrap
+# artifacts; reachability from a request was not traced call by call. Exposure is
+# bounded the same way as the rest of the gateway: Docker-internal network only.
+# Re-check on every OpenClaw bump (update-openclaw). Still outside the lockfile
+# in that image: the llama-cpp provider (`openclaw plugins install`, npm) and
+# the /opt/pinchy-*-deps bundles (npm install of each plugin's package.json) —
+# a scan here says nothing about those.
+#
+# Known open case, semver (GHSA-rfgr-cjwv-66j6, ReDoS in range parsing): the
+# root override lifts what openclaw imports, but openclaw@2026.12.1 keeps older
+# copies no override or scanner reaches: inlined in dist/ (managed-handoff-
+# runtime, package-update-activation-recovery and two dist/infra sqlite chunks),
+# inlined in jiti@2.7.0 (dist/babel.cjs, semver 6.x), inside the bundled
+# chrome-devtools-mcp@1.12.0, and in npm@12.2.1's own node_modules. No route
+# from untrusted input to range parsing was found (not every jiti call site
+# traced). openclaw@2026.12.13 pins the same npm, chrome-devtools-mcp and jiti;
+# its dist/ was not checked. Re-check on every OpenClaw bump (update-openclaw).
 #
 # MAL-2026-3432, GHSA-w5hq-g745-h8pq (uuid) and GHSA-q8mj-m7cp-5q26 (qs) were
-# dropped 2026-07-21: osv-scanner reported them as UNUSED (fail-on-unused) — no
-# lockfile package matches them anymore. GHSA-v2v4-37r5-5v8g stays (still used;
-# MAL-2026-3432 is one of its aliases, so it remains covered). Re-add with a
-# fresh reason if osv-scanner flags any of them again.
+# dropped 2026-07-21, and GHSA-v2v4-37r5-5v8g (with MAL-2026-3432 as its alias)
+# on 2026-10-17: osv-scanner reported each of them as UNUSED (fail-on-unused) —
+# no lockfile package matches them anymore. Re-add with a fresh reason if
+# osv-scanner flags any of them again.
+
+# The five astro advisories (GHSA-4g3v-8h47-v7g6, GHSA-7pw4-f3q4-r2p2,
+# GHSA-f48w-9m4c-m7f5, GHSA-26w7-cxv4-gfx2, GHSA-376h-93r7-7g6f) were retired
+# 2026-10-19 by the docs' move to astro 7 + Starlight 0.42 (#851), which ships
+# every fix; osv-scanner reports none of them against docs/pnpm-lock.yaml.
+
+# GHSA-mh99-v99m-4gvg (brace-expansion OOM) was retired 2026-10-17. The
+# root package.json overrides now lift every line past its fix (1.x >=1.1.21,
+# 2.x >=2.1.7, 5.x >=5.0.12), osv-scanner reported the entry as UNUSED, and
+# `pnpm audit --audit-level=high --prod` passes without its `ignoreGhsas`
+# mirror. The OpenClaw image's plugin installs (`npm install`, no lockfile, no
+# overrides) are fixed too, because each line's newest patch is the fixed one
+# and the consumers' ranges reach it. Should brace-expansion be flagged again,
+# the acceptance needs both halves back — an entry here AND in
+# `pnpm.auditConfig.ignoreGhsas` — which scripts/lib/audit-ignore-parity
+# .test.mjs (`pnpm test:scripts`) enforces.
+
+# GHSA-vfj7-8cjw-p6xm (braces) and GHSA-hp3w-g68c-fv3c (sprintf-js) were
+# retired 2026-11-01: GitHub withdrew both advisories (2026-10-22/23), osv-scanner
+# reported the entries as UNUSED (it exits 1 on that), and neither package is
+# flagged any more. Re-add with a fresh reason if either comes back.
+
+# GHSA-fc5q-39xc-vjpf (picomatch) was retired 2026-12-01: GitHub withdrew the
+# advisory (2026-11-18), osv-scanner reported the entry as unused, and
+# `pnpm audit --audit-level=high --prod` passes without its `ignoreGhsas` mirror.
+# Re-add both halves with a fresh reason if it comes back.
+
+# A medium DoS advisory published 2026-10-27, fixed only in a major openclaw
+# does not declare: minimatch GHSA-g3hv-75wg-m249 (fixed 11.0.1). GitHub
+# narrowed it to >=7.0.0 on 2026-11-04, so eslint's minimatch@3 and
+# readdir-glob's @5 are outside it; the one copy in range is 10.2.6, which
+# openclaw pins EXACTLY and openclaw-runtime-closure.test.ts refuses to see
+# moved across a major. It is not in the range `pnpm audit
+# --audit-level=high --prod` fails on, so it needs no `ignoreGhsas` mirror.
+#
+# Its sibling, glob GHSA-3g3m-2fjr-6pw4 (>=9.0.0 <=14.0.1), was retired
+# 2026-11-24: the only copy in range was glob@10.5.0 under rimraf@5, which left
+# with gaxios 8, and the remaining glob@7.2.3 (exceljs) is below the range.
+#
+# Reachability, which is the criterion (see the docs-only entry below): the
+# amplification is in firstPhasePreProcess() at optimizationLevel >= 2, and
+# minimatch defaults to 1. openclaw 2026.12.1 asks for level 2 in one place, the
+# matcher for memory-search `extraPaths[].pattern`; that pattern comes from the
+# gateway config, and Pinchy writes no extraPaths. Elsewhere it calls minimatch
+# at level 1 or lower. No pattern reaches it from a request. Renewed 2026-12-15:
+# openclaw@latest (2026.12.11) still pins minimatch 10.2.6 exactly, and 11.x is
+# outside that pin, so no override can reach it. ignoreUntil forces the question
+# again once openclaw moves.
 
 [[IgnoredVulns]]
-id = "GHSA-v2v4-37r5-5v8g"
-reason = "Transitive devDep via openclaw (test tool only — not in production build)"
+id = "GHSA-g3hv-75wg-m249"
+ignoreUntil = 2027-01-15
+reason = "minimatch >=7.0.0 <11.0.1 (resolved 10.2.6), globparts amplification in firstPhasePreProcess() at optimizationLevel >= 2 (medium); fixed only in 11.0.1, outside the exact version openclaw pins. openclaw is the only route: its one level-2 call matches memory extraPaths patterns from the gateway config, which Pinchy never writes; its other calls run at level 1 or lower. No request-supplied pattern reaches it."
 
-# astro (docs/pnpm-lock.yaml) is the static-site generator that builds the
-# documentation site AT BUILD TIME. It ships in no runtime image and reaches no
-# Pinchy user. Beyond that, all three residual advisories are XSS bugs the
-# upstream reports scope to on-demand SSR / the dev server only — statically
-# prerendered output, which is all Starlight emits, is explicitly unaffected, so
-# the built-and-deployed docs site carries no residual risk regardless of the
-# deferred bump. They fix only in astro 7.x, which @astrojs/starlight 0.38 does
-# not support (its peer is astro ^6); clearing them needs a coordinated
-# Starlight major upgrade, tracked in #851. The one High-severity astro advisory
-# (GHSA-vj59-8hwv-xxmv, 8.2) IS fixed here — astro is bumped to 6.4.8, resolved
-# within the ^6 range. ignoreUntil forces a re-triage on 2026-10-21 so the
-# exception cannot outlive #851 silently.
+# Same package, same exact pin, same route: minimatch GHSA-c859-jr93-m5j4 (medium,
+# fixed 11.0.8, published with the 2026-12-01 wave). It is in minimatch.escape()
+# alone. openclaw 2026.12.1 calls escape() in two places, both writing systemd
+# units (service install, managed self-update) from its own file paths; the
+# Pinchy image runs no systemd. Below the `pnpm audit --audit-level=high`
+# threshold, so no `ignoreGhsas` mirror.
 
 [[IgnoredVulns]]
-id = "GHSA-4g3v-8h47-v7g6"
-ignoreUntil = 2026-10-21
-reason = "astro — docs static-site build tooling (docs/pnpm-lock.yaml), not shipped to users; reflected XSS in View Transitions, on-demand SSR / dev-server only — Starlight emits static HTML. Fixes only in astro 7.x, which Starlight 0.38 blocks. Tracked: #851"
+id = "GHSA-c859-jr93-m5j4"
+ignoreUntil = 2027-01-15
+reason = "minimatch >=7.4.0 <11.0.8 (resolved 10.2.6), defect in minimatch.escape() (medium); fixed only in 11.0.8, outside the exact version openclaw pins. openclaw is the only route: it calls escape() only while writing systemd units for its service install and managed self-update, on its own file paths; the Pinchy image runs no systemd and no request reaches either."
+
+# tar, the 2026-12-02 waves plus GHSA-25mm-r35j-6hgm from 2026-12-01: eighteen
+# high and one medium advisory, every one fixed only in tar 8 (8.0.0 to 8.0.5,
+# a week old on 2026-12-02). tar 8 is an API rewrite (promises only, no sync, no
+# streams, renamed hooks), and the one copy in the lockfile comes from
+# node-llama-cpp > cmake-js, which declares ^7.5.6. openclaw 2026.12.1 no longer
+# depends on tar (nor on fs-safe 0.28) but inlines a copy no scanner sees (see
+# the note at the top).
+#
+# The one advisory with a 7.x fix, GHSA-ph3c-p786-j4rp (fixed 7.5.24), is lifted
+# by the root override `tar@>=7.0.0 <7.5.24`, which stays inside the major.
+#
+# Reachability is the criterion: cmake-js downloads and unpacks only when
+# node-llama-cpp is built from source. `pnpm audit --audit-level=high --prod`
+# fails on the high ones, so each is mirrored in `pnpm.auditConfig.ignoreGhsas`;
+# the medium one is below that threshold and is not. Drop each pair together.
 
 [[IgnoredVulns]]
-id = "GHSA-7pw4-f3q4-r2p2"
-ignoreUntil = 2026-10-21
-reason = "astro — docs static-site build tooling (docs/pnpm-lock.yaml), not shipped to users; reflected XSS in transition directives, on-demand SSR / dev-server only — statically prerendered output unaffected. Fixes only in astro 7.x, which Starlight 0.38 blocks. Tracked: #851"
+id = "GHSA-25mm-r35j-6hgm"
+ignoreUntil = 2027-01-15
+reason = "tar >=7.5.22 <8.0.0 (resolved 7.5.24), synchronous stream extraction only; no route uses UnpackSync or sync: true; fixed only in tar 8, outside every dependent's declared range. One route in the lockfile, checked in the installed source: node-llama-cpp > cmake-js, whose downloader unpacks a build archive only for a source build. No route takes an archive from a chat, an upload or any other request, and no Pinchy source imports tar."
 
 [[IgnoredVulns]]
-id = "GHSA-f48w-9m4c-m7f5"
-ignoreUntil = 2026-10-21
-reason = "astro — docs static-site build tooling (docs/pnpm-lock.yaml), not shipped to users; XSS via unescaped attribute names, needs an SSR runtime with a global HTMLElement — not reachable in static output. Fixes only in astro 7.x, which Starlight 0.38 blocks. Tracked: #851"
-
-# brace-expansion OOM DoS (unbounded brace expansion). The advisory patches ONLY
-# 5.0.8 (range <=5.0.7), and the 5.x line IS fixed here — the override forces
-# brace-expansion>=5.0.8 <6, so every modern minimatch@9/10 consumer is patched.
-# The residual flags are the 1.1.16 (minimatch@3 → glob@7) and 2.1.2
-# (minimatch@5 → readdir-glob) instances pulled transitively by archiver@5 (via
-# exceljs in pinchy-files) and by @eslint/config-array in the dev toolchain.
-# Those lines have NO upstream fix: 5.0.8 changed the CommonJS export from a
-# default-exported function to a named export, which breaks `require(...)()` in
-# minimatch@3/@5 (and crashes eslint), so bumping them to the fix is not possible
-# without breaking archiver and the linter. Not reachable regardless: the OOM
-# requires an attacker-controlled brace PATTERN passed to expand(); archiver
-# walks the filesystem with fixed internal globs and eslint matches code-authored
-# config globs — neither passes untrusted pattern strings. ignoreUntil forces a
-# re-triage once archiver/minimatch ships a major depending on brace-expansion
-# >=5.0.8 (or exceljs drops archiver@5).
+id = "GHSA-3wwj-8j6r-q339"
+ignoreUntil = 2027-01-15
+reason = "tar >=7.5.5 <8.0.0 (resolved 7.5.24), symlink containment during extraction; fixed only in tar 8, outside every dependent's declared range. One route in the lockfile, checked in the installed source: node-llama-cpp > cmake-js, whose downloader unpacks a build archive only for a source build. No route takes an archive from a chat, an upload or any other request, and no Pinchy source imports tar."
 
 [[IgnoredVulns]]
-id = "GHSA-mh99-v99m-4gvg"
-ignoreUntil = 2026-10-25
-reason = "brace-expansion OOM — 5.x line IS fixed (override forces >=5.0.8); residual 1.1.16/2.1.2 come via archiver@5 (exceljs/pinchy-files) + @eslint/config-array, have no compatible upstream fix (5.0.8's changed CJS export breaks minimatch@3/@5), and are unreachable (archiver/eslint pass fixed internal globs, never attacker-controlled brace patterns). Re-triage when archiver depends on brace-expansion >=5.0.8."
+id = "GHSA-4pf9-5fpx-xmr6"
+ignoreUntil = 2027-01-15
+reason = "tar >=7.5.5 <8.0.0 (resolved 7.5.24), symlink containment during extraction; fixed only in tar 8, outside every dependent's declared range. One route in the lockfile, checked in the installed source: node-llama-cpp > cmake-js, whose downloader unpacks a build archive only for a source build. No route takes an archive from a chat, an upload or any other request, and no Pinchy source imports tar."
+
+[[IgnoredVulns]]
+id = "GHSA-jmj2-9c5q-vw73"
+ignoreUntil = 2027-01-15
+reason = "tar >=7.5.5 <8.0.0 (resolved 7.5.24), symlink containment during extraction; fixed only in tar 8, outside every dependent's declared range. One route in the lockfile, checked in the installed source: node-llama-cpp > cmake-js, whose downloader unpacks a build archive only for a source build. No route takes an archive from a chat, an upload or any other request, and no Pinchy source imports tar."
+
+[[IgnoredVulns]]
+id = "GHSA-6wwr-g865-f46r"
+ignoreUntil = 2027-01-15
+reason = "tar >=7.5.22 <8.0.0 (resolved 7.5.24), symlink containment during extraction; fixed only in tar 8, outside every dependent's declared range. One route in the lockfile, checked in the installed source: node-llama-cpp > cmake-js, whose downloader unpacks a build archive only for a source build. No route takes an archive from a chat, an upload or any other request, and no Pinchy source imports tar."
+
+[[IgnoredVulns]]
+id = "GHSA-gvrf-jx37-rjv5"
+ignoreUntil = 2027-01-15
+reason = "tar <8.0.0 (resolved 7.5.24), symlink containment during extraction; fixed only in tar 8, outside every dependent's declared range. One route in the lockfile, checked in the installed source: node-llama-cpp > cmake-js, whose downloader unpacks a build archive only for a source build. No route takes an archive from a chat, an upload or any other request, and no Pinchy source imports tar."
+
+[[IgnoredVulns]]
+id = "GHSA-hqgx-p3r3-2cfg"
+ignoreUntil = 2027-01-15
+reason = "tar <8.0.0 (resolved 7.5.24), symlink containment during extraction; fixed only in tar 8, outside every dependent's declared range. One route in the lockfile, checked in the installed source: node-llama-cpp > cmake-js, whose downloader unpacks a build archive only for a source build. No route takes an archive from a chat, an upload or any other request, and no Pinchy source imports tar."
+
+[[IgnoredVulns]]
+id = "GHSA-mhqm-9wj8-w7r4"
+ignoreUntil = 2027-01-15
+reason = "tar <8.0.0 (resolved 7.5.24), symlink containment during extraction; fixed only in tar 8, outside every dependent's declared range. One route in the lockfile, checked in the installed source: node-llama-cpp > cmake-js, whose downloader unpacks a build archive only for a source build. No route takes an archive from a chat, an upload or any other request, and no Pinchy source imports tar."
+
+[[IgnoredVulns]]
+id = "GHSA-72fp-85cc-g945"
+ignoreUntil = 2027-01-15
+reason = "tar >=7.5.22 <8.0.0 (resolved 7.5.24), process crash on a runtime without native zstd; every image runs Node 24, which has it; fixed only in tar 8, outside every dependent's declared range. One route in the lockfile, checked in the installed source: node-llama-cpp > cmake-js, whose downloader unpacks a build archive only for a source build. No route takes an archive from a chat, an upload or any other request, and no Pinchy source imports tar."
+
+[[IgnoredVulns]]
+id = "GHSA-98v3-7xjr-fg83"
+ignoreUntil = 2027-01-15
+reason = "tar >=7.5.22 <8.0.0 (resolved 7.5.24), asynchronous extraction can stall on a crafted link entry; fixed only in tar 8, outside every dependent's declared range. One route in the lockfile, checked in the installed source: node-llama-cpp > cmake-js, whose downloader unpacks a build archive only for a source build. No route takes an archive from a chat, an upload or any other request, and no Pinchy source imports tar."
+
+[[IgnoredVulns]]
+id = "GHSA-7c32-79xj-j3jp"
+ignoreUntil = 2027-01-15
+reason = "tar <8.0.2 (resolved 7.5.24), memory or CPU exhaustion while extracting; fixed only in tar 8, outside every dependent's declared range. One route in the lockfile, checked in the installed source: node-llama-cpp > cmake-js, whose downloader unpacks a build archive only for a source build. No route takes an archive from a chat, an upload or any other request, and no Pinchy source imports tar."
+
+[[IgnoredVulns]]
+id = "GHSA-wpwg-r92p-fjjh"
+ignoreUntil = 2027-01-15
+reason = "tar <8.0.0 (resolved 7.5.24), header name parsing differential and crash; fixed only in tar 8, outside every dependent's declared range. One route in the lockfile, checked in the installed source: node-llama-cpp > cmake-js, whose downloader unpacks a build archive only for a source build. No route takes an archive from a chat, an upload or any other request, and no Pinchy source imports tar."
+
+[[IgnoredVulns]]
+id = "GHSA-ffhw-4r4q-5cwv"
+ignoreUntil = 2027-01-15
+reason = "tar <8.0.0 (resolved 7.5.24), PAX header parsing differential; fixed only in tar 8, outside every dependent's declared range. One route in the lockfile, checked in the installed source: node-llama-cpp > cmake-js, whose downloader unpacks a build archive only for a source build. No route takes an archive from a chat, an upload or any other request, and no Pinchy source imports tar."
+
+[[IgnoredVulns]]
+id = "GHSA-mpg7-vg3p-wc3m"
+ignoreUntil = 2027-01-15
+reason = "tar <8.0.0 (resolved 7.5.24), PAX header parsing differential; fixed only in tar 8, outside every dependent's declared range. One route in the lockfile, checked in the installed source: node-llama-cpp > cmake-js, whose downloader unpacks a build archive only for a source build. No route takes an archive from a chat, an upload or any other request, and no Pinchy source imports tar."
+
+[[IgnoredVulns]]
+id = "GHSA-qv2w-fc3h-pm27"
+ignoreUntil = 2027-01-15
+reason = "tar <8.0.0 (resolved 7.5.24), PAX/GNU meta-entry framing differential; fixed only in tar 8, outside every dependent's declared range. One route in the lockfile, checked in the installed source: node-llama-cpp > cmake-js, whose downloader unpacks a build archive only for a source build. No route takes an archive from a chat, an upload or any other request, and no Pinchy source imports tar."
+
+[[IgnoredVulns]]
+id = "GHSA-rgjp-p5j7-w36x"
+ignoreUntil = 2027-01-15
+reason = "tar >=7.5.0 <8.0.0 (resolved 7.5.24), PAX header parsing differential; fixed only in tar 8, outside every dependent's declared range. One route in the lockfile, checked in the installed source: node-llama-cpp > cmake-js, whose downloader unpacks a build archive only for a source build. No route takes an archive from a chat, an upload or any other request, and no Pinchy source imports tar."
+
+[[IgnoredVulns]]
+id = "GHSA-p96f-8xj2-g85p"
+ignoreUntil = 2027-01-15
+reason = "tar >=7.0.0 <8.0.0 (resolved 7.5.24), PAX size handling differential (medium); fixed only in tar 8, outside every dependent's declared range. One route in the lockfile, checked in the installed source: node-llama-cpp > cmake-js, whose downloader unpacks a build archive only for a source build. No route takes an archive from a chat, an upload or any other request, and no Pinchy source imports tar."
+
+[[IgnoredVulns]]
+id = "GHSA-9hmx-4f52-v64x"
+ignoreUntil = 2027-01-15
+reason = "tar <8.0.0 (resolved 7.5.24), memory exhaustion while listing or extracting a compressed or many-entry archive from a file (denial of service); fixed only in tar 8, outside every dependent's declared range. Routes, all checked in the installed source: openclaw's own extractions (CLI backup restore and verify, claws project import, fleet restore, worker-bundle and bootstrap extraction, the last two hash- or integrity-checked against a manifest or the registry); its @openclaw/fs-safe archive reader, which rejects SymbolicLink and Link entries before extraction, serving plugin and skill installs that only an operator starts; dir_fetch (file-transfer plugin, paired nodes only) and the fd/rg download behind the built-in find/grep tools, neither of which Pinchy loads or grants (plugins.allow, tools.allow); and node-llama-cpp > cmake-js, whose downloader runs only for a source build. No route takes an archive from a chat, an upload or any other request, and no Pinchy source imports tar."
+
+[[IgnoredVulns]]
+id = "GHSA-xm6h-2993-3ch9"
+ignoreUntil = 2027-01-15
+reason = "tar <8.0.0 (resolved 7.5.24), out-of-memory abort while extracting a link entry with a very deep target (denial of service); fixed only in tar 8, outside every dependent's declared range. The fs-safe reader's filter drops link entries before node-tar reserves their paths. Routes, all checked in the installed source: openclaw's own extractions (CLI backup restore and verify, claws project import, fleet restore, worker-bundle and bootstrap extraction, the last two hash- or integrity-checked against a manifest or the registry); its @openclaw/fs-safe archive reader, which rejects SymbolicLink and Link entries before extraction, serving plugin and skill installs that only an operator starts; dir_fetch (file-transfer plugin, paired nodes only) and the fd/rg download behind the built-in find/grep tools, neither of which Pinchy loads or grants (plugins.allow, tools.allow); and node-llama-cpp > cmake-js, whose downloader runs only for a source build. No route takes an archive from a chat, an upload or any other request, and no Pinchy source imports tar."
+
+[[IgnoredVulns]]
+id = "GHSA-9239-v992-p74f"
+ignoreUntil = 2027-01-15
+reason = "tar <8.0.0 (resolved 7.5.24), memory exhaustion in the archive parser (denial of service); fixed only in tar 8, outside every dependent's declared range. Routes, all checked in the installed source: openclaw's own extractions (CLI backup restore and verify, claws project import, fleet restore, worker-bundle and bootstrap extraction, the last two hash- or integrity-checked against a manifest or the registry); its @openclaw/fs-safe archive reader, which rejects SymbolicLink and Link entries before extraction, serving plugin and skill installs that only an operator starts; dir_fetch (file-transfer plugin, paired nodes only) and the fd/rg download behind the built-in find/grep tools, neither of which Pinchy loads or grants (plugins.allow, tools.allow); and node-llama-cpp > cmake-js, whose downloader runs only for a source build. No route takes an archive from a chat, an upload or any other request, and no Pinchy source imports tar."
+
+[[IgnoredVulns]]
+id = "GHSA-5qxq-cgm8-6j7r"
+ignoreUntil = 2027-01-15
+reason = "tar <8.0.0 (resolved 7.5.24), deep symlink linkpath reaching asynchronous extraction (denial of service); fixed only in tar 8, outside every dependent's declared range. Routes, all checked in the installed source: openclaw's own extractions (CLI backup restore and verify, claws project import, fleet restore, worker-bundle and bootstrap extraction, the last two hash- or integrity-checked against a manifest or the registry); its @openclaw/fs-safe archive reader, which rejects SymbolicLink and Link entries before extraction, serving plugin and skill installs that only an operator starts; dir_fetch (file-transfer plugin, paired nodes only) and the fd/rg download behind the built-in find/grep tools, neither of which Pinchy loads or grants (plugins.allow, tools.allow); and node-llama-cpp > cmake-js, whose downloader runs only for a source build. No route takes an archive from a chat, an upload or any other request, and no Pinchy source imports tar."
+
+[[IgnoredVulns]]
+id = "GHSA-343g-5v7x-x325"
+ignoreUntil = 2027-01-15
+reason = "tar <8.0.0 (resolved 7.5.24), uncapped linkpath driving quadratic directory traversal (denial of service); fixed only in tar 8, outside every dependent's declared range. Routes, all checked in the installed source: openclaw's own extractions (CLI backup restore and verify, claws project import, fleet restore, worker-bundle and bootstrap extraction, the last two hash- or integrity-checked against a manifest or the registry); its @openclaw/fs-safe archive reader, which rejects SymbolicLink and Link entries before extraction, serving plugin and skill installs that only an operator starts; dir_fetch (file-transfer plugin, paired nodes only) and the fd/rg download behind the built-in find/grep tools, neither of which Pinchy loads or grants (plugins.allow, tools.allow); and node-llama-cpp > cmake-js, whose downloader runs only for a source build. No route takes an archive from a chat, an upload or any other request, and no Pinchy source imports tar."
+
+# unzipper GHSA-2756-j7rr-9464 (high, extraction path check is a string prefix;
+# fixed in 0.12.4). exceljs declares ^0.10.11, so 0.12 is outside its range.
+# Reachability: exceljs requires unzipper only in lib/stream/xlsx/workbook-reader.js
+# (the streaming reader, unzipper.Parse). The flaw is in unzipper.Extract and Open.*.extract(), which
+# exceljs never calls, and no Pinchy source uses the streaming reader: both
+# packages that depend on exceljs only write workbooks or read them through
+# JSZip.
+
+[[IgnoredVulns]]
+id = "GHSA-2756-j7rr-9464"
+ignoreUntil = 2027-01-15
+reason = "unzipper <=0.12.3 (resolved 0.10.14), path-prefix check in unzipper.Extract and Open.*.extract() lets an archive entry write into a sibling directory; fixed in 0.12.4, outside the ^0.10.11 that exceljs declares. exceljs is the only route (pinchy-files and web declare it directly) and requires unzipper solely in its streaming WorkbookReader, which uses Parse, never Extract or Open; Pinchy does not use the streaming reader."
+
+# glob GHSA-c6wh-w8c3-cv3g (medium): the `ignore` option is dropped when root/cwd
+# contains braces. Fixed in 14.0.6; the copy in the lockfile is glob@7.2.3, which
+# exceljs reaches through archiver 5 > archiver-utils (declared ^7.1.4) and unzipper > fstream > rimraf 2. Moving
+# to 14 is a rewrite of a callback API that archiver-utils never tested.
+# Below the `pnpm audit --audit-level=high` threshold, so no `ignoreGhsas` mirror.
+
+[[IgnoredVulns]]
+id = "GHSA-c6wh-w8c3-cv3g"
+ignoreUntil = 2027-01-15
+reason = "glob <=14.0.5 (resolved 7.2.3), the ignore option is silently dropped when the root or cwd path contains braces (medium); fixed only in 14.0.6, outside the ^7 that archiver-utils and rimraf declare. Routes, both through exceljs (declared directly by pinchy-files and web): archiver-utils (archiver 5 and zip-stream 4, used by exceljs only to append entries to a workbook archive; its directory and glob helpers are never called) and rimraf 2 (fstream, unzipper 0.10, used only by unzipper.Extract, which exceljs never calls). No glob call with a request-supplied pattern or root exists."
+
+# A docs-build-only advisory whose fix exists only in a major the consuming
+# package does not declare. Overriding past the declared range was tried (#1222)
+# and rejected: it pins versions mermaid / expressive-code never tested. The
+# criterion is reachability, not the override itself: the root package.json does
+# force node-llama-cpp's simple-git past its declared ^3, because node-llama-cpp
+# ships in the Pinchy image and 4.x was verified against its call sites (#1222).
+# The docs advisory is unreachable, so an expiring
+# acceptance is the smaller risk than an untested pin. Re-triage when expressive-code
+# moves postcss-nested to postcss-selector-parser 7. Its katex sibling
+# (GHSA-238p-pmpm-9mq7) was retired 2026-11-24: mermaid 12 resolves katex 0.18.10.
+#
+# Related, recorded here so the next triage starts from it: docs resolves
+# http-cache-semantics 4.3.0, which is OUTSIDE GHSA-ch52-4w7c-c8xp's published
+# range (<= 4.2.0) but does NOT fix it — 4.2.0..4.3.0 upstream only touches Vary
+# handling; max-stale still serves a zeroed shared Set-Cookie response. If the
+# advisory is widened to cover 4.3.0, accept it on the same grounds: astro uses
+# it for its build-time remote-image cache, a private cache with no user cookies.
+
+[[IgnoredVulns]]
+id = "GHSA-2xp8-p559-r942"
+ignoreUntil = 2027-01-15
+reason = "css-what >=2.0.0 <8.1.0 (resolved 7.0.0), deeply nested selectors overflow the parser call stack (medium); docs/pnpm-lock.yaml only, via astro > svgo > css-select@6 (declares ^7.0.0). It parses selectors from the documentation site's own SVG and CSS assets at docs build time; no untrusted selector reaches it and nothing ships it to a user. The fix exists only in 8.1.0, outside css-select's declared range."
+
+[[IgnoredVulns]]
+id = "GHSA-4x64-245j-54h4"
+ignoreUntil = 2027-01-15
+reason = "css-what >=3.0.0 <8.1.0 (resolved 7.0.0), raw CSS structural delimiters re-emitted in selectors (medium); docs/pnpm-lock.yaml only, via astro > svgo > css-select@6 (declares ^7.0.0). It parses selectors from the documentation site's own SVG and CSS assets at docs build time; no untrusted selector reaches it and nothing ships it to a user. The fix exists only in 8.1.0, outside css-select's declared range."
+
+[[IgnoredVulns]]
+id = "GHSA-9j36-46c5-8qff"
+ignoreUntil = 2027-01-15
+reason = "css-what >=3.0.0 <8.1.0 (resolved 7.0.0), serializing deeply nested selector ASTs exhausts the call stack (medium); docs/pnpm-lock.yaml only, via astro > svgo > css-select@6 (declares ^7.0.0). It parses selectors from the documentation site's own SVG and CSS assets at docs build time; no untrusted selector reaches it and nothing ships it to a user. The fix exists only in 8.1.0, outside css-select's declared range."
+
+[[IgnoredVulns]]
+id = "GHSA-rj75-hqrm-r3gf"
+ignoreUntil = 2027-01-15
+reason = "postcss-selector-parser <7.1.6 quadratic selector parsing (medium), docs/pnpm-lock.yaml only, via @astrojs/starlight > astro-expressive-code > @expressive-code/core > postcss-nested@6 (declares ^6.1.1). It parses expressive-code's own code-block theme CSS at docs build time; no untrusted selector reaches it and nothing ships it to a user. Fix exists only in 7.x, outside postcss-nested's declared range."

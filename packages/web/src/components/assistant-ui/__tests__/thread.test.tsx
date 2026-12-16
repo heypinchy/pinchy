@@ -1,9 +1,10 @@
-import { describe, expect, it, vi, beforeEach } from "vitest";
+// @vitest-environment jsdom
+import { describe, expect, it, vi, beforeEach, afterEach } from "vitest";
 import { render, screen, fireEvent, waitFor } from "@testing-library/react";
 import React from "react";
 import "@testing-library/jest-dom";
 import { sendingOpacityClass } from "@/components/assistant-ui/thread";
-import type { MessageState } from "@assistant-ui/react";
+import { holdResults } from "@/test-helpers/hold-results";
 
 // Mutable AuiIf state — lets individual tests flip thread.isRunning so we can
 // exercise the Send/Cancel mutual-exclusion path covered by issue #207.
@@ -28,9 +29,12 @@ vi.mock("@assistant-ui/react", () => ({
       children?: React.ReactNode;
       [key: string]: unknown;
     }) => <div {...props}>{children}</div>,
-    Input: ({ disabled, ...props }: { disabled?: boolean; [key: string]: unknown }) => (
-      <textarea disabled={disabled} aria-label="Message input" {...props} />
-    ),
+    Input: ({ disabled, ...props }: { disabled?: boolean; [key: string]: unknown }) => {
+      // These configure the primitive; the DOM element must not receive them.
+      delete props.cancelOnEscape;
+      delete props.addAttachmentOnPaste;
+      return <textarea disabled={disabled} aria-label="Message input" {...props} />;
+    },
     Send: ({
       children,
       disabled,
@@ -137,8 +141,8 @@ vi.mock("@assistant-ui/react", () => ({
       <div {...props}>{children}</div>
     ),
   },
-  useMessage: vi.fn(),
-  useComposerRuntime: vi.fn(() => null),
+  useAuiState: vi.fn(),
+  useAui: vi.fn(() => ({})),
   useMessagePartFile: vi.fn(() => ({
     type: "file" as const,
     filename: "test.pdf",
@@ -229,6 +233,7 @@ vi.mock("@/components/chat", async () => {
     AgentAvatarContext: React.createContext<string | null>(null),
     AgentIdContext: React.createContext<string | null>(null),
     AgentNameContext: React.createContext<string | null>(null),
+    CanEditAgentContext: React.createContext<boolean>(false),
     ChatIdContext: React.createContext<string | null>(null),
     AgentModelContext: React.createContext<string | null>(null),
     RetryResendContext: React.createContext<(messageId: string) => void>(() => {}),
@@ -242,31 +247,19 @@ vi.mock("@/components/chat", async () => {
   };
 });
 
-type MockedUseMessage = typeof import("@assistant-ui/react").useMessage;
-type MessageSelector = (state: MessageState) => unknown;
+type MockedUseAuiState = typeof import("@assistant-ui/react").useAuiState;
 
 /**
- * Configures the mocked `useMessage` to run whatever selector `thread.tsx`
- * passes it against `fixture`. `useMessage`'s real export is a heavily
- * overloaded const (bare selector OR an `{ optional?, selector? }` options
- * object); `vi.mocked(useMessage).mockImplementation(...)` resolves the
- * required implementation type to the LAST overload only — the
- * options-object shape. Every real call site in thread.tsx uses the bare
- * selector form (`useMessage((state) => ...)`), never the options form, so
- * the union parameter below satisfies mockImplementation's type while the
- * body always dispatches as a callable selector, matching actual usage.
- * `fixture` intentionally models only the fields each test reads, not the
- * whole MessageState — hence the one boundary cast, isolated here instead of
- * scattered across every call site.
+ * Configures the mocked `useAuiState` to run whatever selector `thread.tsx`
+ * passes it against `{ message: fixture, optional: {} }` (no composer scope,
+ * so DraftPersistence/ShareIntake stay inert). `fixture` intentionally models
+ * only the message fields each test reads, not the whole message state —
+ * hence the one boundary cast, isolated here instead of scattered across every
+ * call site.
  */
-function stubUseMessage(useMessage: MockedUseMessage, fixture: Record<string, unknown>): void {
-  vi.mocked(useMessage).mockImplementation(
-    (arg: MessageSelector | { selector?: MessageSelector }) => {
-      const selector = typeof arg === "function" ? arg : arg.selector;
-      const state = fixture as MessageState;
-      return selector ? selector(state) : state;
-    }
-  );
+function stubUseMessage(useAuiState: MockedUseAuiState, fixture: Record<string, unknown>): void {
+  vi.mocked(useAuiState).mockImplementation(((selector: (state: unknown) => unknown) =>
+    selector({ message: fixture, optional: {} })) as MockedUseAuiState);
 }
 
 describe("sendingOpacityClass", () => {
@@ -289,8 +282,8 @@ describe("sendingOpacityClass", () => {
 
 describe("UserMessage component", () => {
   it("applies opacity-60 to the content wrapper when status is 'sending'", async () => {
-    const { useMessage } = await import("@assistant-ui/react");
-    stubUseMessage(useMessage, {
+    const { useAuiState } = await import("@assistant-ui/react");
+    stubUseMessage(useAuiState, {
       metadata: { custom: { status: "sending" } },
       isLast: false,
       id: "msg-1",
@@ -307,8 +300,8 @@ describe("UserMessage component", () => {
 
 describe("UserMessage failed state", () => {
   it("shows 'Couldn't deliver' and Retry button for the last failed user message", async () => {
-    const { useMessage } = await import("@assistant-ui/react");
-    stubUseMessage(useMessage, {
+    const { useAuiState } = await import("@assistant-ui/react");
+    stubUseMessage(useAuiState, {
       metadata: { custom: { status: "failed" } },
       isLast: true,
       id: "msg-1",
@@ -322,8 +315,8 @@ describe("UserMessage failed state", () => {
   });
 
   it("does NOT show Retry on a non-last failed message", async () => {
-    const { useMessage } = await import("@assistant-ui/react");
-    stubUseMessage(useMessage, {
+    const { useAuiState } = await import("@assistant-ui/react");
+    stubUseMessage(useAuiState, {
       metadata: { custom: { status: "failed" } },
       isLast: false,
       id: "msg-1",
@@ -337,8 +330,8 @@ describe("UserMessage failed state", () => {
   });
 
   it("calls onRetryResend with the message id when Retry is clicked", async () => {
-    const { useMessage } = await import("@assistant-ui/react");
-    stubUseMessage(useMessage, {
+    const { useAuiState } = await import("@assistant-ui/react");
+    stubUseMessage(useAuiState, {
       metadata: { custom: { status: "failed" } },
       isLast: true,
       id: "msg-1",
@@ -359,8 +352,8 @@ describe("UserMessage failed state", () => {
   });
 
   it("disables Retry button when ChatStatusContext is responding", async () => {
-    const { useMessage } = await import("@assistant-ui/react");
-    stubUseMessage(useMessage, {
+    const { useAuiState } = await import("@assistant-ui/react");
+    stubUseMessage(useAuiState, {
       metadata: { custom: { status: "failed" } },
       isLast: true,
       id: "msg-1",
@@ -379,8 +372,8 @@ describe("UserMessage failed state", () => {
   });
 
   it("disables Retry button and sets tooltip when ChatStatusContext is unavailable", async () => {
-    const { useMessage } = await import("@assistant-ui/react");
-    stubUseMessage(useMessage, {
+    const { useAuiState } = await import("@assistant-ui/react");
+    stubUseMessage(useAuiState, {
       metadata: { custom: { status: "failed" } },
       isLast: true,
       id: "msg-1",
@@ -435,15 +428,49 @@ describe("ThreadWelcome", () => {
     expect(screen.getByText(/just a moment/i)).toBeInTheDocument();
   });
 
-  it("renders the reload prompt when unavailable/exhausted", async () => {
-    await renderWith({ kind: "unavailable", reason: "exhausted" });
-    expect(screen.getByText(/please reload/i)).toBeInTheDocument();
+  it.each([
+    ["offline", /you're offline/i],
+    ["rejected", /waiting for a free connection/i],
+    ["upstreamDown", /waiting for the agent/i],
+    ["unreachable", /still trying to reach pinchy/i],
+  ])("renders its own message when unavailable/%s, never a reload demand", async (reason, text) => {
+    await renderWith({ kind: "unavailable", reason });
+    expect(screen.getByText(text)).toBeInTheDocument();
+    expect(screen.queryByText(/please reload/i)).not.toBeInTheDocument();
   });
 
   it("renders the image-too-large prompt when payloadRejected", async () => {
     await renderWith({ kind: "payloadRejected" });
     expect(screen.getByText(/image too large/i)).toBeInTheDocument();
     expect(screen.queryByTestId("loading-spinner")).not.toBeInTheDocument();
+  });
+});
+
+describe("Thread first-index notice (#1280)", () => {
+  it("tells whoever opens the chat that the agent's documents are still being read", async () => {
+    const { apiGet } = await import("@/lib/api-client");
+    vi.mocked(apiGet).mockImplementation(async (url: string) =>
+      url.endsWith("/knowledge/first-index")
+        ? { state: "indexing", processed: 120, total: 505 }
+        : {}
+    );
+    const { AgentIdContext } = await import("@/components/chat");
+    const { Thread } = await import("@/components/assistant-ui/thread");
+
+    // The notice sits in the footer beside the composer, which renders even
+    // while the messages are held back — so the message list (and the mock
+    // state it would need) stays out of this test.
+    render(
+      <AgentIdContext.Provider value="agent-1">
+        <Thread isReconcilingMessages />
+      </AgentIdContext.Provider>
+    );
+
+    expect(await screen.findByRole("status")).toHaveTextContent("120 of 505");
+    expect(apiGet).toHaveBeenCalledWith(
+      "/api/agents/agent-1/knowledge/first-index",
+      expect.anything()
+    );
   });
 });
 
@@ -459,8 +486,8 @@ describe("Thread reconciling state", () => {
 
 describe("AssistantMessage retryable error bubble", () => {
   it("shows Retry button on last assistant error bubble with retryable: true", async () => {
-    const { useMessage } = await import("@assistant-ui/react");
-    stubUseMessage(useMessage, {
+    const { useAuiState } = await import("@assistant-ui/react");
+    stubUseMessage(useAuiState, {
       metadata: { custom: { error: { disconnected: true }, retryable: true } },
       isLast: true,
       id: "msg-err-1",
@@ -473,8 +500,8 @@ describe("AssistantMessage retryable error bubble", () => {
   });
 
   it("does NOT show Retry button on non-last assistant error bubble", async () => {
-    const { useMessage } = await import("@assistant-ui/react");
-    stubUseMessage(useMessage, {
+    const { useAuiState } = await import("@assistant-ui/react");
+    stubUseMessage(useAuiState, {
       metadata: { custom: { error: { disconnected: true }, retryable: true } },
       isLast: false,
       id: "msg-err-2",
@@ -487,8 +514,8 @@ describe("AssistantMessage retryable error bubble", () => {
   });
 
   it("disables Retry button when ChatStatusContext is responding", async () => {
-    const { useMessage } = await import("@assistant-ui/react");
-    stubUseMessage(useMessage, {
+    const { useAuiState } = await import("@assistant-ui/react");
+    stubUseMessage(useAuiState, {
       metadata: { custom: { error: { disconnected: true }, retryable: true } },
       isLast: true,
       id: "msg-err-3",
@@ -506,8 +533,8 @@ describe("AssistantMessage retryable error bubble", () => {
   });
 
   it("gates the live Retry behind a duplicate-write confirm when the error has sideEffects", async () => {
-    const { useMessage } = await import("@assistant-ui/react");
-    stubUseMessage(useMessage, {
+    const { useAuiState } = await import("@assistant-ui/react");
+    stubUseMessage(useAuiState, {
       metadata: {
         custom: {
           error: { providerError: "rate limit", agentName: "Penny", sideEffects: true },
@@ -538,8 +565,8 @@ describe("AssistantMessage retryable error bubble", () => {
   });
 
   it("retries directly (no confirm) when the error has no sideEffects", async () => {
-    const { useMessage } = await import("@assistant-ui/react");
-    stubUseMessage(useMessage, {
+    const { useAuiState } = await import("@assistant-ui/react");
+    stubUseMessage(useAuiState, {
       metadata: {
         custom: {
           error: { providerError: "rate limit", agentName: "Penny" },
@@ -550,23 +577,107 @@ describe("AssistantMessage retryable error bubble", () => {
       id: "msg-err-nose",
     });
 
+    // The gate is re-checked at click time (#1013), so this needs a real agent
+    // in context and a server that answers "no tool ran". Without the provider
+    // the component takes its no-agent shortcut and the test would pass while
+    // proving nothing about the read-only case.
+    const { apiGet } = await import("@/lib/api-client");
+    const gate = holdResults();
+    vi.mocked(apiGet).mockImplementation(() => gate.resolveWith({ sideEffects: false }));
+
     const mockRetryContinue = vi.fn();
-    const { RetryContinueContext } = await import("@/components/chat");
+    const { RetryContinueContext, AgentIdContext } = await import("@/components/chat");
     const { AssistantMessage } = await import("@/components/assistant-ui/thread");
     render(
-      <RetryContinueContext.Provider value={mockRetryContinue}>
-        <AssistantMessage />
-      </RetryContinueContext.Provider>
+      <AgentIdContext.Provider value="agent-1">
+        <RetryContinueContext.Provider value={mockRetryContinue}>
+          <AssistantMessage />
+        </RetryContinueContext.Provider>
+      </AgentIdContext.Provider>
     );
 
     fireEvent.click(screen.getByRole("button", { name: /^retry$/i }));
+    // The retry fires inside the gate's handler, before React has committed
+    // what that handler set — so wait until the gate's answer is fully applied.
+    await gate.release();
     expect(mockRetryContinue).toHaveBeenCalledTimes(1);
+    expect(apiGet).toHaveBeenCalledWith("/api/agents/agent-1/retry-gate");
     expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument();
   });
 
+  it("gates the live Retry when the frame said no but the server knows better (#1013)", async () => {
+    // The failure that made this a bug: OpenClaw fires `after_tool_call`
+    // without awaiting it, so the frame's flag was derived before the audit row
+    // landed. The bubble says "no tool ran" and the run had already booked.
+    const { useAuiState } = await import("@assistant-ui/react");
+    stubUseMessage(useAuiState, {
+      metadata: {
+        custom: {
+          error: { providerError: "rate limit", agentName: "Penny", sideEffects: false },
+          retryable: true,
+        },
+      },
+      isLast: true,
+      id: "msg-err-race",
+    });
+
+    const { apiGet } = await import("@/lib/api-client");
+    vi.mocked(apiGet).mockResolvedValue({ sideEffects: true });
+
+    const mockRetryContinue = vi.fn();
+    const { RetryContinueContext, AgentIdContext } = await import("@/components/chat");
+    const { AssistantMessage } = await import("@/components/assistant-ui/thread");
+    render(
+      <AgentIdContext.Provider value="agent-1">
+        <RetryContinueContext.Provider value={mockRetryContinue}>
+          <AssistantMessage />
+        </RetryContinueContext.Provider>
+      </AgentIdContext.Provider>
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: /^retry$/i }));
+
+    expect(await screen.findByRole("alertdialog")).toHaveTextContent(/duplicate/i);
+    expect(mockRetryContinue).not.toHaveBeenCalled();
+  });
+
+  it("warns rather than retrying when the gate check fails (#1013)", async () => {
+    // Fail closed: an unreachable gate is not evidence the run was read-only.
+    const { useAuiState } = await import("@assistant-ui/react");
+    stubUseMessage(useAuiState, {
+      metadata: {
+        custom: {
+          error: { providerError: "rate limit", agentName: "Penny", sideEffects: false },
+          retryable: true,
+        },
+      },
+      isLast: true,
+      id: "msg-err-gate-down",
+    });
+
+    const { apiGet } = await import("@/lib/api-client");
+    vi.mocked(apiGet).mockRejectedValue(new Error("offline"));
+
+    const mockRetryContinue = vi.fn();
+    const { RetryContinueContext, AgentIdContext } = await import("@/components/chat");
+    const { AssistantMessage } = await import("@/components/assistant-ui/thread");
+    render(
+      <AgentIdContext.Provider value="agent-1">
+        <RetryContinueContext.Provider value={mockRetryContinue}>
+          <AssistantMessage />
+        </RetryContinueContext.Provider>
+      </AgentIdContext.Provider>
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: /^retry$/i }));
+
+    expect(await screen.findByRole("alertdialog")).toBeInTheDocument();
+    expect(mockRetryContinue).not.toHaveBeenCalled();
+  });
+
   it("disables Retry button and sets tooltip when ChatStatusContext is unavailable", async () => {
-    const { useMessage } = await import("@assistant-ui/react");
-    stubUseMessage(useMessage, {
+    const { useAuiState } = await import("@assistant-ui/react");
+    stubUseMessage(useAuiState, {
       metadata: { custom: { error: { disconnected: true }, retryable: true } },
       isLast: true,
       id: "msg-err-5",
@@ -587,8 +698,8 @@ describe("AssistantMessage retryable error bubble", () => {
   });
 
   it("calls onRetryContinue when Retry is clicked", async () => {
-    const { useMessage } = await import("@assistant-ui/react");
-    stubUseMessage(useMessage, {
+    const { useAuiState } = await import("@assistant-ui/react");
+    stubUseMessage(useAuiState, {
       metadata: { custom: { error: { disconnected: true }, retryable: true } },
       isLast: true,
       id: "msg-err-4",
@@ -827,6 +938,59 @@ describe("Composer no longer gates attachments client-side", () => {
   });
 });
 
+// Autofocus is a desktop convenience and a mobile annoyance: on a touch device
+// it forces the on-screen keyboard open the moment a chat is opened, before the
+// user has decided to type — which is what made the composer disappear behind
+// the keyboard in #955, share attachment and all. Gate it on a pointing device.
+describe("Composer autofocus is pointer-gated (#955)", () => {
+  const realMatchMedia = window.matchMedia;
+
+  // Matches the EXACT query, not a substring: `(any-pointer: fine)` contains
+  // `pointer: fine`, and that one is a different gate — it matches a phone with
+  // a stylus, i.e. precisely the device this is supposed to spare. A loose
+  // stub would let that swap through green.
+  function stubPointer(fine: boolean) {
+    window.matchMedia = vi.fn().mockImplementation((query: string) => ({
+      matches: query === "(pointer: fine)" ? fine : false,
+      media: query,
+      onchange: null,
+      addListener: vi.fn(),
+      removeListener: vi.fn(),
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+      dispatchEvent: vi.fn(),
+    })) as unknown as typeof window.matchMedia;
+  }
+
+  afterEach(() => {
+    window.matchMedia = realMatchMedia;
+  });
+
+  async function renderComposer() {
+    const { ChatStatusContext } = await import("@/components/chat");
+    const { Composer } = await import("@/components/assistant-ui/thread");
+    return render(
+      <ChatStatusContext.Provider value={{ kind: "ready" }}>
+        <Composer />
+      </ChatStatusContext.Provider>
+    );
+  }
+
+  it("focuses the input on a device with a fine pointer", async () => {
+    stubPointer(true);
+    await renderComposer();
+
+    expect(screen.getByRole("textbox")).toHaveFocus();
+  });
+
+  it("leaves the input unfocused on a touch device, so the keyboard stays closed", async () => {
+    stubPointer(false);
+    await renderComposer();
+
+    expect(screen.getByRole("textbox")).not.toHaveFocus();
+  });
+});
+
 // assistant-ui unmounts the action bar rather than hiding it, and mounts it in
 // flow on the LAST message only (autohide="not-last"). The footer row therefore
 // has to reserve the bar's height, or a message is 8px taller while it is last
@@ -839,8 +1003,8 @@ describe("Composer no longer gates attachments client-side", () => {
 // messages in Chromium.
 describe("AssistantMessage footer height", () => {
   it("keeps the min-h-6 row that reserves the action bar's height", async () => {
-    const { useMessage } = await import("@assistant-ui/react");
-    stubUseMessage(useMessage, {
+    const { useAuiState } = await import("@assistant-ui/react");
+    stubUseMessage(useAuiState, {
       metadata: { custom: { timestamp: "2026-07-15T09:39:00.000Z" } },
       isLast: false,
       id: "msg-footer-1",

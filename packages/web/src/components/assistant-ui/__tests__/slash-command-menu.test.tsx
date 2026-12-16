@@ -1,3 +1,4 @@
+// @vitest-environment jsdom
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import { render, act, fireEvent, within } from "@testing-library/react";
 import {
@@ -32,9 +33,22 @@ function makeFakeRuntime(initial = "") {
 
 let fakeRuntime: ReturnType<typeof makeFakeRuntime>;
 
-vi.mock("@assistant-ui/react", () => ({
-  useComposerRuntime: () => fakeRuntime,
-}));
+vi.mock("@assistant-ui/react", async () => {
+  const { useSyncExternalStore } = await import("react");
+  return {
+    useAui: () => ({ composer: fakeRuntime }),
+    // Re-renders on composer changes like the real hook: the selector sees the
+    // live composer state under `optional.composer`.
+    useAuiState: (selector: (s: unknown) => unknown) =>
+      selector({
+        optional: {
+          composer: {
+            text: useSyncExternalStore(fakeRuntime.subscribe, () => fakeRuntime.getState().text),
+          },
+        },
+      }),
+  };
+});
 
 function Harness() {
   const menu = useSlashCommandMenu();
@@ -106,6 +120,13 @@ describe("SlashCommandMenu (#611)", () => {
     type("/");
     const input = getByTestId("input");
     fireEvent.keyDown(input, { key: "Enter", isComposing: true });
+    expect(fakeRuntime.send).not.toHaveBeenCalled();
+  });
+
+  it("does not hijack the keydown that ends a composition (keyCode 229, Safari)", () => {
+    const { getByTestId } = render(<Harness />);
+    type("/");
+    fireEvent.keyDown(getByTestId("input"), { key: "Enter", keyCode: 229 });
     expect(fakeRuntime.send).not.toHaveBeenCalled();
   });
 

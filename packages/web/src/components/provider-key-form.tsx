@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useEffect, useCallback } from "react";
+import { useState, useEffect, useCallback, useRef } from "react";
 import { useForm } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { z } from "zod";
@@ -11,6 +11,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Form, FormControl, FormField, FormItem, FormLabel } from "@/components/ui/form";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
+import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import {
   Lock,
   ChevronDown,
@@ -22,6 +23,7 @@ import {
   Server,
   Check,
   Star,
+  AlertTriangle,
 } from "lucide-react";
 import { ProviderLogo } from "@/components/provider-logo";
 import { useRestart } from "@/components/restart-provider";
@@ -32,9 +34,11 @@ import {
   type ProviderListItem,
 } from "@/components/openai-compatible-provider-form";
 import type { ProviderName } from "@/lib/providers";
-import { apiGet, apiPatch, apiDelete, ApiError } from "@/lib/api-client";
+import { apiGet, apiPost, apiPatch, apiDelete, ApiError, errorMessage } from "@/lib/api-client";
+import type { SetupProviderInput, DeleteProviderInput } from "@/lib/schemas/providers";
 import type { DeleteOpenAiCompatibleInput } from "@/lib/schemas/openai-compatible-provider";
 import type { SetDefaultProviderInput } from "@/lib/schemas/provider-default";
+import type { DeletionPreviewResponse } from "@/lib/schemas/provider-deletion";
 import {
   AlertDialog,
   AlertDialogAction,
@@ -192,6 +196,39 @@ function renderStepWithLink(label: string, link: { text: string; url: string }) 
 }
 
 // Providers whose default models are always vision-capable
+/**
+ * `/api/setup/provider` answers a `docs` link alongside its 400. Validate the
+ * shape defensively — a route returning partial/malformed metadata must not
+ * break the inline error, and the href must be a real http(s) URL so a
+ * compromised or buggy route can never coax the client into rendering a
+ * `javascript:` anchor. An empty label would render an icon-only click target,
+ * which is worse than no link — treat it as "no docs".
+ */
+function readErrorDocs(body: unknown): { href: string; label: string } | null {
+  const docs = (body as { docs?: { href?: unknown; label?: unknown } } | null)?.docs;
+  if (
+    docs &&
+    typeof docs.href === "string" &&
+    /^https?:\/\//i.test(docs.href) &&
+    typeof docs.label === "string" &&
+    docs.label.length > 0
+  ) {
+    return { href: docs.href, label: docs.label };
+  }
+  return null;
+}
+
+/**
+ * The `refusedReason` a `PATCH /api/settings/providers/default` 400 carries
+ * when the target's saved base URL is now refused, or `null` for any other
+ * failure.
+ */
+function refusedReasonFrom(err: unknown): string | null {
+  if (!(err instanceof ApiError) || err.status !== 400) return null;
+  const reason = (err.body as { refusedReason?: unknown } | null)?.refusedReason;
+  return typeof reason === "string" && reason.length > 0 ? reason : null;
+}
+
 const VISION_CAPABLE_PROVIDERS: ReadonlySet<ProviderName> = new Set([
   "anthropic",
   "openai",
@@ -246,6 +283,80 @@ function CornerIndicator({ state }: { state: TileState }) {
   return null;
 }
 
+/** `anthropic/claude-sonnet-4-6` → `claude-sonnet-4-6`, for display only. */
+function bareModelId(model: string): string {
+  const slash = model.indexOf("/");
+  return slash === -1 ? model : model.slice(slash + 1);
+}
+
+/**
+ * What removing a provider does to the agents pinned to it (#949).
+ *
+ * The preflight (`/api/settings/providers/deletion-preview`) determines the
+ * target, so this only renders it — the ordering policy stays server-side.
+ * Three states, deliberately:
+ *
+ * - preview not (yet) available — still loading, or the request failed: fall
+ *   back to the old, vague-but-true sentence rather than guessing a target.
+ * - no affected agents: say nothing at all. "0 agents will be moved" is noise
+ *   in a confirmation dialog.
+ * - affected agents: name the count, the target provider and its model. The
+ *   move is reversible per agent, which is why the dialog states the outcome
+ *   instead of offering a picker.
+ *
+ * And one state that overrides them: the DELETE would refuse (the last
+ * configured provider, or the last usable one because every other provider's
+ * base URL is refused). Then the dialog says why, in the DELETE's own words,
+ * and the caller keeps Remove disabled — see {@link removalRefusal}.
+ */
+function RemovalConsequence({ preview }: { preview: DeletionPreviewResponse | null }) {
+  if (!preview) {
+    return <> Any agents using its models will be switched to another configured provider.</>;
+  }
+  const refusal = removalRefusal(preview);
+  if (refusal) {
+    return <span className="mt-2 block text-destructive">{refusal}</span>;
+  }
+  const count = preview.affectedAgents.length;
+  if (count === 0 || !preview.targetModel) return null;
+  return (
+    <>
+      {" "}
+      {count} {count === 1 ? "agent" : "agents"} using its models will be moved to{" "}
+      {preview.targetProviderLabel} ({bareModelId(preview.targetModel)}). You can change each
+      agent&apos;s model afterwards.
+    </>
+  );
+}
+
+/** Why the DELETE would refuse this removal, or `null` (also for no preview yet). */
+function removalRefusal(preview: DeletionPreviewResponse | null): string | null {
+  return typeof preview?.refusal === "string" && preview.refusal ? preview.refusal : null;
+}
+
+/**
+ * Success toast copy that closes the loop for anyone who clicked through the
+ * dialog without reading it. The count comes from the DELETE response (what
+ * actually happened), the target label from the preview (what was promised) —
+ * the preflight and the DELETE agree by construction, see provider-deletion.ts.
+ */
+function removalSummary(
+  // Optional on purpose — the guard below already handles a response that
+  // omitted the count, and the typed client now surfaces that possibility
+  // instead of hiding it behind an untyped `res.json()`.
+  providerLabel: string,
+  migratedAgents: number | undefined,
+  targetLabel: string | null
+): string {
+  const removed = `${providerLabel} removed.`;
+  // `!migratedAgents` also covers a response that omitted the count — better a
+  // plain confirmation than "undefined agents moved".
+  if (!migratedAgents || !targetLabel) return removed;
+  return `${removed} ${migratedAgents} ${
+    migratedAgents === 1 ? "agent" : "agents"
+  } moved to ${targetLabel}.`;
+}
+
 interface ProviderKeyFormProps {
   onSuccess: (provider?: ProviderName) => void;
   submitLabel?: string;
@@ -253,10 +364,13 @@ interface ProviderKeyFormProps {
   defaultProvider?: string | null;
   onDirtyChange?: (isDirty: boolean) => void;
   /**
-   * Called after a successful save. Receives the provider name and whether
-   * the provider's default models include vision capability.
+   * Called after a successful save. Receives the provider name, whether the
+   * provider's default models include vision capability, and — when the save
+   * actually regenerated OpenClaw's config — the id of the agent whose arrival
+   * in OC's runtime the caller may want to wait for (#1150). Absent when
+   * nothing was pushed, i.e. when there is no reload to wait for.
    */
-  onSaved?: (provider: ProviderName, hasVision: boolean) => void;
+  onSaved?: (provider: ProviderName, hasVision: boolean, agentId?: string) => void;
   /**
    * Setup wizard only (#894): offer a "Custom provider" action below the
    * built-in tiles that swaps in the multi-field custom provider form. Off by
@@ -308,6 +422,10 @@ export function ProviderKeyForm({
   );
   const [settingDefault, setSettingDefault] = useState(false);
   const [deletingCustom, setDeletingCustom] = useState(false);
+  // #949 — what the pending removal would do, fetched when a removal dialog
+  // opens. Null while loading and after a failed preflight, which renders the
+  // generic consequence sentence instead of an invented target.
+  const [deletionPreview, setDeletionPreview] = useState<DeletionPreviewResponse | null>(null);
   const [loading, setLoading] = useState(false);
   const [guideOpen, setGuideOpen] = useState(false);
   const [removing, setRemoving] = useState(false);
@@ -354,6 +472,36 @@ export function ProviderKeyForm({
     };
   }, [fetchCustomProviders]);
 
+  // #949 — load (or clear) the removal preflight as a confirmation dialog opens
+  // or closes. Read-only, and deliberately non-blocking: on failure the dialog
+  // keeps the generic sentence rather than blocking a removal on a preview.
+  //
+  // Every open/close bumps the request id, and only the newest request may
+  // commit. A response that outlived its dialog belongs to a provider the admin
+  // has since left, and showing it would state one provider's consequence in
+  // another provider's dialog — the same confidently-wrong outcome this whole
+  // preflight exists to prevent, arriving over the network rather than through
+  // a second copy of the ordering policy.
+  const previewRequestId = useRef(0);
+  const handleRemovalDialogOpenChange = useCallback((open: boolean, nameOrSlug: string) => {
+    const requestId = ++previewRequestId.current;
+    setDeletionPreview(null);
+    if (!open) return;
+    void (async () => {
+      try {
+        const data = await apiGet<DeletionPreviewResponse>(
+          `/api/settings/providers/deletion-preview?provider=${encodeURIComponent(nameOrSlug)}`
+        );
+        if (previewRequestId.current !== requestId) return;
+        // Only a well-formed preview may replace the generic sentence — a
+        // partial body must not make the dialog state a wrong consequence.
+        if (Array.isArray(data?.affectedAgents)) setDeletionPreview(data);
+      } catch {
+        // Keep the generic consequence sentence.
+      }
+    })();
+  }, []);
+
   // Settings-only: flip `default_provider` to a built-in name or a custom
   // slug. Shared by both the built-in panel's and the custom panel's
   // "Set as default" button.
@@ -368,7 +516,19 @@ export function ProviderKeyForm({
       toast.success("Default provider updated.");
       onSuccess();
     } catch (e) {
-      toast.error(e instanceof ApiError ? e.message : "Could not set the default provider.");
+      // The server refuses a custom provider whose saved base URL is now
+      // refused (the list was loaded before it was). That is the same
+      // permanent state the "Not in use" notice describes, so show it there
+      // — inline and persistent — rather than as a toast.
+      const refusedReason = refusedReasonFrom(e);
+      if (refusedReason !== null) {
+        const markRefused = (row: ProviderListItem) =>
+          row.slug === target ? { ...row, refusedReason } : row;
+        setSelectedCustomProvider((current) => (current ? markRefused(current) : current));
+        setCustomProviders((rows) => rows.map(markRefused));
+        return;
+      }
+      toast.error(errorMessage(e, "Could not set the default provider."));
     } finally {
       setSettingDefault(false);
     }
@@ -380,16 +540,22 @@ export function ProviderKeyForm({
     setDeletingCustom(true);
     try {
       const body: DeleteOpenAiCompatibleInput = { id: target.id };
-      await apiDelete<{ ok: true }, DeleteOpenAiCompatibleInput>(
-        "/api/settings/providers/openai-compatible",
-        body
+      const result = await apiDelete<
+        { ok: true; migratedAgents: number },
+        DeleteOpenAiCompatibleInput
+      >("/api/settings/providers/openai-compatible", body);
+      toast.success(
+        removalSummary(
+          target.displayName,
+          result.migratedAgents,
+          deletionPreview?.targetProviderLabel ?? null
+        )
       );
-      toast.success("Provider removed.");
       setSelectedCustomProvider(null);
       void fetchCustomProviders();
       onSuccess();
     } catch (e) {
-      toast.error(e instanceof ApiError ? e.message : "Could not remove the provider.");
+      toast.error(errorMessage(e, "Could not remove the provider."));
     } finally {
       setDeletingCustom(false);
     }
@@ -418,57 +584,16 @@ export function ProviderKeyForm({
         ? { provider, url: values.apiKey }
         : { provider, apiKey: values.apiKey };
 
-      const res = await fetch("/api/setup/provider", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(body),
-      });
-
-      if (!res.ok) {
-        // Session expired — redirect to login
-        if (res.status === 401) {
-          window.location.href = "/login";
-          return;
-        }
-        let message = "Setup failed";
-        let docs: { href: string; label: string } | null = null;
-        try {
-          const data = await res.json();
-          if (data.error) message = data.error;
-          // Validate the docs shape defensively — a route that returns
-          // partial/malformed metadata shouldn't break the inline error, and
-          // the href must be a real http(s) URL so a compromised/buggy route
-          // can never coax the client into rendering a `javascript:` anchor.
-          // An empty label would render an icon-only click target, which is
-          // worse than no link — treat it as "no docs".
-          if (
-            data.docs &&
-            typeof data.docs.href === "string" &&
-            /^https?:\/\//i.test(data.docs.href) &&
-            typeof data.docs.label === "string" &&
-            data.docs.label.length > 0
-          ) {
-            docs = { href: data.docs.href, label: data.docs.label };
-          }
-        } catch {
-          // response body was not JSON; use default message
-        }
-        setErrorDocs(docs);
-        throw new Error(message);
-      }
+      const data = await apiPost<{ warning?: string; agentId?: string }, SetupProviderInput>(
+        "/api/setup/provider",
+        body
+      );
 
       // #880 — the route persists the key even when applying it to the OC
       // runtime fails, and returns a non-blocking `warning` instead of a 500.
       // Surface it as a warning toast so the save still reads as successful.
-      let warning: string | undefined;
-      try {
-        const data = await res.json();
-        if (typeof data?.warning === "string" && data.warning.length > 0) {
-          warning = data.warning;
-        }
-      } catch {
-        // No/!JSON body — treat as a plain success.
-      }
+      const warning =
+        typeof data?.warning === "string" && data.warning.length > 0 ? data.warning : undefined;
 
       setValidationStatus("success");
       form.reset();
@@ -478,12 +603,23 @@ export function ProviderKeyForm({
         toast.success(isUrlProvider ? "URL saved" : "API key saved");
       }
       triggerRestart();
-      onSaved?.(provider, VISION_CAPABLE_PROVIDERS.has(provider));
+      onSaved?.(
+        provider,
+        VISION_CAPABLE_PROVIDERS.has(provider),
+        typeof data?.agentId === "string" ? data.agentId : undefined
+      );
       onSuccess(provider);
     } catch (err) {
-      const message = err instanceof Error ? err.message : "Setup failed";
+      // Session expired — redirect to login rather than showing an inline error.
+      if (err instanceof ApiError && err.status === 401) {
+        window.location.href = "/login";
+        return;
+      }
+      setErrorDocs(err instanceof ApiError ? readErrorDocs(err.body) : null);
+      // Not `err.message`: this catch now also sees a network TypeError, whose
+      // message ("Failed to fetch") is an internal string, not error copy.
       setValidationStatus("error");
-      setError(message);
+      setError(errorMessage(err, "Setup failed"));
     } finally {
       setLoading(false);
     }
@@ -582,6 +718,12 @@ export function ProviderKeyForm({
                     <Server className="size-3.5" />
                   </span>
                   <span className="truncate max-w-full">{tile.row.displayName}</span>
+                  {tile.row.refusedReason && (
+                    <span className="flex items-center gap-1 text-xs font-medium text-amber-700 dark:text-amber-400">
+                      <AlertTriangle aria-hidden="true" className="size-3" />
+                      Not in use
+                    </span>
+                  )}
                 </button>
               )
             )}
@@ -671,6 +813,20 @@ export function ProviderKeyForm({
 
         {manageCustomProviders && selectedCustomProvider && (
           <div className="space-y-4">
+            {/* Persistent, not a toast: the provider stays unusable in the runtime
+                config until the URL changes, so the notice stays as long. */}
+            {selectedCustomProvider.refusedReason && (
+              <Alert>
+                <AlertTriangle className="text-amber-600 dark:text-amber-400" />
+                <AlertTitle>Not in use</AlertTitle>
+                <AlertDescription>
+                  <p>
+                    Its base URL is now refused. {selectedCustomProvider.refusedReason} Change the
+                    URL to use it again.
+                  </p>
+                </AlertDescription>
+              </Alert>
+            )}
             <OpenAiCompatibleProviderForm
               key={selectedCustomProvider.id}
               provider={selectedCustomProvider}
@@ -681,19 +837,26 @@ export function ProviderKeyForm({
               }}
               onCancel={() => setSelectedCustomProvider(null)}
             />
-            {defaultProvider !== selectedCustomProvider.slug && (
-              <Button
-                type="button"
-                variant="outline"
-                className="w-full"
-                disabled={settingDefault}
-                onClick={() => handleSetDefault(selectedCustomProvider.slug)}
-              >
-                <Star className="size-4 fill-muted-foreground text-muted-foreground" />
-                {settingDefault ? "Setting as default..." : "Set as default"}
-              </Button>
-            )}
-            <AlertDialog>
+            {/* A refused provider can't be the default (the server says no
+                too), so there is nothing to offer while the notice is up. */}
+            {defaultProvider !== selectedCustomProvider.slug &&
+              !selectedCustomProvider.refusedReason && (
+                <Button
+                  type="button"
+                  variant="outline"
+                  className="w-full"
+                  disabled={settingDefault}
+                  onClick={() => handleSetDefault(selectedCustomProvider.slug)}
+                >
+                  <Star className="size-4 fill-muted-foreground text-muted-foreground" />
+                  {settingDefault ? "Setting as default..." : "Set as default"}
+                </Button>
+              )}
+            <AlertDialog
+              onOpenChange={(open) =>
+                handleRemovalDialogOpenChange(open, selectedCustomProvider.slug)
+              }
+            >
               <AlertDialogTrigger asChild>
                 <Button
                   type="button"
@@ -708,15 +871,15 @@ export function ProviderKeyForm({
                 <AlertDialogHeader>
                   <AlertDialogTitle>Remove provider?</AlertDialogTitle>
                   <AlertDialogDescription>
-                    This removes {selectedCustomProvider.displayName}. Any agents using its models
-                    will be switched to another configured provider.
+                    Removes {selectedCustomProvider.displayName}.
+                    <RemovalConsequence preview={deletionPreview} />
                   </AlertDialogDescription>
                 </AlertDialogHeader>
                 <AlertDialogFooter>
                   <AlertDialogCancel disabled={deletingCustom}>Cancel</AlertDialogCancel>
                   <AlertDialogAction
                     variant="destructive"
-                    disabled={deletingCustom}
+                    disabled={deletingCustom || removalRefusal(deletionPreview) !== null}
                     onClick={() => handleDeleteCustomProvider(selectedCustomProvider)}
                   >
                     {deletingCustom ? "Removing..." : "Remove"}
@@ -810,7 +973,7 @@ export function ProviderKeyForm({
                       <li key={step.label}>
                         {step.link ? renderStepWithLink(step.label, step.link) : step.label}
                         {step.optional && (
-                          <span className="text-xs text-muted-foreground/60"> (optional)</span>
+                          <span className="text-xs text-muted-foreground"> (optional)</span>
                         )}
                       </li>
                     ))}
@@ -851,7 +1014,7 @@ export function ProviderKeyForm({
             )}
 
             {configuredProviders && isConfigured && (
-              <AlertDialog>
+              <AlertDialog onOpenChange={(open) => handleRemovalDialogOpenChange(open, provider)}>
                 <AlertDialogTrigger asChild>
                   <Button
                     type="button"
@@ -868,27 +1031,29 @@ export function ProviderKeyForm({
                       {isUrlProvider ? "Remove URL?" : "Remove API key?"}
                     </AlertDialogTitle>
                     <AlertDialogDescription>
-                      This will remove your {provider ? PROVIDERS[provider].name : ""}{" "}
-                      {isUrlProvider ? "URL" : "API key"}. If this is the active provider, agents
-                      will be switched to another configured provider.
+                      Removes your {PROVIDERS[provider].name} {isUrlProvider ? "URL" : "API key"}.
+                      <RemovalConsequence preview={deletionPreview} />
                     </AlertDialogDescription>
                   </AlertDialogHeader>
                   <AlertDialogFooter>
                     <AlertDialogCancel>Cancel</AlertDialogCancel>
                     <AlertDialogAction
                       variant="destructive"
+                      disabled={removalRefusal(deletionPreview) !== null}
                       onClick={async () => {
                         setRemoving(true);
                         try {
-                          const res = await fetch("/api/settings/providers", {
-                            method: "DELETE",
-                            headers: { "Content-Type": "application/json" },
-                            body: JSON.stringify({ provider }),
-                          });
-                          if (!res.ok) {
-                            const data = await res.json();
-                            throw new Error(data.error || "Failed to remove key");
-                          }
+                          const data = await apiDelete<
+                            { migratedAgents?: number },
+                            DeleteProviderInput
+                          >("/api/settings/providers", { provider });
+                          toast.success(
+                            removalSummary(
+                              PROVIDERS[provider].name,
+                              data.migratedAgents,
+                              deletionPreview?.targetProviderLabel ?? null
+                            )
+                          );
                           triggerRestart();
                           onSuccess(provider!);
                         } catch (err) {

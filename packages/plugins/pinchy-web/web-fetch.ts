@@ -3,6 +3,7 @@ import { parseHTML } from "linkedom";
 import dns from "node:dns/promises";
 import net from "node:net";
 import { Agent, fetch as undiciFetch } from "undici";
+import { classifyIpAddress } from "./ip-address.js";
 
 export interface WebFetchConfig {
   allowedDomains?: string[];
@@ -10,44 +11,22 @@ export interface WebFetchConfig {
   maxChars?: number;
 }
 
-const PRIVATE_IP_PATTERNS = [
-  /^127\./,
-  /^10\./,
-  /^172\.(1[6-9]|2\d|3[01])\./,
-  /^192\.168\./,
-  /^169\.254\./,
-  /^0\./,
-  /^::1$/,
-  /^fc00:/i,
-  /^fe80:/i,
-];
-
 // Allow up to 5 redirect hops beyond the initial request (6 HTTP calls total).
 const MAX_REDIRECT_HOPS = 5;
 const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);
 
-// Detect IPv4-mapped IPv6 addresses (::ffff:0:0/96) and return the embedded
-// IPv4 in dotted-quad form. A known SSRF-bypass vector if we only match
-// IPv4 patterns against IPv4-shaped strings.
+// One classifier for every address this file looks at, shared with the web
+// app's own SSRF guards (see ip-address.ts for why it lives here). It unwraps
+// IPv4-mapped, IPv4-compatible, NAT64 and 6to4 forms and knows the
+// special-purpose ranges (CGNAT, benchmarking, multicast, ...), so this file
+// no longer keeps a regex list of its own to fall behind.
 //
-// Two forms exist in the wild:
-//   * Mixed:  ::ffff:127.0.0.1            (RFC 4291 §2.5.5 alternate form)
-//   * Hex:    ::ffff:7f00:1               (Node's URL parser canonicalises to this)
-function unwrapIPv4Mapped(ip: string): string | null {
-  const mixed = /^::ffff:(\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3})$/i.exec(ip);
-  if (mixed) return mixed[1];
-  const hex = /^::ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})$/i.exec(ip);
-  if (hex) {
-    const high = parseInt(hex[1], 16);
-    const low = parseInt(hex[2], 16);
-    return `${(high >> 8) & 0xff}.${high & 0xff}.${(low >> 8) & 0xff}.${low & 0xff}`;
-  }
-  return null;
-}
-
+// web_fetch has no opt-in for internal networks: anything that is not
+// "public" is refused. An address the classifier cannot parse is refused too:
+// every caller passes a DNS answer or a net.isIP-validated literal, so that
+// can only be input we do not understand, and a guard fails closed.
 function isPrivateIp(ip: string): boolean {
-  const target = unwrapIPv4Mapped(ip) ?? ip;
-  return PRIVATE_IP_PATTERNS.some((pattern) => pattern.test(target));
+  return classifyIpAddress(ip) !== "public";
 }
 
 type ResolvedHost =
@@ -77,13 +56,32 @@ async function resolveHost(hostname: string): Promise<ResolvedHost> {
     dns.resolve6(hostname).catch(() => [] as string[]),
   ]);
   const all = [...ipv4s, ...ipv6s];
-  if (all.length === 0) return { kind: "unresolvable" };
   // Reject if ANY returned record is private — DNS servers controlled by an
   // attacker could mix public and private addresses to slip past a "first
   // address only" check.
-  if (all.some(isPrivateIp)) return { kind: "private" };
-  if (ipv4s[0]) return { kind: "resolved", address: ipv4s[0], family: 4 };
-  if (ipv6s[0]) return { kind: "resolved", address: ipv6s[0], family: 6 };
+  if (all.length > 0) {
+    if (all.some(isPrivateIp)) return { kind: "private" };
+    if (ipv4s[0]) return { kind: "resolved", address: ipv4s[0], family: 4 };
+    if (ipv6s[0]) return { kind: "resolved", address: ipv6s[0], family: 6 };
+  }
+
+  // resolve4/resolve6 ask DNS servers and nothing else. The fetch below
+  // resolves through dns.lookup, which ALSO consults /etc/hosts — so a name
+  // that exists only there was reported "unresolvable" here and then
+  // connected perfectly well down there, unpinned and never classified.
+  // That is not hypothetical: this stack adds `ollama.local:host-gateway`
+  // to its own containers via compose `extra_hosts`, which makes the docker
+  // host reachable from a tool an agent invokes on model instruction.
+  //
+  // So ask the resolver the request will actually use before concluding
+  // anything.
+  const viaLookup = await dns.lookup(hostname, { all: true }).catch(() => []);
+  if (viaLookup.length > 0) {
+    if (viaLookup.some((entry) => isPrivateIp(entry.address))) return { kind: "private" };
+    const first = viaLookup[0];
+    return { kind: "resolved", address: first.address, family: first.family === 6 ? 6 : 4 };
+  }
+
   return { kind: "unresolvable" };
 }
 
@@ -144,7 +142,17 @@ function normalizeHostname(hostname: string): string {
   return hostname.toLowerCase().replace(/\.$/, "");
 }
 
-function checkDomainAllowed(
+// Returns a human-readable reason when `hostname` is NOT allowed, and null when
+// it is — so the truthy branch is the *denial* branch, the opposite of how a
+// name like `checkDomainAllowed` reads. Named for what it returns now that
+// brave-search.ts shares it: an inverted read of a security gate is the
+// expensive kind of typo, and a second call site doubles the chance of one.
+//
+// brave-search.ts post-filters search results by hostname against the same
+// allowedDomains/excludedDomains config, because the `site:` operator
+// concatenated into the search query is only a best-effort hint to Brave, not
+// enforcement — see the comment in braveSearch().
+export function domainDenialReason(
   hostname: string,
   config: Pick<WebFetchConfig, "allowedDomains" | "excludedDomains">
 ): string | null {
@@ -313,7 +321,7 @@ export async function webFetch(
 
   // Domain filtering
   const hostname = parsed.hostname;
-  const domainError = checkDomainAllowed(hostname, config);
+  const domainError = domainDenialReason(hostname, config);
   if (domainError) {
     return { content: domainError, isError: true };
   }
@@ -328,6 +336,13 @@ export async function webFetch(
       content: `Access to private network addresses is not allowed.`,
       isError: true,
     };
+  }
+  if (resolved.kind === "unresolvable") {
+    // Refuse rather than continue with no pinned address. A name neither DNS
+    // nor dns.lookup can answer is one the fetch cannot reach either, so this
+    // forfeits nothing — while continuing meant handing resolution back to
+    // undici with the guard's conclusion thrown away.
+    return { content: `Could not resolve host: ${hostname}`, isError: true };
   }
 
   const maxChars = config.maxChars ?? 50000;
@@ -358,7 +373,7 @@ export async function webFetch(
       }
 
       // Domain filtering on redirect target
-      const redirectDomainError = checkDomainAllowed(redirectUrl.hostname, config);
+      const redirectDomainError = domainDenialReason(redirectUrl.hostname, config);
       if (redirectDomainError) {
         return { content: redirectDomainError, isError: true };
       }
@@ -368,6 +383,17 @@ export async function webFetch(
       if (redirectResolved.kind === "private") {
         return {
           content: `Access to private network addresses is not allowed.`,
+          isError: true,
+        };
+      }
+      if (redirectResolved.kind === "unresolvable") {
+        // Same rule as the initial URL above, and the easier half to reach:
+        // that one can be domain-filtered, this Location is chosen by whoever
+        // answered. Continuing dropped the dispatcher and let undici resolve
+        // the hop itself — the guard's conclusion thrown away at exactly the
+        // point it was re-derived.
+        return {
+          content: `Could not resolve host: ${redirectUrl.hostname}`,
           isError: true,
         };
       }

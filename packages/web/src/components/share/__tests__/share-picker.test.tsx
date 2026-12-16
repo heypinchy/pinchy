@@ -1,3 +1,4 @@
+// @vitest-environment jsdom
 import { render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -119,6 +120,17 @@ describe("SharePicker", () => {
 
     expect(await screen.findByText(/nothing to share/i)).toBeInTheDocument();
     expect(screen.getByRole("link", { name: /back to your agents/i })).toBeInTheDocument();
+  });
+
+  // The primary orange is 2.78:1 on white; link text needs 4.5:1.
+  it("writes the empty state's link in the accent orange", async () => {
+    readSharedPayload.mockResolvedValue(null);
+
+    render(<SharePicker agents={agents} />);
+
+    const link = await screen.findByRole("link", { name: /back to your agents/i });
+    expect(link).toHaveClass("text-primary-accent");
+    expect(link).not.toHaveClass("text-primary");
   });
 
   it("shows the shared file's name when a file payload is present", async () => {

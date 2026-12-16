@@ -1,3 +1,4 @@
+// @vitest-environment jsdom
 /**
  * Unit tests for `shouldReplaceLocalWithServerHistory` — the decision
  * function that gates whole-list reconcile on the history frame after a
@@ -130,6 +131,30 @@ describe("shouldReplaceLocalWithServerHistory", () => {
       shouldReplaceLocalWithServerHistory(
         [user("failed to send", "failed")],
         [user("old"), assistant("old reply")],
+        true
+      )
+    ).toBe(false);
+  });
+
+  // A turn that failed leaves no assistant message in OpenClaw's history (2026.12
+  // records it as a `custom` entry, which the server filters out), so a list
+  // rebuilt from history ends on a user turn that carries no delivery status.
+  // Another device's next message must still be adopted.
+  it("adopts a longer server history when the list ends on a user turn that came from history", () => {
+    expect(
+      shouldReplaceLocalWithServerHistory(
+        [user("the failed turn")],
+        [user("the failed turn"), user("sent on the other device")],
+        true
+      )
+    ).toBe(true);
+  });
+
+  it("keeps local when a user turn from history has nothing newer on the server", () => {
+    expect(
+      shouldReplaceLocalWithServerHistory(
+        [user("the failed turn")],
+        [user("the failed turn")],
         true
       )
     ).toBe(false);

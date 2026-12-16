@@ -68,12 +68,22 @@ test.describe("upload and send — happy path", () => {
     await input.fill("What does this document say?");
     await page.keyboard.press("Enter");
 
-    // ── 7. Wait for the fake Ollama response to appear ────────────────────────
-    // .first() — the response may briefly render twice (streamed chunk + history
-    // reconcile) before the canonical version settles. Strict-mode locator
-    // matchers fail on >1 match; `.first()` is consistent with the same
-    // assertion in agent-chat.spec.ts.
-    await expect(page.getByText(FAKE_OLLAMA_RESPONSE).first()).toBeVisible({ timeout: 30000 });
+    // ── 7. Wait for the fake Ollama response to THIS message ──────────────────
+    // Every integration spec shares one session, so replies with the same text
+    // are already on screen from earlier specs: matching the text anywhere
+    // passes before this turn has even started, and the next test then presses
+    // Enter while the run is still active — which sends nothing. So the newest
+    // bubble has to be the reply that follows our own message.
+    await expect(page.locator('[data-role="user"]').last()).toContainText(
+      "What does this document say?",
+      { timeout: 10000 }
+    );
+    const newestBubble = page.locator('[data-role="user"], [data-role="assistant"]').last();
+    await expect(newestBubble).toHaveAttribute("data-role", "assistant", { timeout: 30000 });
+    await expect(newestBubble).toContainText(FAKE_OLLAMA_RESPONSE, { timeout: 30000 });
+    await expect(page.getByRole("button", { name: "Stop generating" })).toBeHidden({
+      timeout: 30000,
+    });
 
     // ── 8. Assert the user message contains the filename ─────────────────────
     // After send the composer chip disappears and the message bubble renders
@@ -131,6 +141,10 @@ test.describe("upload and send — happy path", () => {
     await expect(readyChip).toBeVisible({ timeout: 20000 });
 
     await input.fill(`${FAKE_OLLAMA_PDF_ATTACHMENT_READ_TOOL_TRIGGER}: summarize the attached PDF`);
+    // Enter sends nothing while a run is active (Stop replaces Send).
+    await expect(page.getByRole("button", { name: "Send message" })).toBeEnabled({
+      timeout: 30000,
+    });
     await page.keyboard.press("Enter");
 
     // The decisive assertion: a tool.pinchy_read audit for this agent — proving

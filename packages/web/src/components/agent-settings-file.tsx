@@ -1,8 +1,10 @@
 "use client";
 
 import { useState, useEffect, useRef } from "react";
+import { appendInstructionDraft } from "@/lib/instruction-handoff";
 import { MarkdownEditor } from "@/components/markdown-editor";
 import { DocsLink } from "@/components/docs-link";
+import { EDITOR_PLACEHOLDER } from "@/lib/workspace-file-guidance";
 
 type Filename = "SOUL.md" | "AGENTS.md";
 
@@ -19,6 +21,12 @@ interface AgentSettingsFileProps {
   agentId: string;
   filename: Filename;
   content: string;
+  /**
+   * A draft carried over from chat by "Save as instruction" (#1144), appended
+   * to the editor's text but deliberately NOT to the saved baseline: the tab
+   * has to open dirty, or the user's Save would have nothing to write.
+   */
+  appendDraft?: string;
   onChange: (content: string, isDirty: boolean) => void;
 }
 
@@ -26,14 +34,27 @@ export function AgentSettingsFile({
   agentId: _agentId,
   filename,
   content: initialContent,
+  appendDraft,
   onChange,
 }: AgentSettingsFileProps) {
-  const [content, setContent] = useState(initialContent);
+  const [content, setContent] = useState(() =>
+    appendDraft ? appendInstructionDraft(initialContent, appendDraft) : initialContent
+  );
+  // The baseline is what is SAVED, never what was carried over. Folding the
+  // draft in here would make the appended text look like it had always been
+  // there, and the save would be skipped as a no-op.
   const initialRef = useRef(initialContent);
-
-  // Notify parent on mount with isDirty=false
+  // The tab stays mounted across a save, so the baseline has to follow the
+  // refetched content. Otherwise going back to the old text reads as clean.
   useEffect(() => {
-    onChange(initialRef.current, false);
+    initialRef.current = initialContent;
+  }, [initialContent]);
+
+  // Notify parent on mount — dirty exactly when a draft was carried in. The
+  // empty dep list closes over the first render's `content`, which is the
+  // state the initialiser above produced.
+  useEffect(() => {
+    onChange(content, content !== initialRef.current);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
@@ -58,7 +79,12 @@ export function AgentSettingsFile({
           </>
         )}
       </p>
-      <MarkdownEditor value={content} onChange={handleChange} />
+      <MarkdownEditor
+        label={filename === "SOUL.md" ? "Personality" : "Instructions"}
+        value={content}
+        placeholder={EDITOR_PLACEHOLDER[filename]}
+        onChange={handleChange}
+      />
     </div>
   );
 }

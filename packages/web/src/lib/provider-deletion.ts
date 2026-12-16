@@ -19,16 +19,69 @@
 import { setSetting } from "@/lib/settings";
 import { listConfiguredBuiltIns } from "@/lib/provider-count";
 import { listOpenAiCompatibleProviders } from "@/lib/openai-compatible-providers";
+import { refusedBaseUrlReasons } from "@/lib/openai-compatible-stored-url";
 import { db } from "@/db";
 import { agents } from "@/db/schema";
-import { eq } from "drizzle-orm";
+import { eq, inArray } from "drizzle-orm";
 
 /** A provider an orphaned agent can migrate onto. */
 export interface RemainingCandidate {
   /** Built-in ProviderName or custom slug — also the value written to default_provider. */
   name: string;
+  /** Human-readable name, for user-facing copy (#949). Never used for matching. */
+  label: string;
   /** The namespaced model an agent is repointed to (e.g. `anthropic/…` or `<slug>/…`). */
   defaultModel: string;
+}
+
+/** The DELETE routes' answer when nothing else is configured at all. */
+export const LAST_CONFIGURED_PROVIDER_ERROR =
+  "Cannot remove the last configured provider. Add another provider first.";
+
+/**
+ * The DELETE routes' answer when other providers are configured but none of
+ * them is usable — every remaining one is a custom provider whose base URL the
+ * SSRF guard refuses. Deleting would leave agents (and the default) nowhere to
+ * go, so the delete is refused before anything changes. The plain "last
+ * configured provider" message stays for the case with nothing else configured.
+ */
+export const LAST_USABLE_PROVIDER_ERROR =
+  "Cannot remove the last usable provider. Every other configured provider has a base URL " +
+  "that is now refused, so agents could not be moved onto it. Change one of those URLs or " +
+  "add another provider first.";
+
+/**
+ * The same refusal when the provider being removed is refused ITSELF — e.g.
+ * two custom LAN providers both refused, no built-in. "The last usable
+ * provider" would be false there: the one being removed was never usable.
+ */
+export const NO_USABLE_TARGET_FOR_REFUSED_PROVIDER_ERROR =
+  "No usable provider would remain to move this provider's agents onto. " +
+  "Add or fix another provider first.";
+
+/** `detail.reason` of the `provider_delete_refused_no_usable_target` audit. */
+export type NoUsableTargetReason = "last_usable_provider" | "provider_itself_refused";
+
+/**
+ * Which "no usable provider would remain" refusal applies, as the error both
+ * the DELETE routes and the deletion preview answer with (word for word) and
+ * the `reason` the DELETE's audit records.
+ *
+ * `removedCustom` is the custom provider being removed; a built-in passes
+ * nothing, because a built-in is never refused (buildRemainingCandidates
+ * includes every configured one). Only called on the refusal path, so the
+ * extra SSRF verdict costs nothing on an ordinary removal.
+ */
+export async function noUsableTargetRefusal(removedCustom?: {
+  slug: string;
+  baseUrl: string;
+}): Promise<{ error: string; reason: NoUsableTargetReason }> {
+  const removedIsRefused =
+    removedCustom !== undefined &&
+    (await refusedBaseUrlReasons([removedCustom])).has(removedCustom.slug);
+  return removedIsRefused
+    ? { error: NO_USABLE_TARGET_FOR_REFUSED_PROVIDER_ERROR, reason: "provider_itself_refused" }
+    : { error: LAST_USABLE_PROVIDER_ERROR, reason: "last_usable_provider" };
 }
 
 /**
@@ -38,32 +91,63 @@ export interface RemainingCandidate {
  * are single-sourced rather than byte-duplicated.
  *
  * Built-ins come first (so the all-built-ins migration path stays byte-identical
- * to before), then every custom instance. The two DELETE routes exclude the
- * just-deleted provider differently, and that is the only parameter:
+ * to before), then every custom instance whose saved base URL the SSRF guard
+ * allows. Both DELETE routes build this BEFORE they remove anything — the
+ * result is also their "is a usable provider left?" guard — so each excludes
+ * the provider it is about to delete:
  *
- * - **Built-in delete** builds candidates BEFORE removing the settings key, so
- *   the deleted built-in is still "configured" — pass `excludeBuiltInName` to
- *   skip it by name.
- * - **Custom delete** builds candidates AFTER `deleteProviderById`, so the row
- *   is already gone from `listOpenAiCompatibleProviders()` — pass nothing.
+ * - **Built-in delete** passes `excludeBuiltInName`.
+ * - **Custom delete** passes `excludeCustomId` (the route only knows the row id).
+ *
+ * A custom provider whose base URL is refused is left out: config emission
+ * points it at `REFUSED_BASE_URL` with no key (openai-compatible-stored-url.ts),
+ * so every agent moved onto it would fail, and making it `default_provider`
+ * would hand it what `PATCH /api/settings/providers/default` refuses to. The
+ * verdict is one batch call — each host looked up once, each lookup bounded by
+ * the guard's timeout, and an unresolvable name allowed (fail open), exactly as
+ * emission decides it.
  */
 export async function buildRemainingCandidates(opts?: {
   excludeBuiltInName?: string;
+  excludeCustomId?: string;
 }): Promise<RemainingCandidate[]> {
-  const excludeBuiltInName = opts?.excludeBuiltInName;
+  const { excludeBuiltInName, excludeCustomId } = opts ?? {};
   const candidates: RemainingCandidate[] = [];
   for (const builtIn of await listConfiguredBuiltIns()) {
     if (excludeBuiltInName !== undefined && builtIn.name === excludeBuiltInName) continue;
-    candidates.push({ name: builtIn.name, defaultModel: builtIn.config.defaultModel });
+    candidates.push({
+      name: builtIn.name,
+      label: builtIn.config.name,
+      defaultModel: builtIn.config.defaultModel,
+    });
   }
-  for (const custom of await listOpenAiCompatibleProviders()) {
+  const customs = (await listOpenAiCompatibleProviders()).filter(
+    (custom) => excludeCustomId === undefined || custom.id !== excludeCustomId
+  );
+  const refused = customs.length > 0 ? await refusedBaseUrlReasons(customs) : new Map();
+  for (const custom of customs) {
+    if (refused.has(custom.slug)) continue;
     // models non-empty by create schema (.min(1))
     candidates.push({
       name: custom.slug,
+      label: custom.displayName,
       defaultModel: `${custom.slug}/${custom.models[0].id}`,
     });
   }
   return candidates;
+}
+
+/**
+ * The model prefix a built-in provider's models carry.
+ *
+ * `ollama-local` is the one provider whose settings name and model namespace
+ * differ: its models are emitted as `ollama/…`. Both the DELETE route (which
+ * migrates agents off the prefix) and the deletion preview (#949, which counts
+ * them) need this mapping, and a second copy would make the dialog promise a
+ * different set of agents than the delete moves.
+ */
+export function builtInModelPrefix(provider: string): string {
+  return provider === "ollama-local" ? "ollama/" : `${provider}/`;
 }
 
 export interface MigratedAgent {
@@ -87,8 +171,8 @@ export interface MigrationResult {
  * `remainingCandidates` MUST already exclude the deleted provider and be ordered
  * built-ins-first (Task 8): the first element wins as the migration target, so
  * the ordering is the policy. With no remaining candidate nothing is migrated
- * and no default is reassigned (the last-provider guard upstream prevents this
- * from stranding agents in practice).
+ * and no default is reassigned — both DELETE routes refuse that case up front
+ * ({@link noUsableTargetRefusal}), so it does not strand agents in practice.
  */
 export async function migrateAgentsOffDeletedProvider(opts: {
   deletedPrefix: string;
@@ -128,6 +212,54 @@ export async function migrateAgentsOffDeletedProvider(opts: {
 }
 
 /**
+ * Read-only twin of `migrateAgentsOffDeletedProvider` (#949): what removing
+ * `providerName` WOULD do, so the confirmation dialog can name the target
+ * instead of saying "another configured provider".
+ *
+ * It answers with the same two facts the migration acts on — the first
+ * remaining candidate, and the agents matching the deleted prefix — by calling
+ * the very same `buildRemainingCandidates()`. That shared call is the point:
+ * any client-side re-derivation of the built-ins-first ordering would drift and
+ * make the dialog promise a target the DELETE doesn't use.
+ *
+ * Unlike the two DELETE routes, this runs while the provider still exists, so
+ * it excludes it from its own candidate set by NAME afterwards — which covers
+ * both flavours, since `RemainingCandidate.name` is the built-in name for
+ * built-ins and the slug for custom instances. That one exclusion can stand in
+ * for the DELETEs' two only because the namespaces are disjoint:
+ * `RESERVED_PROVIDER_SLUGS` (openai-compatible-slug.ts) keeps a custom slug
+ * from ever equalling a built-in name, so no candidate is dropped by accident.
+ * Its "reserves every built-in provider name" test guards that.
+ *
+ * With no remaining candidate the migration moves nothing, so neither does the
+ * preview: `affectedAgents` stays empty rather than promising a move that would
+ * not happen (the DELETE refuses that case anyway). A custom provider whose
+ * base URL is refused is never the target, for the same reason it is never the
+ * migration's.
+ */
+export async function previewProviderDeletion(opts: {
+  providerName: string;
+  deletedPrefix: string;
+}): Promise<{
+  target: RemainingCandidate | null;
+  affectedAgents: { id: string; name: string }[];
+}> {
+  const { providerName, deletedPrefix } = opts;
+
+  const candidates = await buildRemainingCandidates();
+  const target = candidates.find((candidate) => candidate.name !== providerName) ?? null;
+  if (!target) return { target: null, affectedAgents: [] };
+
+  const allAgents = await db.query.agents.findMany();
+  return {
+    target,
+    affectedAgents: allAgents
+      .filter((agent) => agent.model?.startsWith(deletedPrefix))
+      .map((agent) => ({ id: agent.id, name: agent.name })),
+  };
+}
+
+/**
  * Repoint every agent pinned to a model of `slug` that is NO LONGER in the
  * provider's model set onto the provider's first remaining model.
  *
@@ -157,7 +289,6 @@ export async function repointAgentsOffRemovedModels(opts: {
   const allAgents = await db.query.agents.findMany();
   for (const agent of allAgents) {
     if (agent.model?.startsWith(prefix) && !kept.has(agent.model)) {
-      await db.update(agents).set({ model: fallback }).where(eq(agents.id, agent.id));
       migrated.push({
         id: agent.id,
         name: agent.name,
@@ -166,6 +297,20 @@ export async function repointAgentsOffRemovedModels(opts: {
       });
     }
   }
+
+  // Single batched UPDATE instead of one per affected agent.
+  if (migrated.length > 0) {
+    await db
+      .update(agents)
+      .set({ model: fallback })
+      .where(
+        inArray(
+          agents.id,
+          migrated.map((a) => a.id)
+        )
+      );
+  }
+
   return migrated;
 }
 

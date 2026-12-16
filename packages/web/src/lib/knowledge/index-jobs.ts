@@ -14,12 +14,14 @@
  *     (lib/email-workflows/ledger.ts), which this codebase already uses in
  *     place of row locks.
  */
-import { and, asc, desc, eq, inArray } from "drizzle-orm";
+import { and, asc, desc, eq, inArray, isNotNull, sql } from "drizzle-orm";
 
 import { db } from "@/db";
 import { kbIndexJobs } from "@/db/schema";
-import { KB_INDEX_JOB_ACTIVE_STATUSES } from "@/db/enums";
+import { KB_INDEX_JOB_ACTIVE_STATUSES, type KbIndexJobTrigger } from "@/db/enums";
 
+import type { FolderPlanSegment } from "./folder-plan";
+import { OFFICE_ARTIFACT_FORMAT_VERSION } from "./office-artifacts";
 import type { IngestResult } from "./types";
 
 export type KbIndexJob = typeof kbIndexJobs.$inferSelect;
@@ -33,6 +35,10 @@ export interface EnqueueIndexJobArgs {
   requestedBy: string;
   /** The agent's granted folders, already permission-narrowed by the caller. Snapshotted, never re-derived at run time. */
   paths: string[];
+  /** What started the run. Omitted means an admin asked — every caller that is not the nightly schedule. */
+  trigger?: KbIndexJobTrigger;
+  /** The nightly sweep this job belongs to. Scheduled jobs only. */
+  sweepId?: string;
 }
 
 export type EnqueueIndexJobResult =
@@ -65,6 +71,8 @@ export async function enqueueIndexJob(args: EnqueueIndexJobArgs): Promise<Enqueu
         agentName: args.agentName,
         requestedBy: args.requestedBy,
         paths: args.paths,
+        ...(args.trigger !== undefined ? { trigger: args.trigger } : {}),
+        ...(args.sweepId !== undefined ? { sweepId: args.sweepId } : {}),
       })
       .onConflictDoNothing()
       .returning();
@@ -133,12 +141,36 @@ export async function claimNextIndexJob(): Promise<KbIndexJob | null> {
  */
 export async function recordIndexJobProgress(
   jobId: string,
-  progress: { processed: number; total: number; counts: IngestResult }
+  progress: {
+    processed: number;
+    total: number;
+    processedBytes: number;
+    totalBytes: number;
+    counts: IngestResult;
+  }
 ): Promise<void> {
   await db
     .update(kbIndexJobs)
-    .set({ processed: progress.processed, total: progress.total, counts: progress.counts })
+    .set({
+      processed: progress.processed,
+      total: progress.total,
+      processedBytes: progress.processedBytes,
+      totalBytes: progress.totalBytes,
+      counts: progress.counts,
+    })
     .where(eq(kbIndexJobs.id, jobId));
+}
+
+/**
+ * Records which folder each queued file belongs to (folder-plan.ts). Called
+ * once per run, when discovery has walked every root and before the first
+ * file — the plan is what the folder status reads its expected counts from.
+ */
+export async function recordIndexJobFolderPlan(
+  jobId: string,
+  plan: FolderPlanSegment[]
+): Promise<void> {
+  await db.update(kbIndexJobs).set({ folderPlan: plan }).where(eq(kbIndexJobs.id, jobId));
 }
 
 export interface FinishIndexJobArgs {
@@ -147,9 +179,14 @@ export interface FinishIndexJobArgs {
   counts: IngestResult;
   /** Scrubbed failure summary (safeProviderError). Omitted on success. */
   error?: string;
+  /** Folders the run left as they were (unreadable, or emptied while still indexed). */
+  unavailableFolders?: number;
 }
 
-/** Moves a job to its terminal state, recording what it found. Releases the org's active-job slot. */
+/**
+ * Moves a job to its terminal state, recording what it found and the Office
+ * artifact format it converted under. Releases the org's active-job slot.
+ */
 export async function finishIndexJob(jobId: string, args: FinishIndexJobArgs): Promise<void> {
   await db
     .update(kbIndexJobs)
@@ -157,6 +194,8 @@ export async function finishIndexJob(jobId: string, args: FinishIndexJobArgs): P
       status: args.outcome,
       counts: args.counts,
       error: args.error ?? null,
+      unavailableFolders: args.unavailableFolders ?? 0,
+      artifactFormatVersion: OFFICE_ARTIFACT_FORMAT_VERSION,
       finishedAt: new Date(),
     })
     .where(eq(kbIndexJobs.id, jobId));
@@ -180,10 +219,44 @@ export async function finishIndexJob(jobId: string, args: FinishIndexJobArgs): P
 export async function requeueOrphanedIndexJobs(): Promise<number> {
   const requeued = await db
     .update(kbIndexJobs)
-    .set({ status: "pending", processed: 0, total: null, counts: null, startedAt: null })
+    .set({
+      status: "pending",
+      processed: 0,
+      total: null,
+      processedBytes: 0,
+      totalBytes: null,
+      counts: null,
+      folderPlan: null,
+      startedAt: null,
+    })
     .where(eq(kbIndexJobs.status, "running"))
     .returning({ id: kbIndexJobs.id });
   return requeued.length;
+}
+
+/**
+ * The agent's most recent job that recorded a folder plan, or null. Backs the
+ * folder status (#1386): a pending job has no plan yet, and the folder counts
+ * then come from the run before it.
+ */
+export async function getLatestPlannedIndexJobForAgent(
+  agentId: string
+): Promise<KbIndexJob | null> {
+  const [job] = await db
+    .select()
+    .from(kbIndexJobs)
+    .where(
+      and(
+        eq(kbIndexJobs.agentId, agentId),
+        isNotNull(kbIndexJobs.folderPlan),
+        // A failed run that found nothing (every root unreadable, say an
+        // unmounted share) knows less than the run before it, not more.
+        sql`not (${kbIndexJobs.status} = 'failed' and jsonb_array_length(${kbIndexJobs.folderPlan}) = 0)`
+      )
+    )
+    .orderBy(desc(kbIndexJobs.createdAt))
+    .limit(1);
+  return job ?? null;
 }
 
 /** The agent's most recent index job — running or last finished. Backs the status route. */

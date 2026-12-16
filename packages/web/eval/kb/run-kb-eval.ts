@@ -17,14 +17,18 @@
 import { mkdir, appendFile, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 
+import { describeError } from "../error-detail";
+import { KB_EVAL_CANARY_JSONL_LINE, parseEvalJsonl } from "../canary";
 import { buildScorecard } from "../../src/lib/eval/scorecard";
 import type { ScorecardEntry } from "../../src/lib/eval/scorecard";
 import type { KbRunResult, KbRunTrajectory } from "../../src/lib/eval/kb/answer-graders";
+import type { KbEvalAxis, KbRunResultRow } from "../../src/lib/eval/kb/types";
 import type { RetrievedSource } from "../../src/lib/eval/kb/attribution-graders";
 
 export {
   requireOllamaCloudApiKey,
   candidateModelsFromEnv,
+  judgeModelFromEnv,
   runsPerModelFromEnv,
   pinAgentModel,
   pinchyGet,
@@ -44,6 +48,27 @@ function assertValidLabel(label: string): void {
   }
 }
 
+/**
+ * Writes the contamination canary as a fresh file's FIRST line, once
+ * (`flag: "wx"` — an existing file is left alone). Mirrors `../run-eval.ts`'s
+ * private helper of the same name.
+ *
+ * On the writer rather than on the publish step because the canary cannot be
+ * retrofitted in the only place it matters: once a file is crawled unmarked,
+ * no later commit reaches the copy inside the training corpus. A sweep's
+ * `results/` is gitignored today and published to `data/` tomorrow, so the
+ * only moment that reliably precedes every copy of the file is the moment it
+ * is created.
+ */
+async function ensureCanaryHeader(filePath: string): Promise<void> {
+  try {
+    // eslint-disable-next-line security/detect-non-literal-fs-filename -- caller-validated label (alnum/./_/- only)
+    await writeFile(filePath, `${KB_EVAL_CANARY_JSONL_LINE}\n`, { encoding: "utf8", flag: "wx" });
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code !== "EEXIST") throw err;
+  }
+}
+
 // ── JSONL append/resume ──────────────────────────────────────────────────
 
 /**
@@ -51,10 +76,11 @@ function assertValidLabel(label: string): void {
  * completes, so a long unattended sweep never loses finished runs if it
  * crashes mid-sweep. Mirrors `../run-eval.ts`'s `appendRunResult`.
  */
-export async function appendRunResult(label: string, result: KbRunResult): Promise<void> {
+export async function appendRunResult(label: string, result: KbRunResultRow): Promise<void> {
   assertValidLabel(label);
   await mkdir(RESULTS_DIR, { recursive: true });
   const filePath = path.join(RESULTS_DIR, `${label}.jsonl`);
+  await ensureCanaryHeader(filePath);
   // eslint-disable-next-line security/detect-non-literal-fs-filename -- label validated above (alnum/./_/- only)
   await appendFile(filePath, `${JSON.stringify(result)}\n`, "utf8");
 }
@@ -75,10 +101,10 @@ export async function readExistingRuns(label: string): Promise<KbRunResult[]> {
   } catch {
     return [];
   }
-  return text
-    .split("\n")
-    .filter((line) => line.trim().length > 0)
-    .map((line) => JSON.parse(line) as KbRunResult);
+  // `parseEvalJsonl`, not a hand-rolled split: the canary header is a valid
+  // JSON line, so a naive reader turns it into a run with no `tags` and
+  // `pendingPairs`/`scorecardRuns` then trip over `undefined.includes`.
+  return parseEvalJsonl<KbRunResult>(text);
 }
 
 /**
@@ -104,21 +130,59 @@ export function scorecardRuns(runs: KbRunResult[]): KbRunResult[] {
  * invalid trials, so a setup failure becomes VISIBLE in the on-disk record
  * (and in `excludedInfraErrors`) instead of a model silently vanishing from the
  * scorecard when it never even became dispatchable.
+ *
+ * The note goes through `describeError`, not `String(err)`: for a node fetch
+ * rejection the latter yields the six words `TypeError: fetch failed` and drops
+ * the `cause` that names the endpoint. This row IS the record — the console
+ * scrolls away and no trajectory is written for a failed run — so a row that
+ * cannot distinguish a dead local stack from a dropped uplink is a row that
+ * cannot be acted on (#869).
  */
 export function infraErrorRun(
   model: string,
   goldId: string,
+  axis: KbEvalAxis,
   err: unknown,
   latencyMs: number
-): KbRunResult {
+): KbRunResultRow {
   return {
     model,
     scenario: goldId,
+    // Carried even though this row is EXCLUDED from every cell's n: the
+    // exporter groups by axis before it filters, and a row that cannot be
+    // grouped is a row that cannot be counted in `excludedInfraErrors` either
+    // — so an axis whose runs all failed on infrastructure would report as
+    // untested rather than as unmeasured.
+    axis,
     passed: false,
     tags: ["run-infra-error"],
-    notes: [`[run-infra-error] ${String(err)}`],
+    notes: [`[run-infra-error] ${describeError(err)}`],
     latencyMs,
   };
+}
+
+/**
+ * Consecutive run-infra-errors that mean the endpoint is gone, not the run.
+ *
+ * More than one, because a single flaky pair must never end a sweep — that a
+ * failure does not abort the run is the whole reason infra-error rows exist.
+ * Small, because with transport faults now retried each burnt pair costs the
+ * full backoff (~9 min) before its row is written.
+ */
+export const MAX_CONSECUTIVE_INFRA_ERRORS = 3;
+
+/**
+ * Whether the sweep should stop rather than grind through what is left.
+ *
+ * Grinding is not merely slow. `countRunsForPair` counts an infra-error row
+ * like any other, so `pendingPairs` treats a burnt pair as answered and a
+ * resumed sweep never revisits it — pushing on against a dead endpoint spends
+ * hours writing rows that permanently replace the measurements they stand in
+ * for. Stopping leaves the remaining pairs UNSTARTED, which is the one state
+ * resume handles perfectly.
+ */
+export function sweepShouldAbort(consecutiveInfraErrors: number): boolean {
+  return consecutiveInfraErrors >= MAX_CONSECUTIVE_INFRA_ERRORS;
 }
 
 export async function writeScorecard(
@@ -166,6 +230,7 @@ export async function appendTrajectory(
   await mkdir(RESULTS_DIR, { recursive: true });
   const filePath = path.join(RESULTS_DIR, `${label}.trajectories.jsonl`);
   const record: PersistedKbTrajectory = { ...trajectory, goldId, passed, tags };
+  await ensureCanaryHeader(filePath);
   // eslint-disable-next-line security/detect-non-literal-fs-filename -- label validated above (alnum/./_/- only)
   await appendFile(filePath, `${JSON.stringify(record)}\n`, "utf8");
 }
@@ -218,7 +283,7 @@ export function pendingPairs(
 
 // ── `--corpus` switch ─────────────────────────────────────────────────────
 
-export type KbEvalCorpus = "synthetic" | "noack";
+export type KbEvalCorpus = "synthetic" | "customer";
 
 /**
  * Reads a `--corpus=<value>` CLI flag from `argv` (checked first, so an
@@ -228,15 +293,15 @@ export type KbEvalCorpus = "synthetic" | "noack";
  * mutating global process state.
  *
  * GUARD (KB Eval Harness plan, Task 3.4 + design's corpus decision): the
- * Noack corpus is real, non-public customer/company documents and must
+ * customer corpus is real, non-public customer/company documents and must
  * NEVER be selectable in CI or any committed/automated path — only an
  * explicit, local, human-supplied opt-in.
  *   - `CI` set (any truthy value, matching every other CI-detection in this
- *     repo) + `--corpus=noack` is a HARD ERROR, unconditionally — this is
+ *     repo) + `--corpus=customer` is a HARD ERROR, unconditionally — this is
  *     the one guard that must never be bypassable by an env var, since CI is
  *     exactly the environment this exists to protect.
- *   - Outside CI, `--corpus=noack` additionally requires `KB_EVAL_CORPUS_DIR`
- *     to be set (see `noackCorpusDir`) — refusing to guess a path to a
+ *   - Outside CI, `--corpus=customer` additionally requires `KB_EVAL_CORPUS_DIR`
+ *     to be set (see `customerCorpusDir`) — refusing to guess a path to a
  *     non-public corpus keeps the opt-in explicit rather than "whatever
  *     happens to be on disk."
  * An unrecognized `--corpus` value is also a hard error (fail loud, not a
@@ -251,21 +316,21 @@ export function corpusFromEnv(
     .find((v): v is string => v !== undefined);
   const requested = (argFlag ?? env.KB_EVAL_CORPUS ?? "synthetic").trim();
 
-  if (requested !== "synthetic" && requested !== "noack") {
+  if (requested !== "synthetic" && requested !== "customer") {
     throw new Error(
-      `Unknown --corpus value "${requested}" — expected "synthetic" (default) or "noack".`
+      `Unknown --corpus value "${requested}" — expected "synthetic" (default) or "customer".`
     );
   }
 
-  if (requested === "noack") {
+  if (requested === "customer") {
     if (env.CI) {
       throw new Error(
-        "--corpus=noack is not allowed when CI is set. The Noack corpus is real, non-public " +
+        "--corpus=customer is not allowed when CI is set. The customer corpus is real, non-public " +
           "customer documents and is local-only by design — it must never run in CI or any " +
           "committed/automated path. Use --corpus=synthetic (default) in CI."
       );
     }
-    noackCorpusDir(env); // throws if the explicit local opt-in is missing.
+    customerCorpusDir(env); // throws if the explicit local opt-in is missing.
   }
 
   return requested;
@@ -331,16 +396,16 @@ export function retrievedSourcesFromAuditEntries(
 }
 
 /**
- * Resolves the local directory the (local-only) Noack corpus lives in.
+ * Resolves the local directory the (local-only) customer corpus lives in.
  * Requires `KB_EVAL_CORPUS_DIR` to be explicitly set — see `corpusFromEnv`'s
  * doc comment for why this must be an explicit opt-in, never a guessed
  * default path.
  */
-export function noackCorpusDir(env: Record<string, string | undefined> = process.env): string {
+export function customerCorpusDir(env: Record<string, string | undefined> = process.env): string {
   const dir = env.KB_EVAL_CORPUS_DIR?.trim();
   if (!dir) {
     throw new Error(
-      "--corpus=noack requires KB_EVAL_CORPUS_DIR to be set to the local Noack corpus directory " +
+      "--corpus=customer requires KB_EVAL_CORPUS_DIR to be set to the local customer corpus directory " +
         "— refusing to guess a path to a non-public corpus. This is a local-only, explicit opt-in."
     );
   }

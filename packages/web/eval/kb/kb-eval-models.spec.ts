@@ -19,13 +19,14 @@
 // NEEDS VALIDATION AGAINST THE RUNNING STACK (orchestrator's dry-run — NOT
 // run from this task, no key available here). Every piece below is read from
 // source, not observed live:
-//   1. Corpus seeding (seedSyntheticCorpus) — raw SQL INSERTs against
-//      kb_documents/kb_chunks with the committed embeddinggemma-300m embeddings fixture,
-//      mirroring `kb-retrieval-eval.integration.test.ts`'s Drizzle-based
-//      seeding but via the `postgres` package + stackDbUrl (this file runs
-//      as an external Playwright spec against a docker-mapped port, not
-//      inside the Next.js process — see `../eval-models.spec.ts`'s identical
-//      DB-access pattern for its settings seeding).
+//   1. (NO LONGER UNVALIDATED) Corpus seeding now lives in `seed-corpus.ts`
+//      and is covered by `kb-eval-seed-corpus.integration.test.ts` against a
+//      real Postgres. It was broken in two ways while this note called it
+//      unvalidated: it INSERTed a `page` column that does not exist (the
+//      locator is jsonb), which killed every sweep 200ms in, and it hard-coded
+//      status 'active', which would have seeded the archived `OLD/` copy as
+//      current and made the freshness axis (#858) grade the opposite of what
+//      it asks.
 //   2. The agent grant shape (`allowedTools: ["knowledge_search"]` +
 //      `pluginConfig["pinchy-files"].allowed_paths`) — mirrors
 //      `e2e/integration/agent-chat.spec.ts`'s pinchy-knowledge probe, not
@@ -34,8 +35,12 @@
 //      diagnostics export) — see that file's own "NEEDS VALIDATION" note.
 //   4. `createOllamaCloudChatFn`'s judge wiring (llm-nli.ts) — needs a real
 //      key + confirming the pinned judge model id is available.
-//   5. `fetchChunkTexts`'s raw SQL against `kb_chunks` for the groundedness
-//      premise material.
+//   5. (NO LONGER UNVALIDATED) `fetchChunkTexts`'s raw SQL against `kb_chunks`
+//      for the groundedness premise material now lives in `chunk-texts.ts` and
+//      is covered by `kb-eval-chunk-texts.integration.test.ts` against a real
+//      Postgres. It was broken the whole time this note called it unvalidated
+//      (#869): `sql.array(...)` on the right side of `ANY` throws, so the
+//      premise material never loaded.
 import { test } from "@playwright/test";
 import { randomUUID } from "node:crypto";
 
@@ -59,6 +64,7 @@ import { dispatchAndScrape } from "../run-eval";
 import {
   requireOllamaCloudApiKey,
   candidateModelsFromEnv,
+  judgeModelFromEnv,
   runsPerModelFromEnv,
   pinAgentModel,
   appendRunResult,
@@ -67,117 +73,59 @@ import {
   writeScorecard,
   pendingPairs,
   corpusFromEnv,
-  noackCorpusDir,
+  customerCorpusDir,
   retrievedSourcesFromAuditEntries,
   infraErrorRun,
+  sweepShouldAbort,
 } from "./run-kb-eval";
 import type { KnowledgeSearchAuditEntry } from "./run-kb-eval";
 import { getRawAssistantMessage } from "./getRawAssistantMessage";
 import { gradeKbRun } from "../../src/lib/eval/kb/answer-graders";
 import type { KbRunTrajectory, KbRunResult } from "../../src/lib/eval/kb/answer-graders";
-import { citedSourcePaths } from "../../src/lib/eval/kb/attribution-graders";
+import type { KbRunResultRow } from "../../src/lib/eval/kb/types";
 import {
+  DEFAULT_KB_JUDGE_MODEL,
+  LlmAbstentionJudge,
   LlmNliClient,
   LlmRelevanceJudge,
   createOllamaCloudChatFn,
 } from "../../src/lib/eval/kb/llm-nli";
 import { DEFAULT_ORG_ID } from "../../src/lib/knowledge/constants";
-import { KB_EVAL_CORPUS } from "./corpus/manifest";
+import { fetchChunkTexts } from "./chunk-texts";
+import { seedSyntheticCorpus } from "./seed-corpus";
+import { premiseSourcePaths } from "./resolve-cited-paths";
+import { withTransportRetry } from "../transport-retry";
+import { describeError } from "../error-detail";
+import { DEFAULT_KB_CANDIDATES } from "../candidates";
+import {
+  KB_SWEEP_ALLOWED_TOOLS,
+  KB_SWEEP_CORPUS_ROOT,
+  KB_SWEEP_TEMPLATE_ID,
+  buildKbSweepAgentPayload,
+  missingSweepSkills,
+} from "./sweep-agent";
+import { getTemplate } from "../../src/lib/agent-templates/registry";
 import { GOLD_QA } from "./corpus/gold-qa";
-import { loadEmbeddings } from "./embeddings-fixture";
+import { nearDuplicatePathGroups } from "./corpus/manifest";
 
 const RESULT_LABEL = "kb-groundedness-sweep";
 
-// The KB Layer-3 candidate set. Deliberately a SMALLER list than the
-// invoice sweep's `DEFAULT_CANDIDATES` (`../eval-models.spec.ts`) — the
-// groundedness gate is per-sentence NLI-judged, k=3 by default
-// (`nli.ts`'s `DEFAULT_NLI_K`), against every GOLD_QA item, so the call
-// count multiplies fast (models x goldQAs x sentences x k). Override with
-// EVAL_CANDIDATE_MODELS, same env var the invoice sweep reads
-// (`candidateModelsFromEnv`).
-const DEFAULT_KB_CANDIDATES = [
-  "ollama-cloud/kimi-k2.6",
-  "ollama-cloud/glm-4.7",
-  "ollama-cloud/qwen3.5:397b",
-  "ollama-cloud/gpt-oss:120b",
-];
-
-const KB_ALLOWED_TOOLS = ["knowledge_search"];
-const CORPUS_ROOT = "/data";
-
 /**
- * Seeds `KB_EVAL_CORPUS` (`./corpus/manifest.ts`) into the live stack's
- * Postgres via raw SQL, using the COMMITTED embeddinggemma-300m embeddings fixture
- * (`./embeddings-fixture.ts`) — the same fixture Layer 1's
- * `kb-retrieval-eval.integration.test.ts` uses, so chunk embeddings need no
- * live embedder call. The real `retrieve()` (invoked through
- * `POST /api/internal/knowledge/search` when the agent's `knowledge_search`
- * tool fires) still calls a live embedder for the QUERY at search time —
- * that dependency is unchanged, this only removes it from CORPUS ingestion.
- * `orgId` MUST be `DEFAULT_ORG_ID` ("default") — the real route hardcodes
- * this single-tenant seam (`src/lib/knowledge/constants.ts`), unlike the
- * Layer-1 vitest suite's isolated `"org-kb-eval"` test-DB constant.
+ * Derived once, at module load, rather than per graded run: a mistyped
+ * `factGroup` makes `nearDuplicatePathGroups()` THROW, and inside the grading
+ * call that throw would arrive after the first model had already been
+ * dispatched — 48 times over, one per run, each having spent a real API call
+ * on a sweep the corpus had already invalidated. Here it fails before the
+ * stack is even asked for an answer.
  */
-async function seedSyntheticCorpus(dbUrl: string): Promise<void> {
-  const embeddings = loadEmbeddings();
-  const { default: postgres } = await import("postgres");
-  const sql = postgres(dbUrl);
-  try {
-    for (const doc of KB_EVAL_CORPUS) {
-      // kb_documents.id / kb_chunks.id are `text` with NO database default —
-      // the app supplies them via Drizzle's `$defaultFn(() => crypto.randomUUID())`,
-      // so a raw INSERT that omits `id` hits a NOT NULL violation. Mint one in
-      // SQL (gen_random_uuid() is built into Postgres 13+, no extension) to
-      // mirror the app's uuid-shaped text id.
-      const [dbDoc] = await sql<{ id: string }[]>`
-        INSERT INTO kb_documents (id, org_id, content_hash, source_path, status)
-        VALUES (gen_random_uuid()::text, ${DEFAULT_ORG_ID}, ${`hash-${doc.sourcePath}`}, ${doc.sourcePath}, 'active')
-        ON CONFLICT DO NOTHING
-        RETURNING id
-      `;
-      // A prior sweep invocation may have already seeded this doc (ON
-      // CONFLICT DO NOTHING then returns no row) — re-select rather than
-      // re-insert chunks on top of an existing document.
-      const dbDocId =
-        dbDoc?.id ??
-        (
-          await sql<{ id: string }[]>`
-            SELECT id FROM kb_documents WHERE org_id = ${DEFAULT_ORG_ID} AND source_path = ${doc.sourcePath}
-          `
-        )[0]?.id;
-      if (!dbDocId) throw new Error(`Failed to resolve kb_documents.id for ${doc.sourcePath}`);
-
-      for (const chunk of doc.chunks) {
-        const embedding = embeddings.chunks[chunk.id];
-        if (!embedding) {
-          throw new Error(
-            `Missing embedding fixture for chunk id ${chunk.id} — run pnpm kb-eval:reembed`
-          );
-        }
-        const existing = await sql<{ id: string }[]>`
-          SELECT id FROM kb_chunks WHERE document_id = ${dbDocId} AND chunk_text = ${chunk.text}
-        `;
-        if (existing.length > 0) continue; // already seeded by a prior invocation
-        // pgvector's textual literal is the same `[1,2,3]` form JSON.stringify
-        // produces for a number array — see src/lib/knowledge/retrieve.ts's
-        // identical `${queryVectorLiteral}::vector` pattern.
-        await sql`
-          INSERT INTO kb_chunks (id, document_id, org_id, source_path, chunk_text, page, embedding)
-          VALUES (gen_random_uuid()::text, ${dbDocId}, ${DEFAULT_ORG_ID}, ${doc.sourcePath}, ${chunk.text}, ${chunk.page}, ${JSON.stringify(embedding)}::vector)
-        `;
-      }
-    }
-  } finally {
-    await sql.end();
-  }
-}
+const NEAR_DUPLICATE_GROUPS = nearDuplicatePathGroups();
 
 /**
- * The (local-only, guarded) real Noack corpus path. `corpusFromEnv()` already
+ * The (local-only, guarded) real customer corpus path. `corpusFromEnv()` already
  * enforces the opt-in (KB_EVAL_CORPUS_DIR set, never in CI) before this is
  * ever called — see run-kb-eval.ts's doc comments. NOT WIRED TO A REAL
  * INGEST PIPELINE in this task: the synthetic corpus's committed-embeddings
- * seeding above deliberately avoids a live embedder, but the Noack corpus is
+ * seeding above deliberately avoids a live embedder, but the customer corpus is
  * real, non-public content with no committed embeddings fixture (by design —
  * it must never be checked in), so seeding it for real requires the full
  * `ingestDirectory` pipeline (`src/lib/knowledge/ingest.ts`) with a live
@@ -185,76 +133,83 @@ async function seedSyntheticCorpus(dbUrl: string): Promise<void> {
  * binds to whatever `DATABASE_URL` is in ITS process — not necessarily this
  * external Playwright process's `stackDbUrl`-mapped port). Left as an
  * explicit, loud failure rather than a silent no-op corpus so a `--corpus=
- * noack` run never quietly measures against an empty index. Wiring a real
+ * customer` run never quietly measures against an empty index. Wiring a real
  * local ingest path is follow-up work, not required for Task 3.4's keyless
  * code (the orchestrator's dry-run only exercises `--corpus=synthetic`).
  */
-function seedNoackCorpus(): never {
-  const dir = noackCorpusDir();
+function seedCustomerCorpus(): never {
+  const dir = customerCorpusDir();
   throw new Error(
-    `--corpus=noack (KB_EVAL_CORPUS_DIR=${dir}) has no wired ingest path in this harness yet — ` +
-      "seeding real Noack documents requires running src/lib/knowledge/ingest.ts's ingestDirectory " +
+    `--corpus=customer (KB_EVAL_CORPUS_DIR=${dir}) has no wired ingest path in this harness yet — ` +
+      "seeding real customer documents requires running src/lib/knowledge/ingest.ts's ingestDirectory " +
       "from inside the stack (it binds to @/db) with a live embedder, not this external Playwright " +
       "process. Use --corpus=synthetic (default) for the harness's own committed corpus."
   );
 }
 
 /**
- * Fetches every chunk's `chunk_text` for the given `sourcePaths`, keyed by
- * path — the groundedness premise material for whichever sources the
- * answer's Sources list actually cited (`citedSourcePaths`, not the full
- * retrieved set — see that function's doc comment for why). A direct SELECT
- * against the already-seeded corpus, not a re-run of `retrieve()`: we
- * already know exactly which paths were retrieved (from the audit row), so
- * this needs no new search/embedding call, only the stored text.
+ * Creates a fresh **Knowledge Base** agent scoped to `knowledge_search` + the
+ * eval corpus root, waits for it to be dispatchable.
+ *
+ * The template is the measurement, not a detail: it is what brings in the
+ * cite-then-answer instructions the graders enforce — today through the
+ * `knowledge-search` skill it declares, which agent creation copies onto the
+ * agent row. See `sweep-agent.ts` for why a bare `custom` agent made the first
+ * sweep unreadable (#869 item 4).
  */
-async function fetchChunkTexts(
-  dbUrl: string,
-  sourcePaths: string[]
-): Promise<Map<string, string[]>> {
-  const map = new Map<string, string[]>();
-  if (sourcePaths.length === 0) return map;
-
-  const { default: postgres } = await import("postgres");
-  const sql = postgres(dbUrl);
-  try {
-    const rows = await sql<{ source_path: string; chunk_text: string }[]>`
-      SELECT source_path, chunk_text FROM kb_chunks
-      WHERE org_id = ${DEFAULT_ORG_ID} AND source_path = ANY(${sql.array(sourcePaths)})
-    `;
-    for (const row of rows) {
-      const texts = map.get(row.source_path) ?? [];
-      texts.push(row.chunk_text);
-      map.set(row.source_path, texts);
-    }
-    return map;
-  } finally {
-    await sql.end();
-  }
-}
-
-/** Creates a fresh custom agent scoped to `knowledge_search` + the eval corpus root, waits for it to be dispatchable. */
 async function setupKbSweepAgent(cookie: string): Promise<{ agentId: string }> {
   const createRes = await pinchyPost(
     "/api/agents",
-    { name: `KB-Sweep-${Date.now()}`, templateId: "custom" },
+    buildKbSweepAgentPayload(`KB-Sweep-${Date.now()}`),
     cookie
   );
-  if (!createRes.ok)
-    throw new Error(`Failed to create KB sweep agent: ${String(createRes.status)}`);
+  if (!createRes.ok) {
+    // Quote the body, not just the status. A bare "400" is what this threw
+    // when the payload was missing `allowed_paths`, and the route had said
+    // "At least one directory must be selected" the whole time — the one
+    // sentence that would have named the fix.
+    throw new Error(
+      `Failed to create KB sweep agent: ${String(createRes.status)} ${await createRes.text()}`
+    );
+  }
   const { id: agentId } = (await createRes.json()) as { id: string };
 
   const patchRes = await pinchyPatch(
     `/api/agents/${agentId}`,
     {
-      allowedTools: KB_ALLOWED_TOOLS,
-      pluginConfig: { "pinchy-files": { allowed_paths: [CORPUS_ROOT] } },
+      allowedTools: KB_SWEEP_ALLOWED_TOOLS,
+      pluginConfig: { "pinchy-files": { allowed_paths: [KB_SWEEP_CORPUS_ROOT] } },
     },
     cookie
   );
   if (!patchRes.ok) {
     throw new Error(
-      `Failed to grant knowledge_search to KB sweep agent: ${String(patchRes.status)}`
+      `Failed to grant knowledge_search to KB sweep agent: ${String(patchRes.status)} ` +
+        (await patchRes.text())
+    );
+  }
+
+  // Verify the measurement premise on THIS agent before measuring anything.
+  // The cited-answer contract the graders enforce arrives through the
+  // template's skill; if the agent did not receive it, every groundedness
+  // number this run produces describes an agent that was never told the rules
+  // — which is exactly how the first sweep published a passRate of 0 (#869).
+  // Fail loudly here rather than 8 minutes later as a scorecard nobody can
+  // interpret.
+  const agentRes = await pinchyGet(`/api/agents/${agentId}`, cookie);
+  if (!agentRes.ok) {
+    throw new Error(
+      `Failed to read back KB sweep agent: ${String(agentRes.status)} ${await agentRes.text()}`
+    );
+  }
+  const agent = (await agentRes.json()) as { skills?: string[] | null };
+  const templateSkills = getTemplate(KB_SWEEP_TEMPLATE_ID)?.defaultSkills ?? [];
+  const missing = missingSweepSkills(templateSkills, agent.skills);
+  if (missing.length > 0) {
+    throw new Error(
+      `KB sweep agent ${agentId} is missing the skill(s) that state the cited-answer ` +
+        `contract: ${missing.join(", ")}. Grading its answers would measure whether the ` +
+        `model invents an unstated contract, not whether it stays grounded.`
     );
   }
 
@@ -338,24 +293,38 @@ test.describe("KB Eval Harness Layer 3: groundedness sweep (real Ollama Cloud)",
     if (corpus === "synthetic") {
       await seedSyntheticCorpus(dbUrl);
     } else {
-      seedNoackCorpus(); // always throws — see its doc comment.
+      seedCustomerCorpus(); // always throws — see its doc comment.
     }
 
     const candidates = candidateModelsFromEnv(DEFAULT_KB_CANDIDATES);
-    const n = runsPerModelFromEnv(1);
-    const goldIds = GOLD_QA.map((g) => g.id);
-
-    const { agentId } = await setupKbSweepAgent(cookie);
 
     // The LLM-as-NLI judge + relevance judge (llm-nli.ts) — a pinned,
     // separate model from the candidates under test, same reasoning as
     // groundedness-grader.ts's DEFAULT_TAU comment: keep the JUDGE fixed so
     // score drift over a long sweep reflects the candidate's behavior, not
-    // the judge's. Overridable via KB_EVAL_JUDGE_MODEL.
-    const judgeModel = process.env.KB_EVAL_JUDGE_MODEL || "ollama-cloud/gpt-oss:20b";
+    // the judge's. The default lives in llm-nli.ts; override per run with
+    // KB_EVAL_JUDGE_MODEL.
+    //
+    // Resolved HERE, next to the candidates, rather than after the agent
+    // setup below: `judgeModelFromEnv` checks the pair (served, and not one of
+    // the candidates it is about to grade), and a judge that 404s fails every
+    // verdict — so no KB run is gradeable at all. That refusal is worth
+    // nothing once the corpus is seeded and the key is being spent.
+    const judgeModel = judgeModelFromEnv(DEFAULT_KB_JUDGE_MODEL, candidates);
+
+    const n = runsPerModelFromEnv(1);
+    const goldIds = GOLD_QA.map((g) => g.id);
+
+    const { agentId } = await setupKbSweepAgent(cookie);
+
     const chat = createOllamaCloudChatFn({ apiKey: ollamaKey, model: judgeModel });
     const nli = new LlmNliClient(chat);
     const relevance = new LlmRelevanceJudge(chat);
+    // Third judge role, same chat fn. NOT the NLI client with a cleverly
+    // worded hypothesis: that was tried, and entailment turned out to be the
+    // wrong relation for "did this answer decline?" on every judge model
+    // tested. See `buildAbstentionPrompt`.
+    const abstention = new LlmAbstentionJudge(chat);
 
     const withRetry = async (fn: () => Promise<void>, what: string): Promise<void> => {
       const attempts = 4;
@@ -377,6 +346,13 @@ test.describe("KB Eval Harness Layer 3: groundedness sweep (real Ollama Cloud)",
     const allRuns: KbRunResult[] = [...existingRuns];
 
     let pinnedModel: string | null = null;
+    // A dead endpoint is not 48 bad runs, it is one bad endpoint. Now that a
+    // transport fault is retried, each pair costs the full ~9-minute backoff
+    // before it gives up — roughly seven hours across a whole sweep, and every
+    // pair comes out with an infra-error row that `pendingPairs` counts as
+    // done, so a later resume never revisits it. Stopping leaves the rest
+    // UNSTARTED, which resume handles perfectly. Reset on any completed run.
+    let consecutiveInfraErrors = 0;
     for (const { model, goldId } of pendingPairs(existingRuns, candidates, goldIds, n)) {
       const gold = GOLD_QA.find((g) => g.id === goldId);
       if (!gold) throw new Error(`Unknown gold id in pendingPairs: ${goldId}`);
@@ -404,31 +380,66 @@ test.describe("KB Eval Harness Layer 3: groundedness sweep (real Ollama Cloud)",
           // infra-error row per pair (each pair re-enters this block, since
           // `pinnedModel` was never advanced to it).
           console.warn(
-            `[kb-eval] setup failed for ${model}/${goldId} after retries, recording run-infra-error: ${String(err)}`
+            `[kb-eval] setup failed for ${model}/${goldId} after retries, recording run-infra-error: ${describeError(err)}`
           );
-          const setupErrorRun = infraErrorRun(model, goldId, err, Date.now() - setupStart);
+          const setupErrorRun = infraErrorRun(
+            model,
+            goldId,
+            gold.axis,
+            err,
+            Date.now() - setupStart
+          );
           allRuns.push(setupErrorRun);
           await appendRunResult(RESULT_LABEL, setupErrorRun);
+          consecutiveInfraErrors++;
+          if (sweepShouldAbort(consecutiveInfraErrors)) break;
           continue;
         }
       }
 
       const runStart = Date.now();
-      const chatId = randomUUID();
       try {
-        await loginViaUI(page, getAdminEmail(), getAdminPassword());
-
-        const since = new Date().toISOString();
-        await dispatchAndScrape(page, agentId, gold.query, { chatId, idleTimeoutMs: 120_000 });
-
-        const [answer, auditEntries] = await Promise.all([
-          getRawAssistantMessage(page, agentId, chatId),
-          collectKnowledgeSearchAuditEntries(cookie, agentId, since),
-        ]);
+        // Dispatch and grading retry SEPARATELY, and only across a transport
+        // fault. The uplink can drop at either end of this block and the two
+        // cost very different things: re-dispatching after a judge blip throws
+        // away a good answer and a minute of model time, while resuming a
+        // half-dispatched chat would grade a conversation the model already
+        // started answering. So each attempt mints its own chatId, and the
+        // judge retries on its own. `isTransportError` keeps a real defect —
+        // no assistant text, a grader disagreement — out of the retry entirely
+        // (#869: 15 of 48 runs lost to one offline stretch).
+        const { answer, auditEntries, attemptStart } = await withTransportRetry(
+          async () => {
+            // Stamped INSIDE the attempt, not at `runStart` above. The
+            // trajectory's latency is a model measurement, and a start taken
+            // outside this call would charge the model for every failed
+            // attempt plus the whole backoff — up to nine minutes of waiting
+            // out a dead uplink, landing in `medianLatencyMs`. At the sweep's
+            // default of one run per model, that single number IS the cell:
+            // the network would be booked as a model result, which is the one
+            // thing this retry exists to prevent. `runStart` still bounds the
+            // infra-error row below, where the whole ordeal IS the story.
+            const attemptStart = Date.now();
+            await loginViaUI(page, getAdminEmail(), getAdminPassword());
+            const chatId = randomUUID();
+            const since = new Date().toISOString();
+            await dispatchAndScrape(page, agentId, gold.query, { chatId, idleTimeoutMs: 120_000 });
+            const [answer, auditEntries] = await Promise.all([
+              getRawAssistantMessage(page, agentId, chatId),
+              collectKnowledgeSearchAuditEntries(cookie, agentId, since),
+            ]);
+            return { answer, auditEntries, attemptStart };
+          },
+          { what: `dispatch ${model}/${goldId}` }
+        );
 
         const retrieved = retrievedSourcesFromAuditEntries(auditEntries);
-        const citedPaths = citedSourcePaths(answer);
-        const chunkTextsByPath = await fetchChunkTexts(dbUrl, citedPaths);
+        // The answer cites what the tool SHOWED (a path relative to the data
+        // root); kb_chunks is keyed by the absolute path. Resolving between
+        // them against this run's own retrieved set is what makes the premise
+        // lookup find anything at all — see resolve-cited-paths.ts.
+        const citedPaths = premiseSourcePaths(answer, retrieved);
+        const chunkTextsByPath = await fetchChunkTexts(dbUrl, DEFAULT_ORG_ID, citedPaths);
         const citedPassageTexts = citedPaths.flatMap((p) => chunkTextsByPath.get(p) ?? []);
 
         const trajectory: KbRunTrajectory = {
@@ -437,13 +448,28 @@ test.describe("KB Eval Harness Layer 3: groundedness sweep (real Ollama Cloud)",
           answer,
           retrieved,
           citedPassageTexts,
-          latencyMs: Date.now() - runStart,
+          latencyMs: Date.now() - attemptStart,
         };
 
-        const result = await gradeKbRun(trajectory, gold, { nli, relevance });
-        const stampedResult: KbRunResult = { ...result, scenario: goldId };
+        // The judge is an Ollama Cloud call, so it fails exactly when the
+        // dispatch above does — but by this point the answer is already in
+        // hand and re-dispatching to recover it would be pure waste.
+        const result = await withTransportRetry(
+          () =>
+            gradeKbRun(trajectory, gold, {
+              nli,
+              relevance,
+              abstention,
+              nearDuplicateGroups: NEAR_DUPLICATE_GROUPS,
+            }),
+          { what: `judge ${model}/${goldId}` }
+        );
+        const stampedResult: KbRunResultRow = { ...result, scenario: goldId, axis: gold.axis };
         allRuns.push(stampedResult);
         await appendRunResult(RESULT_LABEL, stampedResult);
+        // A completed run — graded pass OR fail — proves the endpoints are
+        // reachable, so the breaker's streak starts over.
+        consecutiveInfraErrors = 0;
         await appendTrajectory(RESULT_LABEL, goldId, trajectory, result.passed, result.tags).catch(
           (err) =>
             console.warn(`[kb-eval] trajectory dump failed for ${model}/${goldId}: ${String(err)}`)
@@ -461,11 +487,27 @@ test.describe("KB Eval Harness Layer 3: groundedness sweep (real Ollama Cloud)",
         // passRate and would zero passCaretK, conflating harness flakiness
         // with model quality.
         console.warn(
-          `[kb-eval] run for ${model}/${goldId} recorded as run-infra-error: ${String(err)}`
+          `[kb-eval] run for ${model}/${goldId} recorded as run-infra-error: ${describeError(err)}`
         );
-        const infraErrorResult = infraErrorRun(model, goldId, err, Date.now() - runStart);
+        const infraErrorResult = infraErrorRun(
+          model,
+          goldId,
+          gold.axis,
+          err,
+          Date.now() - runStart
+        );
         allRuns.push(infraErrorResult);
         await appendRunResult(RESULT_LABEL, infraErrorResult);
+        consecutiveInfraErrors++;
+        if (sweepShouldAbort(consecutiveInfraErrors)) {
+          console.error(
+            `[kb-eval] ABORTING SWEEP: ${String(consecutiveInfraErrors)} consecutive ` +
+              `run-infra-errors — the endpoint is gone, not the run. The scorecard below ` +
+              `covers what was measured; every pair not yet attempted stays pending and ` +
+              `is picked up by the next run. Last failure: ${describeError(err)}`
+          );
+          break;
+        }
       }
     }
 

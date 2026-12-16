@@ -1,25 +1,23 @@
 import { NextResponse } from "next/server";
-import { eq } from "drizzle-orm";
 
 import { withAdmin } from "@/lib/api-auth";
+import { getAgentWithAccess } from "@/lib/agent-access";
 import { parseRequestBody } from "@/lib/api-validation";
 import { knowledgeReindexSchema } from "@/lib/schemas/knowledge-base";
-import { db } from "@/db";
-import { activeAgents, type AgentPluginConfig } from "@/db/schema";
+import { type AgentPluginConfig } from "@/db/schema";
+import { grantedDataPaths } from "@/lib/agent-granted-paths";
 import { enqueueIndexJob, getLatestIndexJobForAgent } from "@/lib/knowledge/index-jobs";
+import { isScheduledIndexAgent } from "@/lib/knowledge/index-schedule";
+import { getIndexScheduleStatus } from "@/lib/knowledge/index-schedule-store";
 import { reindexAuditEntry } from "@/lib/knowledge/reindex-audit";
 import { DEFAULT_ORG_ID } from "@/lib/knowledge/constants";
 import { kbEmbedderAvailable } from "@/lib/knowledge/kb-embedder";
+import { countUnsupportedFilesByKind } from "@/lib/knowledge/unsupported-files";
+import type { IngestResult } from "@/lib/knowledge/types";
 import { deferAuditLog } from "@/lib/audit-deferred";
 import { safeProviderError, type EntityRef } from "@/lib/audit";
 
 type RouteContext = { params: Promise<{ agentId: string }> };
-
-/** The agent, or null if it does not exist / is deleted. */
-async function findAgent(agentId: string) {
-  const [agent] = await db.select().from(activeAgents).where(eq(activeAgents.id, agentId)).limit(1);
-  return agent ?? null;
-}
 
 /**
  * The agent's granted knowledge-base folders, optionally narrowed to a
@@ -28,8 +26,7 @@ async function findAgent(agentId: string) {
  * arbitrary host directory.
  */
 function resolveTargetPaths(agent: { pluginConfig: unknown }, requested?: string[]): string[] {
-  const granted =
-    (agent.pluginConfig as AgentPluginConfig | null)?.["pinchy-files"]?.allowed_paths ?? [];
+  const granted = grantedDataPaths(agent.pluginConfig as AgentPluginConfig | null);
   return requested ? requested.filter((p) => granted.includes(p)) : granted;
 }
 
@@ -43,10 +40,18 @@ function resolveTargetPaths(agent: { pluginConfig: unknown }, requested?: string
  * (src/server/kb-index-worker.ts) and this route hands back a job id to poll
  * via GET on the same path (#714).
  *
- * Access boundary: admin-only (`withAdmin`) — index management is an admin
- * action. The folders reindexed are resolved from the SAME source the search
- * route scopes retrieval by: the agent's admin-configured `pinchy-files`
- * `allowed_paths`.
+ * Access boundary: admin-only (`withAdmin`) AND gated on the admin's own view
+ * of the agent (`getAgentWithAccess`) — being an admin is not a visibility
+ * rule. Another user's personal agent answers 404 here exactly as it does on
+ * `PATCH`/`DELETE /api/agents/:id`; see the verdict in getAgentWithAccess's
+ * docblock. The role check runs first and is not an oracle: a non-admin is
+ * refused for every id alike, real or invented.
+ *
+ * The folders reindexed are resolved from the SAME source the search route
+ * scopes retrieval by: the agent's admin-configured `pinchy-files`
+ * `allowed_paths`. That is also why "index management is instance-wide" does
+ * not survive contact with this route — its scope is one agent's grants, and
+ * `PATCH` is the only route that can set them.
  *
  * Both the resolved paths and the agent's name are snapshotted onto the job:
  * the worker must index what was authorized at the moment of the request, and
@@ -56,13 +61,15 @@ export const POST = withAdmin<RouteContext>(async (request, { params }, session)
   const { agentId } = await params;
   const actorId = session.user.id!;
 
+  // Read gate before body validation: an agent this admin may not see must not
+  // be distinguishable from one that does not exist, and a 400 that only a real
+  // id can reach would be exactly that distinction.
+  const agentOrError = await getAgentWithAccess(agentId, actorId, session.user.role);
+  if (agentOrError instanceof NextResponse) return agentOrError;
+  const agent = agentOrError;
+
   const parsed = await parseRequestBody(knowledgeReindexSchema, request);
   if ("error" in parsed) return parsed.error;
-
-  const agent = await findAgent(agentId);
-  if (!agent) {
-    return NextResponse.json({ error: "Agent not found" }, { status: 404 });
-  }
 
   const agentRef: EntityRef = { id: agent.id, name: agent.name };
   const targetPaths = resolveTargetPaths(agent, parsed.data.paths);
@@ -76,6 +83,7 @@ export const POST = withAdmin<RouteContext>(async (request, { params }, session)
         actorType: "user",
         actorId,
         agent: agentRef,
+        trigger: "manual",
         outcome: "success",
         pathCount: 0,
       })
@@ -94,6 +102,7 @@ export const POST = withAdmin<RouteContext>(async (request, { params }, session)
         actorType: "user",
         actorId,
         agent: agentRef,
+        trigger: "manual",
         outcome: "failure",
         pathCount: targetPaths.length,
         reason: "embedding_model_missing",
@@ -122,6 +131,7 @@ export const POST = withAdmin<RouteContext>(async (request, { params }, session)
         actorType: "user",
         actorId,
         agent: agentRef,
+        trigger: "manual",
         outcome: "failure",
         pathCount: targetPaths.length,
         reason: safeProviderError(err instanceof Error ? err.message : "enqueue_failed"),
@@ -149,6 +159,7 @@ export const POST = withAdmin<RouteContext>(async (request, { params }, session)
         actorType: "user",
         actorId,
         agent: agentRef,
+        trigger: "manual",
         outcome: "failure",
         pathCount: targetPaths.length,
         jobId: enqueued.job.id,
@@ -174,6 +185,7 @@ export const POST = withAdmin<RouteContext>(async (request, { params }, session)
       actorType: "user",
       actorId,
       agent: agentRef,
+      trigger: "manual",
       outcome: "success",
       pathCount: targetPaths.length,
       jobId: enqueued.job.id,
@@ -197,29 +209,75 @@ export const POST = withAdmin<RouteContext>(async (request, { params }, session)
  * snapshot is the run's input, which the admin already owns in the permissions
  * UI and which can disagree with the grants they are looking at now.
  *
- * Admin-only, like the reindex it reports on.
+ * Admin-only and access-gated, like the reindex it reports on: this is the
+ * readable half of the same secret — it names the agent's run history and how
+ * many folders were behind it.
  */
-// audit-exempt: read-only status projection, no state change.
-export const GET = withAdmin<RouteContext>(async (_request, { params }) => {
+// Read-only status projection, no state change — GET is outside
+// require-audit-log's scope (it only checks POST/PUT/PATCH/DELETE), so no
+// audit call is needed here.
+export const GET = withAdmin<RouteContext>(async (_request, { params }, session) => {
   const { agentId } = await params;
 
-  const agent = await findAgent(agentId);
-  if (!agent) {
-    return NextResponse.json({ error: "Agent not found" }, { status: 404 });
-  }
+  const agentOrError = await getAgentWithAccess(agentId, session.user.id!, session.user.role);
+  if (agentOrError instanceof NextResponse) return agentOrError;
 
-  const job = await getLatestIndexJobForAgent(agentId);
-  if (!job) return NextResponse.json({ job: null });
+  const [job, status] = await Promise.all([
+    getLatestIndexJobForAgent(agentId),
+    // Best effort: the schedule is a footnote to this route, the job is what
+    // it is for. A run in flight keeps showing its progress even when the
+    // schedule half cannot be computed.
+    getIndexScheduleStatus().catch((err: unknown) => {
+      console.error("[knowledge-reindex] could not read the nightly schedule:", err);
+      return null;
+    }),
+  ]);
+
+  /**
+   * Whether the nightly reindex keeps THIS agent current, and when it next
+   * runs. The setting is instance-wide; `included` is the per-agent half —
+   * only agents that search the index are swept, so an agent that merely
+   * reads files is reindexed on demand only. The answer to "do I still have
+   * to press the button?".
+   */
+  const schedule = status && {
+    enabled: status.enabled,
+    time: status.time,
+    timezone: status.timezone,
+    nextRun: status.nextRun,
+    included: isScheduledIndexAgent(agentOrError),
+  };
+
+  if (!job) return NextResponse.json({ job: null, schedule });
+
+  const counts = await splitLegacyUnsupported(job.counts, job.orgId, job.paths);
 
   return NextResponse.json({
+    schedule,
     job: {
       id: job.id,
       status: job.status,
+      /** `manual` for an admin's request, `scheduled` for the nightly run. */
+      trigger: job.trigger,
+      /** Folders the run had to leave as they were — unreadable, or empty while the index still held their documents. Counted, never named. */
+      unavailableFolders: job.unavailableFolders,
       /** Documents behind the run, and how many discovery found. `total` is null until discovery has walked every root. */
       processed: job.processed,
       total: job.total,
+      /**
+       * The same progress in BYTES of the corpus — the work-proportional
+       * measure a time-to-completion estimate is computed from (#907). A
+       * document is not a unit of work (one compilation PDF was 38% of a
+       * 193-document corpus's chunks), so the doc counters above can only
+       * answer "how many files are behind us", never "how long is left".
+       *
+       * `totalBytes` is null until discovery has walked every root; a zero
+       * would read as an empty corpus and invite a division by it.
+       */
+      processedBytes: job.processedBytes,
+      totalBytes: job.totalBytes,
       /** The run's findings; null until it finishes. `unsearchable` and `failed` are the counters that say a document will never answer a question. */
-      counts: job.counts,
+      counts,
       /** Scrubbed failure summary; null unless the run failed systemically. */
       error: job.error,
       createdAt: job.createdAt,
@@ -228,3 +286,23 @@ export const GET = withAdmin<RouteContext>(async (_request, { params }) => {
     },
   });
 });
+
+/**
+ * A run that finished before #1410 stored one `unsupported` number for
+ * documents Pinchy cannot read yet and for files that are not documents at
+ * all. Shown as is, a share of drivers reads as hundreds of documents Pinchy
+ * cannot read until its next run. The rows behind that number (kb_unsupported_files) carry
+ * each file's type, so the split is read back from them, scoped to the folders
+ * that run walked. The rows are current state, so this is the share as the
+ * latest run under those folders found it — the same list the CSV download
+ * serves. Counts that already carry `ignored`, or never counted unsupported
+ * files at all, are returned untouched.
+ */
+async function splitLegacyUnsupported(
+  counts: IngestResult | null,
+  orgId: string,
+  paths: readonly string[]
+): Promise<IngestResult | null> {
+  if (!counts || counts.unsupported === undefined || counts.ignored !== undefined) return counts;
+  return { ...counts, ...(await countUnsupportedFilesByKind(orgId, paths)) };
+}

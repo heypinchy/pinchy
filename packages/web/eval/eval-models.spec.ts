@@ -55,37 +55,15 @@ import {
   countRunsForVariant,
   injectOdooCreateFailure,
   injectOdooCreateSilentSuccess,
+  governanceModeFromEnv,
+  governedScorecardLabel,
 } from "./run-eval";
+import { DEFAULT_INVOICE_CANDIDATES } from "./candidates";
+import { describeError } from "./error-detail";
 import { captureRunFingerprint } from "./fingerprint";
 import { makeTokenCollector } from "./token-usage";
 import { setupHetznerAgent } from "./eval-shared";
 import type { PromptVariantId, RunResult } from "../src/lib/eval/types";
-
-// The curated candidate set for a public open-weight agent-reliability
-// benchmark (pinchy#669). Chosen for vendor breadth AND intra-family
-// comparisons (does the bigger/newer sibling actually behave better on a real
-// tool-using workflow?). Every id must exist in
-// src/lib/ollama-cloud-models.ts TOOL_CAPABLE_OLLAMA_CLOUD_MODELS — that file
-// is the source of truth for which models the /v1 path actually serves with
-// working tool calls. Override per-run with EVAL_CANDIDATE_MODELS.
-const DEFAULT_CANDIDATES = [
-  // — original 8-model sweep (2026-07-11) —
-  "ollama-cloud/kimi-k2.6",
-  "ollama-cloud/gemma4:31b",
-  "ollama-cloud/glm-4.7",
-  "ollama-cloud/glm-5.2",
-  "ollama-cloud/qwen3.5:397b",
-  "ollama-cloud/minimax-m3",
-  "ollama-cloud/gpt-oss:120b",
-  "ollama-cloud/mistral-large-3:675b",
-  // — breadth expansion: new vendors (DeepSeek, NVIDIA) + intra-family pairs —
-  "ollama-cloud/deepseek-v3.2",
-  "ollama-cloud/deepseek-v4-pro",
-  "ollama-cloud/nemotron-3-ultra",
-  "ollama-cloud/gpt-oss:20b",
-  "ollama-cloud/glm-5.1",
-  "ollama-cloud/minimax-m2.7",
-];
 
 /**
  * The scenarios the sweep runs for every candidate model. `label` becomes
@@ -204,7 +182,7 @@ test.describe("Eval-v1: model sweep (real Ollama Cloud)", () => {
     `;
     await sql.end();
 
-    const candidates = candidateModelsFromEnv(DEFAULT_CANDIDATES);
+    const candidates = candidateModelsFromEnv(DEFAULT_INVOICE_CANDIDATES);
     const n = runsPerModelFromEnv(5);
 
     // Paraphrase-variant opt-in (#803, PR 3): EVAL_PROMPT_VARIANTS selects
@@ -243,6 +221,16 @@ test.describe("Eval-v1: model sweep (real Ollama Cloud)", () => {
       ? SWEEP_SCENARIOS.filter((s) => scenarioFilter.includes(s.label))
       : SWEEP_SCENARIOS;
 
+    // The tool-layer governance arm this sweep measures (#723). Resolved ONCE
+    // from PINCHY_ODOO_GOVERNANCE — the same env the openclaw container obeys —
+    // so the scorecard label and the plugin's real behaviour cannot disagree.
+    // "enforced" writes to "<label>-governed" (protecting the frozen ungoverned
+    // Eval-v1 baseline that lives under the plain label); "off" writes the plain
+    // label. EVAL_SCENARIO still filters on the BASE label (the scenario name),
+    // not the arm-specific one.
+    const governance = governanceModeFromEnv();
+    console.log(`[eval] governance arm: ${governance}`);
+
     // Retry a stack/network operation a few times — over a multi-hour sweep a
     // host<->container fetch transiently fails ("TypeError: fetch failed")
     // without the containers crashing, and one such blip must not abort the run.
@@ -263,7 +251,12 @@ test.describe("Eval-v1: model sweep (real Ollama Cloud)", () => {
     };
 
     try {
-      for (const { label, scenario, extraSetup } of scenariosToRun) {
+      for (const { label: baseLabel, scenario, extraSetup } of scenariosToRun) {
+        // The arm-specific scorecard label: "<base>-governed" for the enforced
+        // arm, the plain base label for the ungoverned arm (#723). Everything
+        // downstream (resume, append, scorecard) keys on this so the two arms
+        // never share a JSONL file.
+        const label = governedScorecardLabel(baseLabel, governance);
         // Resume: seed the scorecard with runs already persisted to the JSONL
         // (from a prior interrupted invocation) and skip models already at N.
         const existingRuns = await readExistingRuns(label);
@@ -327,6 +320,7 @@ test.describe("Eval-v1: model sweep (real Ollama Cloud)", () => {
                   scenario,
                   scenarioLabel: label,
                   promptVariant: variant,
+                  governance,
                   collectTokens,
                 });
                 scenarioRuns.push(result);
@@ -339,19 +333,22 @@ test.describe("Eval-v1: model sweep (real Ollama Cloud)", () => {
                 // run-timeout failure and keep going.
                 const latencyMs = Date.now() - runStart;
                 console.warn(
-                  `[eval] run ${String(i + 1)}/${String(target)} [${variant}] for ${model} / ${label} recorded as run-timeout: ${String(err)}`
+                  `[eval] run ${String(i + 1)}/${String(target)} [${variant}] for ${model} / ${label} recorded as run-timeout: ${describeError(err)}`
                 );
                 const timeoutResult: RunResult = {
                   model,
                   passed: false,
                   tags: ["run-timeout"],
-                  notes: [String(err)],
+                  notes: [describeError(err)],
                   latencyMs,
                   scenario: label,
                   // Stamp the DISPATCHED variant so a timed-out variant run
                   // counts against ITS cell on resume, not the primary's
                   // (#803, PR 3).
                   promptVariant: variant,
+                  // Stamp the governance arm too (#723) so a timed-out row is
+                  // attributed to the correct arm, matching runOnce's stamp.
+                  governance,
                 };
                 scenarioRuns.push(timeoutResult);
                 await appendRunResult(label, timeoutResult);

@@ -25,10 +25,19 @@ const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..");
 const WORKFLOW_DIR = join(ROOT, ".github", "workflows");
 
 // Commands that interpolate ${PINCHY_VERSION} from docker-compose.yml.
+// Global options (`-f a.yml`, `-p name`, `$FILES`) may stand between
+// `compose` and the subcommand, and a `\` continuation may split the line.
+const GLOBAL_OPTIONS =
+  /(?:\s+(?:-f|--file|-p|--project-name|--profile|--env-file|--project-directory)\s+\S+|\s+[-$]\S*)*/
+    .source;
+const composeCommand = (subcommand) =>
+  new RegExp(`\\bdocker\\s+compose${GLOBAL_OPTIONS}\\s+${subcommand}\\b`);
 const COMPOSE_CMDS = [
-  /\bdocker\s+compose\s+up\b/,
-  /\bdocker\s+compose\s+pull\b/,
-  /\bdocker\s+compose\s+down\b/,
+  composeCommand("up"),
+  composeCommand("pull"),
+  composeCommand("down"),
+  // Runs `compose create` and `compose up` on the files it is given.
+  /\bci-compose-up\.sh\b/,
 ];
 
 function listWorkflows() {
@@ -38,7 +47,8 @@ function listWorkflows() {
 }
 
 function jobInvokesCompose(job) {
-  return COMPOSE_CMDS.some((re) => re.test(job.body));
+  const body = job.body.replace(/\\\r?\n\s*/g, " ");
+  return COMPOSE_CMDS.some((re) => re.test(body));
 }
 
 function jobReferencesPinchyVersion(job) {
@@ -65,6 +75,29 @@ test("every workflow job that invokes docker compose references PINCHY_VERSION",
       `up fails with "required variable PINCHY_VERSION is missing a value".\n` +
       `Offenders:\n  - ${offenders.join("\n  - ")}`,
   );
+});
+
+test("a stack started through ci-compose-up.sh counts as invoking compose", () => {
+  assert.ok(
+    jobInvokesCompose({
+      body: "        run: bash scripts/ci-compose-up.sh -f docker-compose.yml",
+    }),
+  );
+});
+
+test("a compose command with global options or continuation lines counts as invoking compose", () => {
+  for (const body of [
+    "run: docker compose -f a.yml -f b.yml up -d",
+    "run: |\n  docker compose -f a.yml \\\n    -f b.yml \\\n    up -d",
+    'run: docker compose --project-directory "$DIR" down',
+    "run: docker compose -p pinchy $COMPOSE_FILES pull",
+  ])
+    assert.ok(jobInvokesCompose({ body }), body);
+  for (const body of [
+    "run: docker compose -f a.yml exec -T pinchy pnpm run up",
+    "run: docker compose logs pinchy | grep -q up",
+  ])
+    assert.ok(!jobInvokesCompose({ body }), body);
 });
 
 // Sanity: the helpers themselves work as intended. Catches a future drift

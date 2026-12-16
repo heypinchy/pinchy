@@ -1,4 +1,4 @@
-import { claimEmail, finalizeEmail } from "@/lib/email-workflows/ledger";
+import { claimEmail, finalizeEmail, releaseClaim } from "@/lib/email-workflows/ledger";
 import { matchesFilter } from "@/lib/email-workflows/match";
 import { notify } from "@/lib/notifications/store";
 import type {
@@ -27,22 +27,31 @@ export interface WorkflowForDispatch {
 }
 
 /**
- * A run signalling that it never actually started because of a *transient*
- * condition (e.g. the agent isn't in the OpenClaw runtime yet — a config reload
- * can lag a gateway restart by 10–30 s). The dispatcher treats this exactly
- * like a delivery failure: the claim's row is left `processing` for the
- * reconciliation sweep to retry, NOT finalized `failed`. A terminal `failed`
- * would strand the email — the sweep only re-discovers `processing`/`deferred`
- * rows — turning a momentary infra gap into permanent, silent loss.
+ * A run signalling that it never actually started because of a condition that
+ * passes by itself. The dispatcher never finalizes such a row `failed`: that
+ * would strand the email, turning a momentary gap into permanent, silent loss.
  *
- * Reserve this for conditions that self-heal on retry. A misconfiguration (no
- * model) or a run that started and then failed is a genuine failure: throw a
- * plain Error so the row finalizes `failed` and the recipient is notified.
+ * Two kinds, by how long the condition lasts:
+ *
+ * - By default the claim stays `processing`, and the reconciliation sweep frees
+ *   it after its stuck grace (15 min). That suits a used-up budget, which lasts
+ *   long enough that re-reading the mail on every pass would be pure waste.
+ * - `retryNextPass` releases the claim at once, so the very next pass takes the
+ *   mail again. That suits an agent that is not in the OpenClaw runtime yet,
+ *   which a config reload usually resolves within seconds. Only for a run that
+ *   has not started: releasing a claim whose run acted would run it twice.
+ *
+ * A misconfiguration (no model) or a run that started and then failed is a
+ * genuine failure: throw a plain Error so the row finalizes `failed` and the
+ * recipient is notified.
  */
 export class RunDeferredError extends Error {
-  constructor(message: string) {
+  readonly retryNextPass: boolean;
+
+  constructor(message: string, options: { retryNextPass?: boolean } = {}) {
     super(message);
     this.name = "RunDeferredError";
+    this.retryNextPass = options.retryNextPass ?? false;
   }
 }
 
@@ -197,7 +206,16 @@ export async function dispatchEmails(params: {
         summary.failed++;
       }
     } catch (err) {
-      // A deferral (RunDeferredError), or delivery/finalize threw after the
+      if (err instanceof RunDeferredError && err.retryNextPass) {
+        await releaseClaim(ledgerId);
+        summary.deferred++;
+        console.warn(
+          `dispatchEmails: released email ${email.providerMessageId} (workflow ${workflow.id}), the next sweep retries it: ${err.message}`
+        );
+        // Every further email of this batch would wait for the same agent.
+        break;
+      }
+      // A deferral that keeps its claim, or delivery/finalize threw after the
       // claim. Either way we do not finalize, so the reconciliation sweep owns
       // the retry; never abort the batch.
       //
