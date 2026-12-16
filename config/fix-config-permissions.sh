@@ -209,6 +209,51 @@ restore_gateway_lock_ownership() {
     find "$OPENCLAW_STATE_DIR/tmp" ! -uid 0 -exec chown root:root {} \; 2>/dev/null || true
 }
 
+# OpenClaw 2026.12 decides whether the holder of a gateway lock is gone from the
+# processNamespace the holder wrote into it. OpenClaw 2026.9, which Pinchy v0.11
+# ships, wrote no such field into either of its two locks, tmp/openclaw-<uid>/
+# gateway.state.lock and gateway.<hash of the config path>.lock, and 2026.12
+# cannot rule a lock without it stale, however old: the gateway and doctor both
+# refuse with "cannot verify Gateway ownership from this process … holder N at
+# unknown host", and the container crash-loops on the first boot after the
+# upgrade. That holder died with its container. Remove such a lock once it was
+# written more than 90 s ago (OpenClaw's own staleness window,
+# GATEWAY_OWNER_HEARTBEAT_STALE_MS; 2026.9 never renews its locks); the watchdog
+# loop retries a fresher one. Every lock 2026.12 writes names its namespace and
+# is left to OpenClaw, as is anything that is not JSON (the .sqlite siblings).
+clear_unverifiable_gateway_lock() {
+    [ -d "$OPENCLAW_STATE_DIR/tmp" ] || return 0
+    OPENCLAW_STATE_DIR="$OPENCLAW_STATE_DIR" node -e '
+const fs = require("fs");
+const path = require("path");
+const tmp = path.join(process.env.OPENCLAW_STATE_DIR, "tmp");
+for (const dir of fs.readdirSync(tmp)) {
+  if (!dir.startsWith("openclaw-")) continue;
+  let names;
+  try {
+    names = fs.readdirSync(path.join(tmp, dir));
+  } catch {
+    continue;
+  }
+  for (const name of names) {
+    if (!/^gateway\.[^/]+\.lock$/.test(name)) continue;
+    const lock = path.join(tmp, dir, name);
+    let payload, age;
+    try {
+      payload = JSON.parse(fs.readFileSync(lock, "utf8"));
+      age = Date.now() - fs.statSync(lock).mtimeMs;
+    } catch {
+      continue;
+    }
+    if (!payload || typeof payload !== "object" || "processNamespace" in payload) continue;
+    if (age <= 90000) continue;
+    fs.unlinkSync(lock);
+    console.log("[gateway-lock] Removed " + lock + ", left by OpenClaw before 2026.12 (holder " + payload.pid + ", written " + Math.floor(age / 1000) + " s ago).");
+  }
+}
+' || echo "[gateway-lock] WARNING: could not check for a gateway lock left by OpenClaw before 2026.12 (see the error above)."
+}
+
 # Everything on this volume that Pinchy does not use is OpenClaw's, and it
 # refuses much of it under a foreign owner ("Client credential directory is
 # unsafe", "Runtime pin store directory is unsafe"). config/

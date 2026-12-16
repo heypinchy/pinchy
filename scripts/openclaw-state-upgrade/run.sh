@@ -119,7 +119,8 @@ oc_version() {
 }
 
 # OpenClaw before 2026.9 configures agents as `agents.list`, 2026.9 and later
-# as `agents.entries` (Pinchy's build.ts emits the latter). The heartbeat keys
+# as `agents.entries`, with `ownership: "explicit"` past one agent (Pinchy's
+# agent-roster.ts emits the same). The heartbeat keys
 # go only into the old shape: 2026.12 rejects them and Pinchy's boot seed drops
 # them before OpenClaw starts (lib/openclaw-config/retired-keys.ts).
 write_config() { # <file> <oc-version> <agent ids...>
@@ -138,8 +139,11 @@ const agent = (id) => ({
   ...heartbeat,
 });
 const agents = { defaults: { model: { primary: "mock/mock-model" }, ...heartbeat } };
-if (modern) agents.entries = Object.fromEntries(ids.map((id) => [id, agent(id)]));
-else agents.list = ids.map((id) => ({ id, ...agent(id) }));
+if (modern) {
+  agents.entries = Object.fromEntries(ids.map((id) => [id, agent(id)]));
+  // 2026.9 and later refuse a roster of more than one agent without it.
+  if (ids.length > 1) agents.ownership = "explicit";
+} else agents.list = ids.map((id) => ({ id, ...agent(id) }));
 fs.writeFileSync(file, JSON.stringify({
   gateway: { mode: "local", bind: "lan", auth: { mode: "token", token }, controlUi: { enabled: false } },
   discovery: { mdns: { mode: "off" } },
