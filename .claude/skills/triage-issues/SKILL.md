@@ -116,21 +116,22 @@ not survive a context window. Two loops — issue titles/bodies/labels, then the
 titles of every referenced PR — turn the whole bucket into two files you can
 read straight through. Do that before opening anything individually.
 
-Then, per `closed-by-pr` candidate, in this order, stopping as soon as one
-check settles it:
+Then, per `closed-by-pr` candidate, in this order. Only check 2 can settle
+"done"; check 1 only decides whether to look further:
 
-1. **Read the PR's title.** The cheapest decisive signal by a wide margin, and
-   you already have all of them from the bulk pass. Two shapes settle
-   immediately:
-   - **A title carrying the issue's own number** is strong evidence _for_
-     completion — "strip MEMORY.md from group-session bootstrap (#369)" and
-     "make the Layer-3 groundedness sweep actually run (#869)" were both real.
+1. **Read the PR's title.** The cheapest signal by a wide margin, and you
+   already have all of them from the bulk pass. It sorts, it never settles:
+   - **A title carrying the issue's own number** promotes the issue to "check
+     further" — "strip MEMORY.md from group-session bootstrap (#369)" and
+     "make the Layer-3 groundedness sweep actually run (#869)" were both real,
+     but #755 carried the number and was only partly done.
    - **A title about something else entirely** is the passing mention, and it
      is the common case. Move on; do not open the diff.
-2. **Grep `main` for the thing the issue names.** The symbol, the file, the
-   flag. `git grep -n <symbol> origin/main -- <path>`. An issue asking for a
+2. **Grep `origin/main` for the thing the issue names.** The symbol, the file,
+   the flag. `git grep -n <symbol> origin/main -- <path>`. An issue asking for a
    function that now exists is done; an issue asking for behaviour is not
-   settled by a grep, and needs the PR read.
+   settled by a grep, and needs the PR read against `origin/main`. **No issue
+   is classed "verified done" without this check**, whatever its PR title said.
 3. **Check for unlanded work.** `git branch -a` and `git worktree list`, by
    issue number _and_ by keyword. Finished-but-never-pushed branches sit
    around here regularly. That is not "done", it is "started".
