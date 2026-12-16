@@ -15,3 +15,15 @@ export function unexplainedShutdowns(logs: string): number {
   const asked = (logs.match(/\[secrets-watcher\] first-time secrets\.json detected/g) ?? []).length;
   return Math.max(0, shutdowns - asked);
 }
+
+/**
+ * The line OpenClaw prints for each restart of its gateway loop. The signal was
+ * SIGUSR1 up to 2026.9 and is SIGUSR2 from 2026.12; `restart-signal.test.ts`
+ * reads it from the installed OpenClaw, so a later change cannot silently turn
+ * the specs' restart checks into ones that never fire.
+ */
+export const RESTART_LINE = /received SIGUSR2; restarting/;
+
+export function restartCount(logs: string): number {
+  return logs.match(new RegExp(RESTART_LINE, "g"))?.length ?? 0;
+}
