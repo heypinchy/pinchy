@@ -6,8 +6,8 @@ import { describe, expect, it } from "vitest";
 // `pinned-connection.ts` is imported at boot (provider-url-guard → openclaw
 // config build), so whatever its `undici` does at load time, it does to the
 // whole process. undici 8 reads only the `.2` global-dispatcher slot, which
-// Node 22's bundled undici never sets — so it installs a fresh Agent of its own
-// and overwrites the `.1` slot Node's global fetch reads. Every plain fetch()
+// older Node 24 releases (24.13's undici 7.18) never set, as Node 22 never did —
+// so it installs a fresh Agent of its own and overwrites the `.1` slot Node's global fetch reads. Every plain fetch()
 // in Pinchy then bypasses the dispatcher Node configured, including the
 // EnvHttpProxyAgent an operator gets from NODE_USE_ENV_PROXY=1 + HTTPS_PROXY:
 // the egress proxy is silently dropped.

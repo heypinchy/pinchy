@@ -660,10 +660,10 @@ describe("DELETE /api/agents/[agentId]", () => {
     // moment the soft-delete commits, so a mock that skips it proves nothing.
     vi.mocked(deleteAgent).mockImplementationOnce((async (
       _id: unknown,
-      onDeleted?: (agent: unknown) => void
+      onDeleted?: (agent: unknown, removed: { channelLinksCleared: number }) => void
     ) => {
       const row = { id: "agent-1", name: "Shared Agent" };
-      onDeleted?.(row);
+      onDeleted?.(row, { channelLinksCleared: 2 });
       return row;
     }) as never);
 
@@ -690,10 +690,10 @@ describe("DELETE /api/agents/[agentId]", () => {
     mockAgent({ id: "agent-1", name: "Shared Agent", isPersonal: false });
     vi.mocked(deleteAgent).mockImplementationOnce((async (
       _id: unknown,
-      onDeleted?: (agent: unknown) => void
+      onDeleted?: (agent: unknown, removed: { channelLinksCleared: number }) => void
     ) => {
       const row = { id: "agent-1", name: "Shared Agent" };
-      onDeleted?.(row);
+      onDeleted?.(row, { channelLinksCleared: 2 });
       return row;
     }) as never);
 
@@ -707,7 +707,7 @@ describe("DELETE /api/agents/[agentId]", () => {
       actorId: "admin-1",
       eventType: "agent.deleted",
       resource: "agent:agent-1",
-      detail: { name: "Shared Agent" },
+      detail: { name: "Shared Agent", channelLinksCleared: 2 },
       outcome: "success",
     });
   });
@@ -722,10 +722,10 @@ describe("DELETE /api/agents/[agentId]", () => {
     mockAgent({ id: "agent-1", name: "Shared Agent", isPersonal: false });
     vi.mocked(deleteAgent).mockImplementationOnce((async (
       _id: unknown,
-      onDeleted?: (agent: unknown) => void
+      onDeleted?: (agent: unknown, removed: { channelLinksCleared: number }) => void
     ) => {
       const row = { id: "agent-1", name: "Shared Agent" };
-      onDeleted?.(row);
+      onDeleted?.(row, { channelLinksCleared: 2 });
       return row;
     }) as never);
     vi.mocked(appendAuditLog).mockRejectedValueOnce(new Error("audit db down"));

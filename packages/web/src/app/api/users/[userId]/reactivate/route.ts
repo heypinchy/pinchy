@@ -4,6 +4,7 @@ import { db } from "@/db";
 import { users } from "@/db/schema";
 import { and, eq } from "drizzle-orm";
 import { deferAuditLog } from "@/lib/audit-deferred";
+import { recalculateTelegramAllowStores } from "@/lib/telegram-allow-store";
 import { getUserSocketRegistry } from "@/server/user-sockets";
 
 export async function POST(
@@ -38,6 +39,16 @@ export async function POST(
     detail: { changes: { status: { from: "deactivated", to: "active" } } },
     outcome: "success",
   });
+
+  // Deactivation took a linked Telegram account off the allow lists. Put it
+  // back now rather than whenever something else rewrites them. A failure does
+  // not undo the reactivation (a retry would answer 404), and the allow store
+  // tries again on its own.
+  try {
+    await recalculateTelegramAllowStores();
+  } catch (err) {
+    console.error("[users] could not rewrite the Telegram allow lists:", err);
+  }
 
   return NextResponse.json({ success: true });
 }

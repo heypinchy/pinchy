@@ -2,9 +2,8 @@
 // which forks this file with a capped heap and explains why. It reads ONE
 // request, answers it, and exits.
 //
-// Run by Node's own type stripping (`--experimental-strip-types`), so the
-// relative import below names its `.ts` extension, and only type-only imports
-// may name types.
+// Run by Node's own type stripping, so the relative import below names its
+// `.ts` extension, and only type-only imports may name types.
 
 import { writeFileSync } from "node:fs";
 

@@ -24,6 +24,13 @@ description: >
   rate-limited. A likely success still beats failing the job on a mirror
   blip; the warning keeps it from becoming the quiet norm. Retries are plain
   log lines, so the ~10-annotations-per-step cap cannot drop that warning.
+
+  The Dockerfiles' base images are pre-pulled the same way. They are named
+  mirror.gcr.io/library/…, which the daemon mirror (docker.io only) does not
+  cover, so without a local copy a single 429 from the mirror fails the build.
+  This covers builds by the Docker daemon (`docker build`, `docker compose up
+  --build`); setup-buildx builders get their fallback from
+  .github/buildkitd.toml.
 runs:
   using: composite
   steps:
@@ -78,4 +85,21 @@ runs:
           echo "Pre-pulling docker.io namespaced image(s) via mirror.gcr.io:" $namespaced_images
           # shellcheck disable=SC2086 # one argument per discovered image
           bash "$GITHUB_ACTION_PATH/pull-via-mirror.sh" $namespaced_images
+        fi
+
+    - name: Pre-pull Dockerfile base images via mirror.gcr.io
+      shell: bash
+      run: |
+        # BuildKit resolves a tag remotely first and uses the local image only
+        # when that fails, so a 429 from the mirror falls back to the copy
+        # pulled here. Do not add `--pull` or `pull: true` to a build: that
+        # turns the fallback off.
+        base_images=$(bash "$GITHUB_ACTION_PATH/list-base-images.sh")
+        if [ -z "$base_images" ]; then
+          echo "::warning::No mirror.gcr.io base images discovered in the Dockerfiles — pre-pull skipped."
+        else
+          # shellcheck disable=SC2086 # word-splitting is intentional here
+          echo "Pre-pulling Dockerfile base image(s) via mirror.gcr.io:" $base_images
+          # shellcheck disable=SC2086 # one argument per discovered image
+          bash "$GITHUB_ACTION_PATH/pull-via-mirror.sh" $base_images
         fi

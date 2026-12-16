@@ -44,9 +44,13 @@ import {
   writeWorkspaceSkill,
   writeMailboxContext,
   ensureWorkspace,
+  listWorkspaceSkillIds,
+  removeWorkspaceSkill,
 } from "@/lib/workspace";
 import { getSkillBody, isKnownSkill, parseSkillFrontmatter, type SkillId } from "@/lib/skills";
+import { mcpSkillId, buildMcpSkillBody } from "@/lib/skills/mcp-skill";
 import { resolveBootstrapCaps } from "./bootstrap-caps";
+import { writeAgentSettings } from "./agent-settings";
 import {
   CONFIG_PATH,
   LLAMA_CPP_PROVIDER_ID,
@@ -113,6 +117,9 @@ import { buildAgentsBlock, preserveTalkBlock } from "./agent-roster";
 import { buildGatewayBlock } from "./gateway";
 import { aggregateEmailPermissionsByAgent, buildEmailAgentConfigs } from "./email-agent-config";
 import { personalAgentsByOwner, telegramDirectTarget } from "@/lib/telegram-routing";
+import { isMcpEnabled } from "@/lib/feature-flags";
+import { buildNativeMcp, type NativeMcpConnectionInput } from "./native-mcp";
+import type { McpIntegrationData, McpTool } from "@/lib/integrations/types";
 
 /**
  * Plugins that register a conversation hook, and so get
@@ -188,6 +195,26 @@ function buildManagedLlamaCppProvider(): Record<string, unknown> {
       idleStopMs: 600_000,
     },
   };
+}
+
+/**
+ * The base URL OpenClaw uses to call back into Pinchy: every `pinchy-*` plugin
+ * entry's `apiBaseUrl` (credentials fetch, usage reporting, audit, transcript)
+ * and the `mcp.servers.<key>.url` proxy target all resolve through here.
+ *
+ * `PINCHY_INTERNAL_URL` is the operator override (used when Pinchy isn't
+ * reachable at the compose service name, e.g. split hosts or the E2E stacks);
+ * otherwise we address the `pinchy` compose service on `PORT`, defaulting to
+ * 7777.
+ *
+ * Single source of truth ON PURPOSE: this exact fallback chain was previously
+ * inlined verbatim at 8 separate emission sites in this file. Changing the
+ * default port or the env-var name meant editing all 8, and a missed one would
+ * only surface at runtime as a plugin that can't reach Pinchy. Exported for
+ * unit testing, same rationale as `rewriteOllamaHostForOpenClaw` below.
+ */
+export function internalApiBaseUrl(): string {
+  return process.env.PINCHY_INTERNAL_URL || `http://pinchy:${process.env.PORT || "7777"}`;
 }
 
 /**
@@ -323,12 +350,12 @@ async function regenerateOpenClawConfigOnce(options: RegenerateOptions): Promise
   // `readExistingConfig` distinguishes two recoverable failure modes:
   //   - ENOENT / parse error → returns {} (cold start; we build the first config from scratch).
   //   - Persistent EACCES → throws (file exists but unreadable; race with OC's
-  //     SIGUSR1-driven 0600/0666 chmod loop). We MUST NOT proceed with an
+  //     SIGUSR1-driven 0600 rewrite and the permission watcher's 0666). We MUST NOT proceed with an
   //     empty `existing` in that case: every `...existing.<field>` spread
   //     collapses, OC enrichments (meta, gateway.controlUi.*, non-pinchy
   //     plugins.entries, channels.telegram OC fields) get stripped, and the
   //     resulting thin payload triggers the inotify cascade documented in #314.
-  //   On EACCES, wait one chmod-loop tick and try once more; if still
+  //   On EACCES, give the permission watcher 300 ms and try once more; if still
   //   unreadable, skip the regenerate entirely — the next API-triggered
   //   regenerate (or boot-inits) will heal once 0666 is restored.
   let existing: Record<string, unknown>;
@@ -343,7 +370,7 @@ async function regenerateOpenClawConfigOnce(options: RegenerateOptions): Promise
       if ((err2 as NodeJS.ErrnoException)?.code !== "EACCES") throw err2;
       console.error(
         "[openclaw-config] regenerate skipped: openclaw.json is persistently " +
-          "unreadable (EACCES) after one chmod-loop retry. This is the " +
+          "unreadable (EACCES) after one retry. This is the " +
           "OC-restart race documented in #314 — the next regenerate (or " +
           "boot-inits) will heal once 0666 is restored. No write performed."
       );
@@ -362,7 +389,7 @@ async function regenerateOpenClawConfigOnce(options: RegenerateOptions): Promise
 
   // If readExistingConfig returned empty (ENOENT / parse failure, NOT EACCES —
   // EACCES is handled above) it may be a transient cold-start hit. 300ms
-  // covers one chmod-loop tick worst case for parse-during-write races.
+  // covers a parse-during-write race with room to spare.
   if (Object.keys(existing).length === 0) {
     await new Promise((r) => setTimeout(r, 300));
     try {
@@ -434,6 +461,22 @@ async function regenerateOpenClawConfigOnce(options: RegenerateOptions): Promise
     }
   }
 
+  // Per-agent settings OpenClaw takes from no other place (agent-settings.ts).
+  // Per-agent and non-fatal like the loop above: OpenClaw creates these
+  // directories as root, and until fix-config-permissions.sh has handed a new
+  // one back, the write is denied. The next regeneration makes it up.
+  for (const agent of liveAgents) {
+    try {
+      writeAgentSettings(agent.id);
+    } catch (err) {
+      console.warn(
+        `[openclaw-config] Could not write settings for agent ${agent.id}: ${
+          err instanceof Error ? err.message : String(err)
+        }`
+      );
+    }
+  }
+
   // Integration permissions joined with their connections, shared by the
   // Odoo and email config sections below. Queried BEFORE the agents list is
   // built because the email aggregation writes each email agent's mailbox
@@ -445,7 +488,15 @@ async function regenerateOpenClawConfigOnce(options: RegenerateOptions): Promise
   // See loadAgentConnectionPermissions for why this is two queries + an
   // in-memory reconstruction rather than a single `.innerJoin()` (#OOM
   // fan-out fix, v0.9.0 release verification).
-  const allPermissions = await loadAgentConnectionPermissions(db);
+  //
+  // Grant rows outlive a soft delete, so they are cut to live agents here,
+  // once, for every consumer below: a deleted agent's grants must not keep an
+  // MCP server (and its credential-injecting proxy route) or an email/Odoo
+  // config alive.
+  const liveAgentIds = new Set(liveAgents.map((a) => a.id));
+  const allPermissions = (await loadAgentConnectionPermissions(db)).filter((row) =>
+    liveAgentIds.has(row.agent_connection_permissions.agentId)
+  );
 
   // Aggregate email permissions per agent, then derive the per-agent
   // pinchy-email plugin config (emitted into plugins.entries further down).
@@ -628,10 +679,6 @@ async function regenerateOpenClawConfigOnce(options: RegenerateOptions): Promise
       name: agent.name,
       model: fallbacks.length > 0 ? { primary: agent.model, fallbacks } : agent.model,
       workspace: getOpenClawWorkspacePath(agent.id),
-      // Disable heartbeat by default: it fires LLM calls in the background
-      // and racks up tokens even for idle agents. Set per-agent (NOT in
-      // agents.defaults) to avoid hot-reload races with Telegram (openclaw#47458).
-      heartbeat: { every: "0m" },
     };
 
     // Issue #373: size the per-agent bootstrap caps to the agent's on-disk
@@ -984,6 +1031,10 @@ async function regenerateOpenClawConfigOnce(options: RegenerateOptions): Promise
     session: {
       ...existingSessionPurged,
       reset: { mode: "idle" as const, idleMinutes: 525600 },
+      // OpenClaw 2026.9 posts a notice with title and creator into the agent's
+      // Home session whenever a session is created. On a shared agent that is
+      // one user's conversation title in a session that is not theirs.
+      notifyOnCreate: false,
     },
     // OpenClaw's internal hooks stay on: every install a Pinchy ≤ v0.10 wrote
     // has run the bundled ones (session-memory, boot-md, command-logger, …)
@@ -1002,19 +1053,15 @@ async function regenerateOpenClawConfigOnce(options: RegenerateOptions): Promise
         ...(Object.keys(hooksInternalLoad).length > 0 ? { load: hooksInternalLoad } : {}),
       },
     },
-    // OpenClaw 2026.8.1 made Skill Workshop's autonomous self-learning `auto`
-    // by default: after a substantial turn a background model run drafts a
-    // skill and applies it without approval. Pinchy agents run an explicit,
-    // admin-chosen skill list, and a skill the runtime writes for itself is a
-    // change no admin approved and the audit trail never sees. Forced off on
-    // every regenerate, like `hooks.internal.enabled` above.
-    skills: { workshop: { autonomous: { mode: "off" as const } } },
     // Every Pinchy agent holds `session_status`, and OpenClaw lets session
     // tools reach any session on the Gateway by default ("all", with
     // cross-agent access on). That would let an agent read another agent's
     // sessions, or another user's session of the same shared agent. "self"
     // keeps each session to itself.
-    tools: { sessions: { visibility: "self" as const } },
+    // Tool Search and Code Mode are on by default since OpenClaw 2026.9. Both
+    // change what the model is handed in place of the per-agent allowlist;
+    // turning either on is its own decision, not a side effect of an upgrade.
+    tools: { sessions: { visibility: "self" as const }, toolSearch: false, codeMode: false },
   };
 
   // Preserve OpenClaw-enriched top-level fields that Pinchy doesn't manage
@@ -1023,6 +1070,17 @@ async function regenerateOpenClawConfigOnce(options: RegenerateOptions): Promise
       config[key] = existing[key];
     }
   }
+  // OpenClaw 2026.11.10+ reads a `skill-workshop` entry only on a file that says
+  // its Workshop policy is migrated. Without the marker it ignores the entry
+  // Pinchy writes below and refuses the next write that touches `plugins`.
+  const meta = (existing.meta as Record<string, unknown> | undefined) ?? {};
+  config.meta = {
+    ...meta,
+    migrations: {
+      ...(meta.migrations as Record<string, unknown> | undefined),
+      skillWorkshopPlugin: true,
+    },
+  };
   // `talk` is OpenClaw's too, but it can name an agent — see preserveTalkBlock.
   const talk = preserveTalkBlock(existing.talk, new Set(Object.keys(agentEntries)));
   if (talk) config.talk = talk;
@@ -1057,8 +1115,7 @@ async function regenerateOpenClawConfigOnce(options: RegenerateOptions): Promise
     entries["pinchy-files"] = {
       enabled: true,
       config: {
-        apiBaseUrl:
-          process.env.PINCHY_INTERNAL_URL || `http://pinchy:${process.env.PORT || "7777"}`,
+        apiBaseUrl: internalApiBaseUrl(),
         gatewayToken: gatewayTokenString,
         ...(visionModel ? { visionModel } : {}),
         agents: pluginConfigs["pinchy-files"],
@@ -1107,8 +1164,7 @@ async function regenerateOpenClawConfigOnce(options: RegenerateOptions): Promise
     entries["pinchy-context"] = {
       enabled: true,
       config: {
-        apiBaseUrl:
-          process.env.PINCHY_INTERNAL_URL || `http://pinchy:${process.env.PORT || "7777"}`,
+        apiBaseUrl: internalApiBaseUrl(),
         gatewayToken: gatewayTokenString,
         agents: contextPluginAgents,
       },
@@ -1121,8 +1177,7 @@ async function regenerateOpenClawConfigOnce(options: RegenerateOptions): Promise
     entries["pinchy-knowledge"] = {
       enabled: true,
       config: {
-        apiBaseUrl:
-          process.env.PINCHY_INTERNAL_URL || `http://pinchy:${process.env.PORT || "7777"}`,
+        apiBaseUrl: internalApiBaseUrl(),
         gatewayToken: gatewayTokenString,
         agents: knowledgePluginAgents,
       },
@@ -1135,7 +1190,7 @@ async function regenerateOpenClawConfigOnce(options: RegenerateOptions): Promise
   entries["pinchy-audit"] = {
     enabled: true,
     config: {
-      apiBaseUrl: process.env.PINCHY_INTERNAL_URL || `http://pinchy:${process.env.PORT || "7777"}`,
+      apiBaseUrl: internalApiBaseUrl(),
       gatewayToken: gatewayTokenString,
     },
   };
@@ -1147,7 +1202,7 @@ async function regenerateOpenClawConfigOnce(options: RegenerateOptions): Promise
   entries["pinchy-transcript"] = {
     enabled: true,
     config: {
-      apiBaseUrl: process.env.PINCHY_INTERNAL_URL || `http://pinchy:${process.env.PORT || "7777"}`,
+      apiBaseUrl: internalApiBaseUrl(),
       gatewayToken: gatewayTokenString,
     },
   };
@@ -1158,7 +1213,7 @@ async function regenerateOpenClawConfigOnce(options: RegenerateOptions): Promise
   entries["pinchy-approvals"] = {
     enabled: true,
     config: {
-      apiBaseUrl: process.env.PINCHY_INTERNAL_URL || `http://pinchy:${process.env.PORT || "7777"}`,
+      apiBaseUrl: internalApiBaseUrl(),
       gatewayToken: gatewayTokenString,
     },
   };
@@ -1251,8 +1306,7 @@ async function regenerateOpenClawConfigOnce(options: RegenerateOptions): Promise
     entries["pinchy-odoo"] = {
       enabled: true,
       config: {
-        apiBaseUrl:
-          process.env.PINCHY_INTERNAL_URL || `http://pinchy:${process.env.PORT || "7777"}`,
+        apiBaseUrl: internalApiBaseUrl(),
         gatewayToken: gatewayTokenString,
         agents: odooAgentConfigs,
       },
@@ -1296,8 +1350,7 @@ async function regenerateOpenClawConfigOnce(options: RegenerateOptions): Promise
     entries["pinchy-web"] = {
       enabled: true,
       config: {
-        apiBaseUrl:
-          process.env.PINCHY_INTERNAL_URL || `http://pinchy:${process.env.PORT || "7777"}`,
+        apiBaseUrl: internalApiBaseUrl(),
         gatewayToken: gatewayTokenString,
         ...(webConn ? { connectionId: webConn.id } : {}),
         agents: webAgentConfigs,
@@ -1312,12 +1365,217 @@ async function regenerateOpenClawConfigOnce(options: RegenerateOptions): Promise
     entries["pinchy-email"] = {
       enabled: true,
       config: {
-        apiBaseUrl:
-          process.env.PINCHY_INTERNAL_URL || `http://pinchy:${process.env.PORT || "7777"}`,
+        apiBaseUrl: internalApiBaseUrl(),
         gatewayToken: gatewayTokenString,
         agents: emailAgentConfigs,
       },
     };
+  }
+
+  // Dynamic per-connection MCP skills (D2, T7). Populated below, ONLY when
+  // the feature flag is on and a connection has surviving grants — see
+  // mcp-skill.ts's module doc. Declared here (outside `if (isMcpEnabled())`)
+  // so the cleanup pass after that block can see it even when the map stays
+  // empty — e.g. the flag is off, or every MCP connection/grant was removed
+  // — which is exactly the "connection gone → skill gone" case (D2) and its
+  // generalization "flag off → no dynamic skills survive either".
+  const liveMcpSkillIdsByAgent = new Map<string, Set<string>>();
+
+  // Collect MCP integration configs (native OpenClaw mcp.servers + Pinchy's
+  // credential-injecting proxy — see native-mcp.ts's module doc for the full
+  // rationale). Unlike Odoo/email, MCP is NOT a Pinchy plugin: there is no
+  // runtime checkPermission gate inside a plugin, so `mcp.servers` +
+  // `tools.allow` in THIS config are the only enforcement point. Behind the
+  // feature flag (D3) so a disabled deployment never emits the section or any
+  // MCP tool name, even if grant rows still exist in the DB.
+  if (isMcpEnabled()) {
+    // Reuses `allPermissions` (already joined agent_connection_permissions +
+    // integration_connections above for the email/odoo sections) instead of a
+    // second query — MCP grants are ordinary rows with model:"mcp" (D1). A
+    // connection with zero surviving grants needs no mcp.servers entry at
+    // all: no agent would have a matching tools.allow name, so registering it
+    // would just be a wasted upstream connection attempt for OpenClaw's own
+    // dynamic tool discovery.
+    //
+    // Connections must be `status === "active"` — `allPermissions` only
+    // excludes `pending` (shared with email/odoo), but auth_failed is
+    // different for MCP than for Odoo/email: those fetch credentials lazily
+    // at tool-call time and let the upstream API produce its own error, so a
+    // stale connection degrades gracefully without any config change. MCP's
+    // gating lives IN this config — an auth_failed connection would still get
+    // a live mcp.servers entry, so OpenClaw would keep attempting (and
+    // failing) the initialize handshake on every reload. Filtering here keeps
+    // the config honest about what's actually reachable.
+    const mcpConnectionsById = new Map<string, typeof integrationConnections.$inferSelect>();
+    const mcpAgentToolsByConn = new Map<string, Record<string, string[]>>();
+
+    for (const row of allPermissions) {
+      const perm = row.agent_connection_permissions;
+      const conn = row.integration_connections;
+      if (perm.model !== "mcp") continue;
+      if (conn.type !== "mcp" || conn.status !== "active") continue;
+
+      mcpConnectionsById.set(conn.id, conn);
+
+      // DRIFT FILTER: a grant only survives into tools.allow if the tool is
+      // STILL present in the connection's most recently synced data.tools. A
+      // re-sync (POST .../sync) can remove a tool from data.tools after the
+      // grant row was written — the permissions route's own tool-existence
+      // check (T5) only guards the moment of granting, not later drift.
+      // Without this intersection, a revoked tool would stay silently
+      // allowed until some unrelated regenerate happened to notice — this IS
+      // that check, on every regenerate.
+      const syncedTools = new Set(
+        ((conn.data as McpIntegrationData | null)?.tools ?? []).map((t) => t.name)
+      );
+      if (!syncedTools.has(perm.operation)) continue;
+
+      if (!mcpAgentToolsByConn.has(conn.id)) mcpAgentToolsByConn.set(conn.id, {});
+      const agentTools = mcpAgentToolsByConn.get(conn.id)!;
+      if (!agentTools[perm.agentId]) agentTools[perm.agentId] = [];
+      agentTools[perm.agentId].push(perm.operation);
+    }
+
+    // Every entry in mcpAgentToolsByConn was only created immediately before
+    // pushing its first surviving tool above, so by construction it always
+    // has at least one agent with at least one tool — a connection whose
+    // every grant drift-filtered out simply never got an entry at all,
+    // which is exactly what keeps it out of mcp.servers below.
+    const nativeInputs: NativeMcpConnectionInput[] = [];
+    for (const [connId, agentTools] of mcpAgentToolsByConn) {
+      const conn = mcpConnectionsById.get(connId)!;
+      const data = (conn.data ?? {}) as McpIntegrationData;
+      nativeInputs.push({
+        id: connId,
+        transport: data.transport ?? "http",
+        agentTools,
+      });
+    }
+
+    if (nativeInputs.length > 0) {
+      const proxyBaseUrl = internalApiBaseUrl();
+      const native = buildNativeMcp(nativeInputs, {
+        proxyBaseUrl,
+        gatewayToken: gatewayTokenString,
+      });
+      config.mcp = { servers: native.servers };
+
+      // Merge the per-agent MCP tool allowlist into
+      // agents.entries.<id>.tools.allow, APPENDED after computeAllowedTools()'s
+      // fail-closed base — never replacing it. buildAgentsBlock assigns
+      // `agentEntries` to config.agents.entries by reference, so mutating the
+      // entries here is reflected in the emitted config.
+      for (const [agentId, agentEntry] of Object.entries(agentEntries)) {
+        const allow = native.toolAllowByAgent[agentId];
+        if (!allow || allow.length === 0) continue;
+        const tools = (agentEntry.tools as Record<string, unknown>) ?? {};
+        const existingAllow = (tools.allow as string[] | undefined) ?? [];
+        agentEntry.tools = { ...tools, allow: [...existingAllow, ...allow] };
+      }
+
+      // Dynamic per-connection skills (D2, T7): one SKILL.md per (agent,
+      // connection) pair with surviving grants, built from EXACTLY the same
+      // drift-filtered mcpAgentToolsByConn intersection used for
+      // tools.allow above — a tool that isn't allowed never appears in the
+      // skill body either. Never written to agents.skills (DB) — dynamic,
+      // not persisted.
+      // List each dynamic skill in pinchy-files' `## Skills` block, the same
+      // way the DB skills are listed above: OpenClaw 2026.9 renders its own
+      // skills section only when the built-in `read` tool is visible, which
+      // tools.allow denies, so agents.entries.<id>.skills alone never reaches
+      // the prompt. The skills directory is granted READ-ONLY, never
+      // write_paths.
+      const listSkillInFilesConfig = (agentId: string, skillId: string, description: string) => {
+        const filesConfig = pluginConfigs["pinchy-files"]?.[agentId] as
+          Record<string, unknown> | undefined;
+        if (!filesConfig) return;
+        const workspaceSkills = `${getOpenClawWorkspacePath(agentId)}/skills`;
+        const allowed = (filesConfig.allowed_paths as string[] | undefined) ?? [];
+        if (!allowed.includes(workspaceSkills)) {
+          filesConfig.allowed_paths = [...allowed, workspaceSkills];
+        }
+        filesConfig.skills = [
+          ...((filesConfig.skills as unknown[] | undefined) ?? []),
+          { name: skillId, description, location: `${workspaceSkills}/${skillId}/SKILL.md` },
+        ];
+      };
+
+      for (const [connId, agentTools] of mcpAgentToolsByConn) {
+        const conn = mcpConnectionsById.get(connId)!;
+        const data = (conn.data ?? {}) as McpIntegrationData;
+        // `?? []` is defense-in-depth, matching the DRIFT FILTER's own
+        // `?.tools ?? []` above — by construction every connId reaching
+        // this loop already had a matching entry in data.tools (that's
+        // exactly what let it survive into mcpAgentToolsByConn), so this
+        // guard should never actually be exercised.
+        const toolsByName = new Map((data.tools ?? []).map((t) => [t.name, t]));
+        const skillId = mcpSkillId(connId);
+
+        for (const [agentId, toolNames] of Object.entries(agentTools)) {
+          const grantedTools = toolNames
+            .map((name) => toolsByName.get(name))
+            .filter((t): t is McpTool => t !== undefined);
+          const body = buildMcpSkillBody({ id: conn.id, name: conn.name }, grantedTools);
+          writeWorkspaceSkill(agentId, skillId, body);
+          listSkillInFilesConfig(agentId, skillId, parseSkillFrontmatter(body).description);
+
+          if (!liveMcpSkillIdsByAgent.has(agentId)) liveMcpSkillIdsByAgent.set(agentId, new Set());
+          liveMcpSkillIdsByAgent.get(agentId)!.add(skillId);
+        }
+      }
+
+      // Append the dynamic skill ids AFTER the KNOWN_SKILLS validation loop
+      // earlier in this function (the `for (const id of rawSkills)` block
+      // that throws on an unknown id) — these ids are never in KNOWN_SKILLS
+      // by design (D2: derived from connections, not authored source), so
+      // running them through that validation would throw on every agent
+      // with an MCP grant. `agentEntries` is the same object referenced by
+      // config.agents.entries (see the tools.allow append above for the same
+      // by-reference-mutation rationale).
+      for (const [agentId, agentEntry] of Object.entries(agentEntries)) {
+        const ids = liveMcpSkillIdsByAgent.get(agentId);
+        if (!ids || ids.size === 0) continue;
+        const existingSkills = (agentEntry.skills as string[] | undefined) ?? [];
+        agentEntry.skills = [...existingSkills, ...ids];
+      }
+    }
+  }
+
+  // Remove skill directories the agent no longer holds. Two cases share one
+  // pass: a static skill that left agent.skills (a DB edit, a migration, or
+  // the skill editing planned in #543 — agent settings cannot change it
+  // today), and an `mcp-*` skill whose connection or grant is gone (D2:
+  // "connection gone → skill gone").
+  //
+  // This is not litter collection. pinchy-files grants <workspace>/skills
+  // read-only, so a SKILL.md left on disk stays readable through pinchy_read
+  // after the skill is dropped: the agent drops out of the index but can still open the
+  // revoked skill's instructions. Tools stay gated by allowedTools and plugin
+  // permissions, so what leaks is guidance, never a permission — but the
+  // revoke should still take the guidance with it.
+  //
+  // Runs for every live agent regardless of whether isMcpEnabled() or any
+  // connection currently has grants — liveMcpSkillIdsByAgent is empty in both
+  // of those cases, so a flag toggled off also clears the dynamic skills.
+  // Keep set = the agent's current static skills + its live MCP skills; the
+  // rest of <workspace>/skills/ goes. removeWorkspaceSkill validates the id,
+  // so a name that is not a plain skill id can never reach outside skills/.
+  for (const agent of liveAgents) {
+    const keep = new Set<string>(liveMcpSkillIdsByAgent.get(agent.id) ?? []);
+    for (const id of (agent.skills as string[] | null) ?? []) keep.add(id);
+    for (const onDiskId of listWorkspaceSkillIds(agent.id)) {
+      if (keep.has(onDiskId)) continue;
+      try {
+        removeWorkspaceSkill(agent.id, onDiskId);
+      } catch (err) {
+        // Defensive: a directory name that somehow doesn't satisfy
+        // assertValidSkillId (e.g. external tampering) must not crash the
+        // whole config regenerate over one stray entry.
+        console.warn(
+          `[openclaw-config] Failed to remove stale skill directory "${onDiskId}" for agent ${agent.id}: ${String(err)}`
+        );
+      }
+    }
   }
 
   // Build the allow list. Two requirements:
@@ -1398,9 +1656,19 @@ async function regenerateOpenClawConfigOnce(options: RegenerateOptions): Promise
   //     the key-less, offline GGUF backend we pin in memory.search above. Installed + bundled in Dockerfile.openclaw; without it in
   //     plugins.allow the `local` provider never loads and memory_search resolves
   //     to nothing (the same silent-recall failure, one layer down).
+  //   - memory-core: owner of the memory slot, so the gateway loads it anyway,
+  //     but OpenClaw 2026.12 refuses its `openclaw memory` CLI without this.
+  //     An upgraded install gets it here, from the regenerate Pinchy runs at
+  //     boot before OpenClaw starts.
   // (REQUIRED_BUNDLED_PLUGINS lives in paths.ts: the boot seed writes it too.)
 
-  const DISABLED_OPENCLAW_PLUGINS = new Set(["acpx", "bonjour", "device-pair", "phone-control"]);
+  const DISABLED_OPENCLAW_PLUGINS = new Set([
+    "acpx",
+    "bonjour",
+    "device-pair",
+    "phone-control",
+    "skill-workshop",
+  ]);
   const isWanted = (p: string) =>
     !DISABLED_OPENCLAW_PLUGINS.has(p) && (!isPinchyPlugin(p) || ourPlugins.has(p));
   // Keep existing entries (in their current positions) that we still want.
@@ -1462,6 +1730,26 @@ async function regenerateOpenClawConfigOnce(options: RegenerateOptions): Promise
       dreaming: {
         ...((memoryCoreConfig.dreaming as Record<string, unknown> | undefined) ?? {}),
         enabled: false,
+      },
+    },
+  };
+
+  // Skill Workshop's autonomous self-learning is `auto` by default: after a
+  // substantial turn a background model run drafts a skill and applies it
+  // without approval. Pinchy agents run an explicit, admin-chosen skill list,
+  // and a skill the runtime writes for itself is a change no admin approved and
+  // the audit trail never sees. OpenClaw 2026.11.10 made the Workshop a bundled
+  // plugin: it is kept off the allow-list, and its mode is forced off as well so
+  // that enabling the plugin elsewhere does not start the learning.
+  const workshopEntry = (entries["skill-workshop"] as Record<string, unknown> | undefined) ?? {};
+  const workshopConfig = (workshopEntry.config as Record<string, unknown> | undefined) ?? {};
+  entries["skill-workshop"] = {
+    ...workshopEntry,
+    config: {
+      ...workshopConfig,
+      autonomous: {
+        ...((workshopConfig.autonomous as Record<string, unknown> | undefined) ?? {}),
+        mode: "off",
       },
     },
   };
@@ -1973,8 +2261,8 @@ async function regenerateOpenClawConfigOnce(options: RegenerateOptions): Promise
   const newContent = JSON.stringify(config, null, 2).trimEnd() + "\n";
   // The file as it is NOW, not as this regenerate read it at the start: a push
   // may have landed in between.
-  // Unreadable (OpenClaw's root:0600 restart write, before the chmod loop
-  // reopens it) is not "missing": the size guard, the key-less bridge and the
+  // Unreadable (OpenClaw's root:0600 restart write, before the permission
+  // watcher reopens it) is not "missing": the size guard, the key-less bridge and the
   // shrink expectation below all judge against this file, and secrets.json
   // must not lose a key a file we could not read may still name. So a
   // persistent EACCES skips the regenerate, writing neither file — like the

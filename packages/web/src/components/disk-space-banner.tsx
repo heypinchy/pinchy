@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { X } from "lucide-react";
 import { apiGet } from "@/lib/api-client";
+import { AMBER_BAR } from "@/components/amber-bar";
 import { DocsLink } from "@/components/docs-link";
 import type { DiskReport } from "@/lib/disk-space";
 
@@ -66,7 +67,7 @@ export function DiskSpaceBanner({ isAdmin }: { isAdmin: boolean }) {
     <div
       role="alert"
       data-testid="disk-space-banner"
-      className="relative px-8 py-2 text-sm text-center bg-amber-500 text-white"
+      className={`relative px-8 py-2 text-sm text-center ${AMBER_BAR}`}
     >
       Your server is running low on disk space: {freeGb} GB free. The knowledge-base index,
       converted documents and Docker images all grow there, and the next upgrade needs about 10 GB

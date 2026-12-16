@@ -215,7 +215,7 @@ describe("writeSecretsFile", () => {
   // writeSecretsFile writes the bundle it is given — nothing more. An earlier
   // design kept a value the running config still pointed at, read back from
   // the previous file; in production Pinchy cannot read that file
-  // (fix-config-permissions.sh: root:root 0600 every 50 ms), so it kept
+  // (fix-config-permissions.sh: root:root 0600 after every write), so it kept
   // nothing there. openclaw.json is rewritten to stop naming a value before it
   // leaves this file instead (openclaw-config/keyless-bridge.ts). What the
   // previous file still decides — the reload flag — must fail safe when it

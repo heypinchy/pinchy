@@ -194,7 +194,7 @@ describe("assertMailHostAllowed", () => {
     // host exactly as stored. `a%b.attacker.test` was checked as `a`
     // (unresolvable → let through), `[a.attacker.test` as `a.attacker.test`,
     // and the client then handed the raw string to a resolver. Measured: glibc
-    // and c-ares (our node:22-slim images) refuse such names, musl sends the
+    // and c-ares (our node:24-slim images) refuse such names, musl sends the
     // query and connects to the answer — so the check was only as good as the
     // libc. Now the host must already be something every resolver reads the
     // same way, and it is resolved verbatim.

@@ -3,8 +3,7 @@ import { withAdmin, withAuth } from "@/lib/api-auth";
 import { parseRequestBody } from "@/lib/api-validation";
 import { appendAuditLog } from "@/lib/audit";
 import { getInstancePolicy, setInstancePolicy, type InstancePolicy } from "@/lib/instance-policy";
-import { regenerateOpenClawConfig } from "@/lib/openclaw-config";
-import { recalculateTelegramAllowStores } from "@/lib/telegram-allow-store";
+import { applyTelegramAccessChange } from "@/lib/telegram-access-change";
 import { instancePolicySchema } from "@/lib/schemas/governance";
 
 /**
@@ -57,8 +56,7 @@ export const PUT = withAdmin(async (request, _ctx, session) => {
   // Telegram door stays open while the setting reads off. Both refreshes are
   // idempotent, so a redundant one costs a no-op write at most.
   if (unchanged || changes.memberPersonalAgents) {
-    await regenerateOpenClawConfig();
-    await recalculateTelegramAllowStores();
+    await applyTelegramAccessChange();
   }
 
   return NextResponse.json(next);

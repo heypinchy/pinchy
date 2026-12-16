@@ -12,13 +12,13 @@
  * This spec is the regression guard: it asserts the integration stack is
  * actually running Pinchy as uid 999 (production-image entrypoint demotes
  * via `su -s /bin/sh pinchy`), OpenClaw as uid 0, AND that the cross-uid
- * repair tick in `config/fix-config-permissions.sh` (run every 50 ms by
- * `config/start-openclaw.sh`) does exactly its job on the shared volume:
+ * repair in `config/fix-config-permissions.sh` (run by `config/start-openclaw.sh`
+ * on every change it watches) does exactly its job on the shared volume:
  *
  *   - it hands a bootstrap file OpenClaw created as root to uid 999, so
  *     Pinchy can rewrite it (#1095);
  *   - it leaves OpenClaw's `credentials/` private to root. Up to OpenClaw
- *     2026.8 Pinchy read Telegram pairing files there and the tick opened the
+ *     2026.8 Pinchy read Telegram pairing files there and the repair opened the
  *     tree to everyone; since 2026.9 Pinchy reads nothing there, and OpenClaw's
  *     browser relay ignores its secret when another uid owns it and chmods it
  *     back to 0600 when someone else can read it.
@@ -34,12 +34,12 @@
  * Failure modes this catches:
  *   1. Pinchy container is built from the dev Dockerfile (no pinchy user;
  *      `--user pinchy` fails outright). Same hole as before #196.
- *   2. The repair tick removed or broken (a root-owned bootstrap file stays
+ *   2. The repair removed or broken (a root-owned bootstrap file stays
  *      unwritable for uid 999).
  *   3. The shared volume isn't actually shared (Pinchy reads its own,
  *      empty mount instead of OpenClaw's writes — probe file is missing).
- *   4. The repair tick opens `credentials/` to uid 999 again. The probe is
- *      written after the stack is up, so this sees the tick only: the
+ *   4. The repair opens `credentials/` to uid 999 again. The probe is
+ *      written after the stack is up, so this sees the repair pass only: the
  *      entrypoint's prune and the modes restored at gateway start are pinned
  *      by fix-volume-ownership.test.ts and fix-config-permissions.test.ts.
  */
@@ -104,12 +104,12 @@ test.describe("Production parity — integration stack runs production images", 
 
   /**
    * Drop a root-owned bootstrap file into a probe workspace and wait until the
-   * repair tick has handed it to uid 999. Returns the file's path in Pinchy's
+   * repair has handed it to uid 999. Returns the file's path in Pinchy's
    * mount. Anything on the volume before this call has been through at least
-   * one full tick once it returns — which is what lets the credentials/ test
+   * one full repair pass once it returns — which is what lets the credentials/ test
    * below assert a negative without a sleep.
    */
-  function awaitRepairTick(workspace: string): string {
+  function awaitRepairPass(workspace: string): string {
     asOpenClawRoot(
       `mkdir -p '/root/.openclaw/workspaces/${workspace}' && ` +
         `cat > '/root/.openclaw/workspaces/${workspace}/AGENTS.md' && ` +
@@ -119,9 +119,9 @@ test.describe("Production parity — integration stack runs production images", 
     );
     const pinchyPath = `/openclaw-config/workspaces/${workspace}/AGENTS.md`;
 
-    // The tick runs every 50 ms inside start-openclaw.sh; 5s is ample. We read
-    // AS THE PINCHY USER (--user pinchy) — a `--user 0` check would pass
-    // whatever the tick does.
+    // The watcher in start-openclaw.sh repairs within milliseconds of the
+    // write; 5s is ample. We read AS THE PINCHY USER (--user pinchy) — a
+    // `--user 0` check would pass whatever the repair does.
     let lastError: unknown = null;
     const deadline = Date.now() + 5000;
     while (Date.now() < deadline) {
@@ -134,7 +134,7 @@ test.describe("Production parity — integration stack runs production images", 
       }
     }
     throw new Error(
-      `The repair tick did not hand a root-owned bootstrap file to uid 999 within 5s.\n` +
+      `The repair did not hand a root-owned bootstrap file to uid 999 within 5s.\n` +
         `Last error: ${String(lastError)}`
     );
   }
@@ -144,7 +144,7 @@ test.describe("Production parity — integration stack runs production images", 
     // Pinchy's next agent save got EACCES on it forever.
     const workspace = `__pinchy_uid_probe_${runId}`;
     try {
-      const pinchyPath = awaitRepairTick(workspace);
+      const pinchyPath = awaitRepairPass(workspace);
       composeExecAs("pinchy", "pinchy", `sh -c "echo rewritten > ${pinchyPath}"`);
       expect(composeExecAs("pinchy", "pinchy", `cat ${pinchyPath}`)).toBe("rewritten");
     } finally {
@@ -156,7 +156,7 @@ test.describe("Production parity — integration stack runs production images", 
     const probeName = `__pinchy_uid_probe_${runId}.secret`;
     const probeOpenClawPath = `/root/.openclaw/credentials/${probeName}`;
     const probePinchyPath = `/openclaw-config/credentials/${probeName}`;
-    const workspace = `__pinchy_uid_probe_${runId}_tick`;
+    const workspace = `__pinchy_uid_probe_${runId}_pass`;
 
     try {
       // Written via stdin rather than embedded in the shell command, so the
@@ -167,9 +167,9 @@ test.describe("Production parity — integration stack runs production images", 
         `probe-${runId}`
       );
 
-      // The probe is on the volume before this tick starts, so the tick has
-      // had its chance to open it.
-      awaitRepairTick(workspace);
+      // The probe is on the volume before the pass below starts, so that pass
+      // has had its chance to open it.
+      awaitRepairPass(workspace);
 
       expect(asOpenClawRoot(`stat -c '%u %a' '${probeOpenClawPath}'`)).toBe("0 600");
       expect(() => composeExecAs("pinchy", "pinchy", `cat ${probePinchyPath}`)).toThrow(

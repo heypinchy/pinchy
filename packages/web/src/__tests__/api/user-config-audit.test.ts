@@ -99,6 +99,12 @@ vi.mock("@/lib/workspace", () => ({
   deleteWorkspace: vi.fn(),
 }));
 
+vi.mock("@/lib/domain", () => ({
+  getDomain: vi.fn().mockResolvedValue(null),
+  // auth.ts reads it in trustedOrigins when Better Auth initialises.
+  getCachedDomain: vi.fn(() => null),
+}));
+
 vi.mock("@/db", () => {
   const db: Record<string, unknown> = {
     select: vi.fn().mockReturnValue({
@@ -247,7 +253,7 @@ describe("audit: DELETE /api/users/[userId]", () => {
       eventType: "user.deleted",
       resource: "user:user-1",
       outcome: "success",
-      detail: { name: "Deleted User" },
+      detail: { name: "Deleted User", personalAgents: [], channelLinksCleared: 0 },
     });
   });
 

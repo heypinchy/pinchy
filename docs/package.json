@@ -3,7 +3,7 @@
   "version": "0.0.1",
   "private": true,
   "engines": {
-    "node": ">=22.22.0 <23"
+    "node": ">=24 <25"
   },
   "scripts": {
     "dev": "sh scripts/inject-version.sh && astro dev; sh scripts/restore-placeholders.sh",
@@ -17,17 +17,17 @@
     "test": "node --test scripts/*.test.mjs"
   },
   "dependencies": {
-    "@astrojs/starlight": "^0.42.6",
-    "astro": "^7.4.7",
+    "@astrojs/starlight": "^0.43.1",
+    "astro": "^7.4.13",
     "astro-loader-github-releases": "^3.0.1",
-    "mermaid": "^11.16.1"
+    "mermaid": "^12.3.0"
   },
   "pnpm": {
     "overrides": {
       "defu@<=6.1.4": "^6.1.5",
       "devalue@<5.9.2": "^5.9.2",
       "esbuild@<0.28.1": ">=0.28.1",
-      "dompurify@<3.4.16": "^3.4.16",
+      "dompurify@<3.5.0": "^3.5.0",
       "h3@>=1.15.0 <1.15.9": "^1.15.9",
       "lodash-es@<4.18.0": "^4.18.0",
       "picomatch@<2.3.2": "~2.3.2",

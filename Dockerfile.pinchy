@@ -7,7 +7,7 @@
 #   3. `prod-deps` — a SEPARATE `pnpm install --prod` so devDependencies
 #      (@playwright/test, vitest, eslint, tailwindcss, typescript, prettier,
 #      @types/*, …) are pruned from the node_modules that ships at runtime.
-#   4. runtime  — a clean node:22-slim that copies in ONLY what the server
+#   4. runtime  — a clean node:24-slim that copies in ONLY what the server
 #      needs at boot: pruned node_modules, the built `.next` (minus the
 #      build-only `.next/cache`), the TypeScript source `tsx` executes
 #      directly, the drizzle migrations `pnpm db:migrate` applies, the
@@ -28,34 +28,26 @@
 # ---------------------------------------------------------------------------
 # Stage: base — shared layout + corepack-enabled pnpm.
 # ---------------------------------------------------------------------------
-# Pull node:22-slim via Google's Docker Hub mirror to avoid Docker Hub
+# Pull node:24-slim via Google's Docker Hub mirror to avoid Docker Hub
 # anonymous-pull rate limits in CI. mirror.gcr.io is a free, no-auth
 # pull-through cache for `library/*` images on Docker Hub.
-FROM mirror.gcr.io/library/node:22-slim AS base
+FROM mirror.gcr.io/library/node:24-slim AS base
 
 # Cache pnpm in a shared location so the non-root pinchy user can use it
 # without re-downloading on every container start.
 ENV COREPACK_HOME=/app/.cache/corepack
 RUN corepack enable
 
-# python3 + build-essential make better-sqlite3's DOCUMENTED fallback real.
-# Its install script is `prebuild-install || node-gyp rebuild --release`: the
-# first half downloads a prebuilt binary, the second compiles one when that
-# download is unusable. Without a toolchain the second half cannot run, so a
-# transient network hiccup — `prebuild-install warn install Request timed out`,
-# observed in CI on 2026-08-05 — is not a slower build, it is a HARD build
-# failure, and a rerun only heals it for as long as the next download happens
-# to succeed (CI run 30994369292 on PR #1110).
-#
-# They sit in `base` and therefore reach ONLY prod-deps and build. The runtime
-# stage is a separate `FROM node:22-slim` that copies the already-installed
-# node_modules, so the 306 MB toolchain never ships — the same builder/runtime
-# split Dockerfile.openclaw makes for this exact module. Keep it here rather
-# than in `runtime`: native-build-toolchain.test.mjs asserts both halves.
-RUN apt-get update && apt-get install -y --no-install-recommends \
-      python3 \
-      build-essential \
-    && rm -rf /var/lib/apt/lists/*
+# No compiler toolchain here, on purpose. better-sqlite3 >= 13 is N-API and
+# ships its prebuilt binaries inside the npm package (prebuilds/ for darwin,
+# linux glibc and musl, win32; x64 and arm64), so `pnpm install` downloads
+# nothing and compiles nothing. Through v12 its install script was
+# `prebuild-install || node-gyp rebuild`, and python3 + build-essential (306 MB)
+# were installed so a failed download could fall back to compiling (CI run
+# 30994369292 on PR #1110). That fallback no longer exists.
+# agent-rules/dependencies.md § "A Documented Fallback That Cannot Run Is Not A
+# Fallback" has the history and what to do if a compile-at-install dependency
+# ever comes back.
 
 WORKDIR /app
 
@@ -148,7 +140,7 @@ RUN rm -rf packages/web/.next/cache
 # --retry-max-time bounds when a retry may still start, not the total wall
 # clock. Keep these flags in step with that file.
 # ---------------------------------------------------------------------------
-FROM mirror.gcr.io/library/node:22-slim AS embedding-model
+FROM mirror.gcr.io/library/node:24-slim AS embedding-model
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl \
     && rm -rf /var/lib/apt/lists/*
 RUN mkdir -p /opt/embedding-models \
@@ -160,7 +152,7 @@ RUN mkdir -p /opt/embedding-models \
 # ---------------------------------------------------------------------------
 # Stage: runtime — minimal image that actually boots the server.
 # ---------------------------------------------------------------------------
-FROM mirror.gcr.io/library/node:22-slim AS runtime
+FROM mirror.gcr.io/library/node:24-slim AS runtime
 
 # Build-time metadata. CI passes --build-arg PINCHY_VERSION + PINCHY_BUILD_SHA;
 # local builds without --build-arg get "dev" so `/api/version` makes that obvious.
@@ -190,8 +182,8 @@ RUN corepack enable
 # renderable artifact the citation chain needs, so a citation can never point
 # at something the reader cannot open.
 #
-# Measured on node:22-slim (247 MB): writer+impress+fonts-liberation = 669 MB
-# (+422 MB); the full `libreoffice` metapackage would be 772 MB. We install
+# Measured on node:22-slim, the same bookworm base (247 MB):
+# writer+impress+fonts-liberation = 669 MB (+422 MB); the full `libreoffice` metapackage would be 772 MB. We install
 # the two page-shaped filters plus Calc:
 #   - libreoffice-calc is here for ONE job: turning a legacy BIFF `.xls` into
 #     an `.xlsx` (#1373). A sheet is still never made into a PDF — a sheet is

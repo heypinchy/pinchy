@@ -6,12 +6,11 @@ set -e
 # to update openclaw.json when providers or agents change.
 #
 # Extracted to config/fix-volume-ownership.sh (same pattern as
-# config/sync-plugins.sh) so the one path it must NOT repair is unit-testable:
-# /openclaw-config/npm is OpenClaw's plugin store, and a plugin candidate that
-# is not root-owned is blocked as "suspicious ownership" — which is how the
-# blanket `chown -R pinchy:pinchy /openclaw-config` that used to live here took
-# the bundled embedding provider down on production (#1196). See the reasoning
-# in that file.
+# config/sync-plugins.sh) so it is unit-testable. It takes only the paths Pinchy
+# writes: OpenClaw refuses much of the rest under a foreign owner, which is how
+# the blanket `chown -R pinchy:pinchy /openclaw-config` that used to live here
+# took the bundled embedding provider down on production (#1196). See the
+# reasoning in that file.
 sh /fix-volume-ownership.sh
 
 # Seed a minimal openclaw.json if the volume doesn't have one yet.

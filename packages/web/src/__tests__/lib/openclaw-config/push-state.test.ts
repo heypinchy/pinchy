@@ -72,6 +72,20 @@ describe("config push pending-state tracker", () => {
     expect(getPendingConfigPushCount()).toBe(0);
   });
 
+  it("takes nothing off the count for a push the reset forgot", () => {
+    // A test's push coroutine can outlive it and settle during the next test,
+    // after the hook zeroed the count. That settle must not uncount the next
+    // test's push: a queued follow-up regenerate would then see no push in
+    // flight and supersede it.
+    trackConfigPushStarted(1);
+    _resetConfigPushState();
+    trackConfigPushStarted(2);
+
+    trackConfigPushSettled(1);
+
+    expect(getPendingConfigPushCount()).toBe(1);
+  });
+
   it("is backed by globalThis so separate module instances share one counter", () => {
     // The Next route bundle and the custom-server (tsx) bundle each get their
     // own module instance of push-state. A plain module-level variable would

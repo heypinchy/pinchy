@@ -35,8 +35,8 @@ describe("callPairingStore", () => {
     });
   });
 
-  // openclaw-node resolves an error response instead of rejecting. Reading
-  // it as success would drop a revocation without a word.
+  // openclaw-node rejects error responses (see the gateway contract test);
+  // should one ever come back resolved, it must not read as success.
   it("throws when the gateway refuses the call", async () => {
     mockRequest.mockResolvedValue({
       ok: false,

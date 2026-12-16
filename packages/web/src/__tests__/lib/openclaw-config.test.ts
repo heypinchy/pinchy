@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { OPENCLAW_SAFETY_REJECTION } from "@/test-helpers/openclaw-write-refusal";
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { dirname } from "path";
 import { isOpenClawLocalBaseUrl } from "@/lib/openclaw-local-url";
@@ -177,6 +178,15 @@ vi.mock("dns/promises", () => {
   return { default: { lookup }, lookup };
 });
 
+const { mockWriteAgentSettings } = vi.hoisted(() => ({
+  mockWriteAgentSettings:
+    vi.fn<typeof import("@/lib/openclaw-config/agent-settings").writeAgentSettings>(),
+}));
+
+vi.mock("@/lib/openclaw-config/agent-settings", () => ({
+  writeAgentSettings: mockWriteAgentSettings,
+}));
+
 const { mockValidateBuiltConfig } = vi.hoisted(() => ({
   mockValidateBuiltConfig: vi.fn<
     typeof import("@/lib/openclaw-config/validate-built-config").validateBuiltConfig
@@ -304,6 +314,7 @@ import {
   trackConfigPushStarted,
   trackConfigPushSettled,
   scheduleShrinkResume,
+  SHRINK_RESUME_DELAY_MS,
 } from "@/lib/openclaw-config/push-state";
 import { db } from "@/db";
 import { getSetting } from "@/lib/settings";
@@ -481,11 +492,11 @@ async function loadOpenClawDreamingResolver(): Promise<{
 }> {
   return {
     resolvePluginConfig: (await loadOpenClawDistExport(
-      /^dreaming-.*\.js$/,
+      /^dreaming-.*\.mjs$/,
       "resolveMemoryDreamingPluginConfig"
     )) as (cfg: unknown) => unknown,
     resolveDreaming: (await loadOpenClawDistExport(
-      /^dreaming-.*\.js$/,
+      /^dreaming-.*\.mjs$/,
       "resolveMemoryDreamingConfig"
     )) as (params: { pluginConfig: unknown; cfg: unknown }) => { enabled: boolean },
   };
@@ -531,11 +542,11 @@ describe("regenerateOpenClawConfig", () => {
     // OpenClaw (root) need to read AND write openclaw.json on the shared
     // /openclaw-config volume. With 0o644, every Pinchy write set the file
     // back to mode 644, then OpenClaw's next internal SIGUSR1 restart wrote
-    // it as root:0600, then start-openclaw.sh's chmod-loop ran 0o666 →
+    // it as root:0600, then start-openclaw.sh's permission repair ran 0o666 →
     // 200 ms race window where Pinchy could read 600 in the Docker smoke
     // test's `Verify OpenClaw config writable by Pinchy` check. Writing
     // 0o666 directly closes Pinchy's contribution to that race. (OpenClaw's
-    // 600 writes still need the chmod-loop, which now ticks at 50 ms.)
+    // 600 writes still need start-openclaw.sh's permission watcher.)
     await regenerateOpenClawConfig();
 
     expect(mockedWriteFileSync).toHaveBeenCalledWith(expect.any(String), expect.any(String), {
@@ -544,28 +555,65 @@ describe("regenerateOpenClawConfig", () => {
     });
   });
 
-  it("should disable heartbeat per agent in the roster", async () => {
-    // Rationale: Heartbeat fires LLM calls in the background and racks up
-    // tokens for every agent, even idle ones. Pinchy disables it by default
-    // (`heartbeat: { every: "0m" }`). We set it per-agent, NOT on agents.defaults,
-    // to avoid hot-reload races with Telegram (openclaw#47458).
-    const agentsData = [
-      { id: "a1", name: "Smithers", model: "anthropic/claude-opus-4-7", createdAt: new Date() },
-      { id: "a2", name: "Jeeves", model: "openai/gpt-5.4", createdAt: new Date() },
-    ];
+  it("emits no heartbeat setting, which OpenClaw 2026.11.5 retired", async () => {
+    // Heartbeat monitors are ordinary automation jobs now, created only by an
+    // operator or by `doctor --fix`. A leftover `heartbeat` key makes the whole
+    // config invalid, so neither the roster nor the defaults may carry one.
     mockedDb.select.mockReturnValue({
-      from: mockFrom(agentsData),
+      from: mockFrom([
+        { id: "a1", name: "Smithers", model: "anthropic/claude-opus-4-7", createdAt: new Date() },
+        { id: "a2", name: "Jeeves", model: "openai/gpt-5.4", createdAt: new Date() },
+      ]),
     } as never);
-    mockedGetSetting.mockResolvedValue(null);
+    mockedReadFileSync.mockReturnValue(
+      JSON.stringify({ agents: { defaults: { heartbeat: { agentId: "a1" } } } })
+    );
 
     await regenerateOpenClawConfig();
 
     const config = JSON.parse(writtenOpenClawConfig(mockedWriteFileSync));
+    expect(rosterOf(config)).toHaveLength(2);
     for (const agent of rosterOf(config)) {
-      expect(agent.heartbeat).toEqual({ every: "0m" });
+      expect(agent).not.toHaveProperty("heartbeat");
     }
-    // Must NOT be in agents.defaults (would cause hot-reload loops)
-    expect(config.agents.defaults?.heartbeat).toBeUndefined();
+    expect(config.agents.defaults).not.toHaveProperty("heartbeat");
+  });
+
+  it("keeps the agent capabilities OpenClaw 2026.9 turned on by default switched off", async () => {
+    // Each of these changes what an agent or an operator can do without anyone
+    // having decided it. Tool Search and Code Mode put meta-tools in front of
+    // the per-agent allowlist, `notifyOnCreate` writes one user's session title
+    // into a shared agent's main session, and CLI agents start external coding
+    // engines from the gateway. Enabling any of them is its own decision.
+    await regenerateOpenClawConfig();
+
+    const config = JSON.parse(writtenOpenClawConfig(mockedWriteFileSync));
+    expect(config.tools.toolSearch).toBe(false);
+    expect(config.tools.codeMode).toBe(false);
+    expect(config.session.notifyOnCreate).toBe(false);
+    expect(config.gateway.cliAgents).toEqual({ enabled: false });
+    // Uploads stay at their default: Pinchy sends chat attachments through the
+    // gateway, and `false` would reject them.
+    expect(config.gateway).not.toHaveProperty("uploads");
+  });
+
+  it("writes each live agent's own settings, and none for a deleted one", async () => {
+    mockedDb.select.mockReturnValue({
+      from: mockFrom([
+        { id: "a1", name: "Smithers", model: "anthropic/claude-opus-4-7", createdAt: new Date() },
+        {
+          id: "gone",
+          name: "Gone",
+          model: "anthropic/claude-opus-4-7",
+          createdAt: new Date(),
+          deletedAt: new Date(),
+        },
+      ]),
+    } as never);
+
+    await regenerateOpenClawConfig();
+
+    expect(mockWriteAgentSettings.mock.calls).toEqual([["a1"]]);
   });
 
   it("reads the config by path, not by call order, when workspace writes precede it", async () => {
@@ -985,7 +1033,6 @@ describe("regenerateOpenClawConfig", () => {
         allow: computeAllowedTools([]),
         fs: { workspaceOnly: true },
       },
-      heartbeat: { every: "0m" },
       // Empty skills allowlist is intentional — see master issue #543.
       // Excludes OC's 58 bundled desktop skills (1password, apple-notes,
       // ...) from agents Pinchy never opted into them on.
@@ -1000,7 +1047,6 @@ describe("regenerateOpenClawConfig", () => {
         allow: computeAllowedTools([]),
         fs: { workspaceOnly: true },
       },
-      heartbeat: { every: "0m" },
       skills: [],
     });
   });
@@ -1302,7 +1348,11 @@ describe("regenerateOpenClawConfig", () => {
     });
     // OpenClaw-enriched fields (meta, commands, agents.defaults.*) are preserved
     // to avoid unnecessary diffs that trigger hot-reloads breaking Telegram polling
-    expect(config.meta).toEqual({ version: "1.2.3", generatedAt: "2025-01-01T00:00:00Z" });
+    expect(config.meta).toEqual({
+      version: "1.2.3",
+      generatedAt: "2025-01-01T00:00:00Z",
+      migrations: { skillWorkshopPlugin: true },
+    });
     expect(config.gateway.mode).toBe("local");
     expect(config.gateway.bind).toBe("lan");
   });
@@ -1838,20 +1888,54 @@ describe("regenerateOpenClawConfig", () => {
       // admin-chosen skill list; a skill the runtime writes for itself is a
       // change no admin approved and the audit trail never sees.
       const resolveWorkshop = (await loadOpenClawDistExport(
-        /^config-.*\.js$/,
+        /^config-.*\.mjs$/,
         "resolveSkillWorkshopConfig"
       )) as (cfg: unknown) => { autonomous: { mode: string } };
 
       await regenerateOpenClawConfig();
       const config = JSON.parse(writtenOpenClawConfig(mockedWriteFileSync));
 
+      // OpenClaw 2026.11.10 moved the Workshop into a bundled plugin: off the
+      // allow-list it does not load at all, and its mode stays off besides.
+      expect(config.plugins.allow).not.toContain("skill-workshop");
+      expect(config).not.toHaveProperty("skills");
       expect(resolveWorkshop(config).autonomous.mode).toBe("off");
 
-      const withoutSkills = structuredClone(config);
-      delete withoutSkills.skills;
-      expect(resolveWorkshop(withoutSkills).autonomous.mode).toBe("auto");
+      const withoutEntry = structuredClone(config);
+      delete withoutEntry.plugins.entries["skill-workshop"];
+      expect(resolveWorkshop(withoutEntry).autonomous.mode).toBe("auto");
     }
   );
+
+  // Without OpenClaw's migration marker, 2026.11.10+ treats a skill-workshop
+  // entry as policy left over from the built-in Workshop: it ignores the entry
+  // and refuses the next config write that touches plugins.
+  it("marks the Skill Workshop policy as migrated, keeping the rest of meta", async () => {
+    mockedReadFileSync.mockReturnValue(
+      JSON.stringify({
+        meta: { lastTouchedVersion: "2026.9.2", migrations: { other: true } },
+      })
+    );
+
+    await regenerateOpenClawConfig();
+
+    const config = JSON.parse(writtenOpenClawConfig(mockedWriteFileSync));
+    expect(config.meta).toEqual({
+      lastTouchedVersion: "2026.9.2",
+      migrations: { other: true, skillWorkshopPlugin: true },
+    });
+  });
+
+  it("takes skill-workshop off an allow-list that already carries it", async () => {
+    mockedReadFileSync.mockReturnValue(
+      JSON.stringify({ plugins: { allow: ["skill-workshop", "llama-cpp"] } })
+    );
+
+    await regenerateOpenClawConfig();
+
+    const config = JSON.parse(writtenOpenClawConfig(mockedWriteFileSync));
+    expect(config.plugins.allow).not.toContain("skill-workshop");
+  });
 
   it("pins memory-search to the bundled local embedding provider (no API key, offline)", async () => {
     // memory_search / memory_get ride on memory-core's embedding index.
@@ -2125,15 +2209,15 @@ describe("regenerateOpenClawConfig", () => {
       const config = JSON.parse(writtenOpenClawConfig(mockedWriteFileSync));
 
       const resolveEffectiveToolPolicy = (await loadOpenClawDistExport(
-        /^agent-tools\.policy-.*\.js$/,
+        /^agent-tools\.policy-.*\.mjs$/,
         "resolveEffectiveToolPolicy"
       )) as (params: { config: unknown; agentId: string }) => unknown;
       const buildSteps = (await loadOpenClawDistExport(
-        /^tool-policy-pipeline-.*\.js$/,
+        /^tool-policy-pipeline-.*\.mjs$/,
         "buildDefaultToolPolicyPipelineSteps"
       )) as (policy: unknown) => unknown[];
       const applyPipeline = (await loadOpenClawDistExport(
-        /^tool-policy-pipeline-.*\.js$/,
+        /^tool-policy-pipeline-.*\.mjs$/,
         "applyToolPolicyPipeline"
       )) as (params: {
         tools: { name: string }[];
@@ -2142,7 +2226,7 @@ describe("regenerateOpenClawConfig", () => {
         steps: unknown[];
       }) => { name: string }[];
       const listCoreToolSections = (await loadOpenClawDistExport(
-        /^tool-catalog-.*\.js$/,
+        /^tool-catalog-.*\.mjs$/,
         "listCoreToolSections"
       )) as () => { tools: { id: string }[] }[];
 
@@ -2181,7 +2265,7 @@ describe("regenerateOpenClawConfig", () => {
       // another agent's sessions, or another user's session of the same shared
       // agent. "self" keeps each session to itself.
       const resolveSessionToolsVisibility = (await loadOpenClawDistExport(
-        /^session-visibility-.*\.js$/,
+        /^session-visibility-.*\.mjs$/,
         "resolveSessionToolsVisibility"
       )) as (cfg: unknown) => string;
 
@@ -4319,13 +4403,13 @@ describe("regenerateOpenClawConfig", () => {
 
   it("retries readExistingConfig after 300 ms when it returns empty (EACCES/transient race)", async () => {
     // Scenario: OpenClaw's in-process SIGUSR1 restart rewrites openclaw.json
-    // as root:0600 before start-openclaw.sh's chmod loop restores 0666.
+    // as root:0600 before start-openclaw.sh's permission watcher restores 0666.
     // Under CI load the chmod may not run within readExistingConfig()'s
     // 5×100ms budget → returns {} → meta absent → config.apply sends
     // meta-less payload → OpenClaw 4.27 "missing-meta-before-write" anomaly
     // → sentinel restoration broken → spurious full gateway restart (#193).
     // The fix is a single 300ms async retry: if the first read returns empty,
-    // wait one chmod-loop tick and try again.
+    // give the permission watcher its moment and try again.
     vi.useFakeTimers();
     try {
       let configReadCount = 0;
@@ -4354,7 +4438,11 @@ describe("regenerateOpenClawConfig", () => {
       expect(openclaw).toBeDefined();
       const config = JSON.parse(openclaw![1] as string);
       // meta must be preserved from the retry read, not absent due to empty first read
-      expect(config.meta).toEqual({ version: "4.27.0", generatedAt: "2025-01-01T00:00:00Z" });
+      expect(config.meta).toEqual({
+        version: "4.27.0",
+        generatedAt: "2025-01-01T00:00:00Z",
+        migrations: { skillWorkshopPlugin: true },
+      });
     } finally {
       vi.useRealTimers();
     }
@@ -4378,7 +4466,7 @@ describe("regenerateOpenClawConfig", () => {
     // The contract: when the existing file is provably unreadable (EACCES,
     // not ENOENT), regenerate must NOT write a thin payload. Skip the write
     // and rely on the next regenerate (or boot-inits) to heal once the
-    // chmod loop restores 0666.
+    // permission watcher restores 0666.
     //
     // We do NOT use fake timers here — `readExistingConfig`'s synchronous
     // busy-wait uses real Date.now() and would hang under fake clocks.
@@ -4536,7 +4624,10 @@ describe("regenerateOpenClawConfig", () => {
       await drainBackgroundCoroutine();
 
       const appliedPayload = JSON.parse(String(mockConfigApply.mock.calls[0][0]));
-      expect(appliedPayload.meta).toEqual(metaBlock);
+      expect(appliedPayload.meta).toEqual({
+        ...metaBlock,
+        migrations: { skillWorkshopPlugin: true },
+      });
     });
 
     it("cancels pending retries when a newer pushConfigInBackground call starts", async () => {
@@ -4916,6 +5007,48 @@ describe("regenerateOpenClawConfig", () => {
       expect(mockConfigApply).toHaveBeenCalledTimes(1);
       expect(String(mockConfigApply.mock.calls[0][0])).toContain('"FRESH"');
       expect(String(mockConfigApply.mock.calls[0][0])).not.toContain('"STALE"');
+    });
+
+    it("a push parked since an earlier test queues no follow-up in the next one", async () => {
+      // The other half of that leak. The parked coroutine no longer applies, but
+      // waking superseded it still owed its change a follow-up regenerate — in
+      // the later test's world. With the count the hook had just zeroed, the
+      // same wake took that test's push off it, so the follow-up ran at once and
+      // superseded the push: "queues a follow-up when OpenClaw was not
+      // connected" then never saw it fall back.
+      let releaseParkedGet!: (value: unknown) => void;
+      mockConfigGet
+        .mockImplementationOnce(
+          () =>
+            new Promise((resolve) => {
+              releaseParkedGet = resolve;
+            })
+        )
+        .mockImplementation(() => new Promise(() => {}));
+      mockGetClient.mockReturnValue({
+        config: { get: mockConfigGet, apply: mockConfigApply },
+      });
+      const resumeStale = vi.fn();
+      vi.useFakeTimers();
+
+      pushConfigInBackground(JSON.stringify({ env: { STALE: "1" } }), {
+        fullRegenerate: true,
+        resumeStrandedShrink: resumeStale,
+      });
+      await vi.advanceTimersByTimeAsync(0);
+
+      // The next test: the hooks run, then it pushes.
+      _supersedePendingPushes();
+      _resetConfigPushState();
+      pushConfigInBackground(JSON.stringify({ env: { FRESH: "2" } }));
+
+      releaseParkedGet({ hash: "h-stale" });
+      // Past every re-check a queued follow-up would spend waiting for pushes.
+      await vi.advanceTimersByTimeAsync(SHRINK_RESUME_DELAY_MS * 100);
+
+      expect(getPendingConfigPushCount()).toBe(1);
+      expect(resumeStale).not.toHaveBeenCalled();
+      expect(undeliveredConfigChange()).toBe(false);
     });
 
     it("applies config via config.apply even when OC in-memory config and file both lack meta (no obsolete meta-guard)", async () => {
@@ -5965,6 +6098,8 @@ describe("seedRestartClassOverridesIfMissing", () => {
     // seed them off up front so the first regenerate isn't a missing-then-added
     // diff that triggers a SIGUSR1 restart.
     expect(written.gateway?.terminal?.enabled).toBe(false);
+    // Part of the restart-class `gateway` block too.
+    expect(written.gateway?.cliAgents?.enabled).toBe(false);
     // OpenClaw has no reload rule for `attachments` (root `media` until
     // 2026.7), so the first regenerate adding ttlHours would restart the
     // gateway — seed it up front too.
@@ -5976,7 +6111,25 @@ describe("seedRestartClassOverridesIfMissing", () => {
     expect(written.gateway?.bind).toBe("lan");
     // Keeps the globally installed pinchy-* plugins off until the wizard's
     // regenerate writes them with their config.
-    expect(written.plugins?.allow).toEqual(["document-extract", "llama-cpp"]);
+    expect(written.plugins?.allow).toEqual(["document-extract", "llama-cpp", "memory-core"]);
+  });
+
+  // OpenClaw starts on this file before any regenerate. Without the marker it
+  // treats the built-in Workshop as not yet migrated: it ignores the entry that
+  // switches self-learning off and refuses later writes that touch `plugins`.
+  it("switches Skill Workshop off and marks its policy as migrated", () => {
+    mockedReadFileSync.mockReturnValue(
+      JSON.stringify({ meta: { lastTouchedVersion: "2026.9.2" } })
+    );
+
+    expect(seedRestartClassOverridesIfMissing()).toBe(true);
+
+    const written = JSON.parse(String(findOpenClawConfigWrite(mockedWriteFileSync)![1]));
+    expect(written.plugins.entries["skill-workshop"].config.autonomous.mode).toBe("off");
+    expect(written.meta).toEqual({
+      lastTouchedVersion: "2026.9.2",
+      migrations: { skillWorkshopPlugin: true },
+    });
   });
 
   it("seeds attachments.ttlHours when it is missing and keeps OpenClaw's attachments siblings", () => {
@@ -6011,6 +6164,7 @@ describe("seedRestartClassOverridesIfMissing", () => {
   // fails if its condition is dropped from the seed's skip check — a fixture
   // that misses two fields would stay green with either condition gone.
   const allOverridesCorrect = () => ({
+    meta: { migrations: { skillWorkshopPlugin: true } },
     gateway: {
       mode: "local",
       bind: "lan",
@@ -6019,12 +6173,16 @@ describe("seedRestartClassOverridesIfMissing", () => {
         allowedOrigins: ["http://localhost:18789", "http://127.0.0.1:18789"],
       },
       terminal: { enabled: false },
+      cliAgents: { enabled: false },
     },
     discovery: { mdns: { mode: "off" } },
     update: { checkOnStart: false },
     plugins: {
-      allow: ["document-extract", "llama-cpp"],
-      entries: { canvas: { config: { host: { enabled: false } } } },
+      allow: ["document-extract", "llama-cpp", "memory-core"],
+      entries: {
+        canvas: { config: { host: { enabled: false } } },
+        "skill-workshop": { config: { autonomous: { mode: "off" } } },
+      },
     },
     attachments: { ttlHours: 48 },
     memory: { search: { provider: "local", local: { modelPath: MEMORY_EMBEDDING_MODEL_PATH } } },
@@ -6051,6 +6209,11 @@ describe("seedRestartClassOverridesIfMissing", () => {
       expectFixed: (w) => expect(w.gateway.controlUi.enabled).toBe(false),
     },
     {
+      field: "gateway.cliAgents.enabled",
+      breakIt: (c) => (c.gateway.cliAgents.enabled = true),
+      expectFixed: (w) => expect(w.gateway.cliAgents.enabled).toBe(false),
+    },
+    {
       field: "discovery.mdns.mode",
       breakIt: (c) => (c.discovery.mdns.mode = "auto"),
       expectFixed: (w) => expect(w.discovery.mdns.mode).toBe("off"),
@@ -6072,7 +6235,8 @@ describe("seedRestartClassOverridesIfMissing", () => {
       // refuses to start, so the wizard is never reached.
       field: "plugins.allow (missing)",
       breakIt: (c) => delete (c.plugins as Partial<Fixture["plugins"]>).allow,
-      expectFixed: (w) => expect(w.plugins.allow).toEqual(["document-extract", "llama-cpp"]),
+      expectFixed: (w) =>
+        expect(w.plugins.allow).toEqual(["document-extract", "llama-cpp", "memory-core"]),
     },
     {
       field: "attachments.ttlHours",
@@ -6151,6 +6315,32 @@ describe("seedRestartClassOverridesIfMissing", () => {
     expect(written.bindings[1]).toEqual(existing.bindings[1]);
   });
 
+  it("removes the heartbeat and skills.workshop keys OpenClaw 2026.11 retired (upgrade from Pinchy on 2026.9)", () => {
+    // Both make the file invalid for the 2026.12 gateway, and an install coming
+    // from 2026.9 carries them in the keyed `agents.entries` layout.
+    const existing = {
+      ...allOverridesCorrect(),
+      agents: {
+        ownership: "explicit",
+        defaults: { heartbeat: { agentId: "a" }, thinkingDefault: "low" },
+        entries: {
+          a: { name: "A", heartbeat: { every: "0m" } },
+          b: { name: "B", heartbeat: { every: "0m" } },
+        },
+      },
+      skills: { workshop: { autonomous: { mode: "off" } }, load: { extraDirs: ["/x"] } },
+    };
+    mockedReadFileSync.mockReturnValue(JSON.stringify(existing));
+
+    expect(seedRestartClassOverridesIfMissing()).toBe(true);
+    const written = JSON.parse(String(findOpenClawConfigWrite(mockedWriteFileSync)![1]));
+
+    expect(written.agents.entries).toEqual({ a: { name: "A" }, b: { name: "B" } });
+    expect(written.agents.ownership).toBe("explicit");
+    expect(written.agents.defaults).toEqual({ thinkingDefault: "low" });
+    expect(written.skills).toEqual({ load: { extraDirs: ["/x"] } });
+  });
+
   it("does not rewrite a file already in OpenClaw 2026.9's layout", () => {
     // The migration must be a no-op on a current file, or every boot writes.
     const existing = {
@@ -6183,6 +6373,7 @@ describe("seedRestartClassOverridesIfMissing", () => {
     // Production case: Docker-managed named volume populated from the image's
     // baked-in `config/openclaw.json` already carries these. No write needed.
     const existing = {
+      meta: { migrations: { skillWorkshopPlugin: true } },
       gateway: {
         mode: "local",
         bind: "lan",
@@ -6191,12 +6382,16 @@ describe("seedRestartClassOverridesIfMissing", () => {
           allowedOrigins: ["http://localhost:18789", "http://127.0.0.1:18789"],
         },
         terminal: { enabled: false },
+        cliAgents: { enabled: false },
       },
       discovery: { mdns: { mode: "off" } },
       update: { checkOnStart: false },
       plugins: {
-        allow: ["document-extract", "llama-cpp"],
-        entries: { canvas: { config: { host: { enabled: false } } } },
+        allow: ["document-extract", "llama-cpp", "memory-core"],
+        entries: {
+          canvas: { config: { host: { enabled: false } } },
+          "skill-workshop": { config: { autonomous: { mode: "off" } } },
+        },
       },
       attachments: { ttlHours: 48 },
       memory: { search: { provider: "local", local: { modelPath: MEMORY_EMBEDDING_MODEL_PATH } } },
@@ -6345,8 +6540,8 @@ describe("seedRestartClassOverridesIfMissing", () => {
     expect(written.plugins.entries.canvas.config.host.enabled).toBe(false);
     expect(written.attachments.ttlHours).toBe(48);
 
-    // Non-restart-class fields preserved byte-for-byte:
-    expect(written.meta).toEqual(existing.meta);
+    // Non-restart-class fields preserved byte-for-byte; meta gains the marker:
+    expect(written.meta).toEqual({ ...existing.meta, migrations: { skillWorkshopPlugin: true } });
     expect(written.gateway.auth).toEqual(existing.gateway.auth);
     expect(written.gateway.controlUi.allowedOrigins).toEqual(["http://localhost:18789"]);
     expect(written.agents).toEqual(existing.agents);
@@ -6623,8 +6818,7 @@ async function loadOpenClawReloadPlanner(): Promise<{
   const require = createRequire(import.meta.url);
   const dist = pathMod.dirname(require.resolve("openclaw"));
   // The watcher's two halves live in different chunks as of 2026.9.2: the path
-  // diff in config-diff, the plan (and its refinement prefixes) in
-  // config-reload-plan. Each loader below refuses an ambiguous or renamed
+  // diff and the plan. Each loader below refuses an ambiguous or renamed
   // export rather than silently checking less.
   const loadChunkExport = async (chunkPattern: RegExp, name: string): Promise<unknown> => {
     const chunks = fsActual.readdirSync(dist).filter((n) => chunkPattern.test(n));
@@ -6649,15 +6843,15 @@ async function loadOpenClawReloadPlanner(): Promise<{
     return fn;
   };
   const diffGatewayReloadPaths = await loadChunkExport(
-    /^config-diff-.*\.js$/,
+    /^config-reload-plan-.*\.mjs$/,
     "diffGatewayReloadPaths"
   );
   const listConfigReloadRefinementPrefixes = await loadChunkExport(
-    /^config-reload-plan-.*\.js$/,
+    /^config-reload-plan-.*\.mjs$/,
     "listConfigReloadRefinementPrefixes"
   );
   const buildGatewayReloadPlan = await loadChunkExport(
-    /^config-reload-plan-.*\.js$/,
+    /^config-reload-plan-.*\.mjs$/,
     "buildGatewayReloadPlan"
   );
 
@@ -6838,8 +7032,8 @@ describe("seedGatewayTokenIfMissing", () => {
 
   it("refuses to write when readExistingConfig throws EACCES (avoids clobbering enriched OC state during chmod race, #314)", async () => {
     // OC's SIGUSR1 restart pipeline rewrites openclaw.json as root 0600;
-    // start-openclaw.sh's tight chmod loop reopens it to 0666 within
-    // ~50 ms, but Pinchy (uid 999) can hit a window where read fails with
+    // start-openclaw.sh's permission watcher reopens it to 0666 within
+    // milliseconds, but Pinchy (uid 999) can hit a window where read fails with
     // EACCES even though the file holds a fully-populated post-wizard
     // config. Catching that and seeding `{gateway: {auth: {token}}}` over
     // an empty `existing` would erase every OC-enriched block on disk —
@@ -8894,6 +9088,7 @@ describe("restart-state integration", () => {
       "pinchy-approvals",
       "document-extract",
       "llama-cpp",
+      "memory-core",
     ]);
   });
 
@@ -9326,6 +9521,7 @@ describe("restart-state integration", () => {
         "pinchy-approvals",
         "document-extract",
         "llama-cpp",
+        "memory-core",
       ]);
     }
     // Acceptable alternative: byte-equal early return (no write).
@@ -10464,7 +10660,7 @@ describe("regenerateOpenClawConfig size-drop guard vs deliberate provider remova
 
   /**
    * secrets.json as production has it: Pinchy (uid 999) cannot read it —
-   * fix-config-permissions.sh chowns it to root:root 0600 every 50 ms. Here
+   * fix-config-permissions.sh chowns it to root:root 0600 on every write. Here
    * the mocked `fs.readFileSync` throws EACCES for its path, and that is the
    * one call both of Pinchy's reads of it go through: `readSecretsFile`, and
    * `writeSecretsFile`'s read of the previous file (for its reload flag and
@@ -10547,6 +10743,7 @@ describe("regenerateOpenClawConfig size-drop guard vs deliberate provider remova
     // push-size-drop.test.ts — so the deletion reaching OpenClaw is the proof
     // the #311 guard let it through.)
     let ocFile = existing;
+    mockedReadFileSync.mockImplementation(() => ocFile);
     const applied: string[] = [];
     mockGetClient.mockReturnValue({
       config: {
@@ -10560,7 +10757,7 @@ describe("regenerateOpenClawConfig size-drop guard vs deliberate provider remova
           const base = Buffer.byteLength(ocFile);
           const next = Buffer.byteLength(raw);
           if (next < Math.floor(base * 0.5)) {
-            throw new Error(`Config write rejected: x (size-drop:${base}->${next}).`);
+            throw new Error(OPENCLAW_SAFETY_REJECTION);
           }
           ocFile = raw;
         }),
@@ -10795,7 +10992,7 @@ describe("regenerateOpenClawConfig size-drop guard vs deliberate provider remova
   });
 
   // OpenClaw rewrites openclaw.json as root 0600 on every internal restart, and
-  // fix-config-permissions.sh reopens it on its next tick. If the read just
+  // fix-config-permissions.sh reopens it on the write's event. If the read just
   // before the write lands in that window, the file is unreadable — not
   // missing. Taken for missing, the guard, the key-less bridge and the shrink
   // expectation all saw nothing, and secrets.json was written without a
@@ -10845,6 +11042,7 @@ describe("regenerateOpenClawConfig size-drop guard vs deliberate provider remova
     const existing = await installWithLargeCustomProvider();
     mockedReadFileSync.mockReturnValue(existing);
     let ocFile = existing;
+    mockedReadFileSync.mockImplementation(() => ocFile);
     let accepted = 0;
     let stepAllowed = false;
     mockGetClient.mockReturnValue({
@@ -10859,7 +11057,7 @@ describe("regenerateOpenClawConfig size-drop guard vs deliberate provider remova
           const next = Buffer.byteLength(raw);
           if (next < Math.floor(base * 0.5)) {
             stepAllowed = true;
-            throw new Error(`Config write rejected: x (size-drop:${base}->${next}).`);
+            throw new Error(OPENCLAW_SAFETY_REJECTION);
           }
           if (!stepAllowed) {
             throw new Error("rate limit exceeded for config.apply; retry after 1s");
@@ -10956,6 +11154,7 @@ describe("regenerateOpenClawConfig size-drop guard vs deliberate provider remova
     // no read of it succeeds either (secretsUnreadableToPinchy).
     const existing = await installWithLargeCustomProvider();
     let ocFile = existing;
+    mockedReadFileSync.mockImplementation(() => ocFile);
     let secretsOnDisk: Record<string, unknown> = {
       providers: { anthropic: { apiKey: "sk-ant-test" }, [ACME_SLOT]: { apiKey: "acme-key" } },
     };
@@ -10994,7 +11193,7 @@ describe("regenerateOpenClawConfig size-drop guard vs deliberate provider remova
       const base = Buffer.byteLength(ocFile);
       const next = Buffer.byteLength(raw);
       if (next < Math.floor(base * 0.5)) {
-        throw new Error(`Config write rejected: x (size-drop:${base}->${next}).`);
+        throw new Error(OPENCLAW_SAFETY_REJECTION);
       }
       ocFile = raw;
       acceptedFiles.push(raw);
@@ -11727,7 +11926,9 @@ describe("OpenAI-compatible custom providers (#894)", () => {
     // the key would keep the stale default alive.
     mockedReadFileSync.mockReturnValue(
       JSON.stringify({
-        agents: { defaults: { model: { primary: "imds/rebound-large" }, heartbeat: "30m" } },
+        agents: {
+          defaults: { model: { primary: "imds/rebound-large" }, thinkingDefault: "low" },
+        },
       })
     );
     mockedGetSetting.mockImplementation(async (key: string) => {
@@ -11752,7 +11953,7 @@ describe("OpenAI-compatible custom providers (#894)", () => {
       const config = JSON.parse(writtenOpenClawConfig(mockedWriteFileSync));
       expect(config.agents.defaults).not.toHaveProperty("model");
       // Only the stale default goes; what OpenClaw stamped beside it stays.
-      expect(config.agents.defaults.heartbeat).toBe("30m");
+      expect(config.agents.defaults.thinkingDefault).toBe("low");
     } finally {
       warn.mockRestore();
     }

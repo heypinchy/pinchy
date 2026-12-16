@@ -73,7 +73,7 @@ let wss: WebSocketServer | null = null;
 
 /** A browser tab with an open chat socket, registered as server.ts does. */
 async function openChat(userId: string) {
-  wss = new WebSocketServer({ port: 0 });
+  wss = new WebSocketServer({ port: 0, host: "127.0.0.1" });
   await new Promise<void>((resolve) => wss!.once("listening", () => resolve()));
   wss.on("connection", (ws) => getUserSocketRegistry().register(userId, ws));
   const tab = new WebSocket(`ws://127.0.0.1:${(wss.address() as AddressInfo).port}`);

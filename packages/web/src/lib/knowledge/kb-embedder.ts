@@ -42,7 +42,7 @@ const MAX_EMBEDDING_THREADS = 6;
  * fight.
  *
  * The CPU that counts is the container's, not the host's: docker-compose.yml
- * caps pinchy at `PINCHY_CPUS` (default 1.5). Node 22's availableParallelism()
+ * caps pinchy at `PINCHY_CPUS` (default 1.5). Node's availableParallelism()
  * already folds the cgroup quota in (libuv 1.51: `--cpus=1.5` on a 14-core
  * host reports 1, where os.cpus() reports 14). `cpuQuota`, read from cgroup
  * v2's cpu.max, is a second source for a runtime that doesn't; a fractional

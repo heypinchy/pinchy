@@ -274,6 +274,7 @@ describe("the fence itself", () => {
         env: string[];
       };
       expect(seen.execArgv).toContain(`--max-old-space-size=${SHEET_READER_HEAP_MB}`);
+      expect(seen.execArgv).toContain("--max-semi-space-size=16");
       expect(seen.env).not.toContain("PINCHY_TEST_SECRET_FOR_CHILD");
       expect(seen.env).not.toContain("DATABASE_URL");
     } finally {

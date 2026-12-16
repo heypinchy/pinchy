@@ -112,8 +112,41 @@ function getUsageTokens(_userMessageCount = 1): {
   return { promptTokens: basePrompt, completionTokens: baseCompletion };
 }
 
+// OpenClaw 2026.12 sends the turn's runtime context ("OpenClaw runtime
+// context:\n…") and, once a session's prompt sections changed, a "System prompt
+// update." as user messages of their own, after the prompt the person typed;
+// releases before folded the context into the prompt. Neither is something the
+// person said, so every "latest user message" lookup here skips them.
+const OPENCLAW_CARRIER_PREFIXES = ["OpenClaw runtime context:", "System prompt update."];
+
+// After a model call that failed part-way through a reply, 2026.12 also asks
+// the model to carry on, in a time-stamped user message. The turn is still the
+// person's prompt, so a provider scripted to fail keeps failing.
+const OPENCLAW_CONTINUATION =
+  /^(\[[^\]]*\] )?Continue the current task from the existing transcript/;
+
+function isOpenClawMessage(message: unknown): boolean {
+  if ((message as { role?: unknown })?.role !== "user") return false;
+  const content = messageContent(message);
+  return (
+    OPENCLAW_CARRIER_PREFIXES.some((prefix) => content.startsWith(prefix)) ||
+    OPENCLAW_CONTINUATION.test(content)
+  );
+}
+
+function isPromptMessage(message: unknown): boolean {
+  return (message as { role?: unknown })?.role === "user" && !isOpenClawMessage(message);
+}
+
+function lastPromptIndex(messages: unknown[]): number {
+  for (let i = messages.length - 1; i >= 0; i--) {
+    if (isPromptMessage(messages[i])) return i;
+  }
+  return -1;
+}
+
 function countUserMessages(messages: unknown[]): number {
-  return messages.filter((m) => (m as { role?: unknown })?.role === "user").length;
+  return messages.filter(isPromptMessage).length;
 }
 const DOMAIN_LOCK_TOOL_TRIGGER = "E2E_DOMAIN_LOCK_DOCS_TOOL";
 const DOMAIN_LOCK_TOOL_RESPONSE = "Domain lock docs tool call completed.";
@@ -821,6 +854,21 @@ interface TriggerConfig {
   arguments: Record<string, unknown>;
 }
 
+// Test-configurable dynamic tool triggers (see POST /control/tool-trigger).
+// Native MCP tool names are `<serverKey>__<tool>`, where serverKey is derived
+// from a runtime connectionId (UUID minted at connection-create time) — they
+// cannot be hard-coded in TOOL_TRIGGERS like every other plugin's tools,
+// whose names are static. The MCP E2E registers the trigger→tool mapping at
+// runtime, once it knows the connectionId, and clears it via POST /control/reset.
+const dynamicToolTriggers: TriggerConfig[] = [];
+
+function findActiveTrigger(content: string): TriggerConfig | undefined {
+  return (
+    dynamicToolTriggers.find(({ trigger }) => content.includes(trigger)) ??
+    TOOL_TRIGGERS.find(({ trigger }) => content.includes(trigger))
+  );
+}
+
 const TOOL_TRIGGERS: TriggerConfig[] = [
   {
     trigger: DOMAIN_LOCK_TOOL_TRIGGER,
@@ -1191,13 +1239,7 @@ function hasToolRole(message: unknown): boolean {
 // odoo dispatch-probe E2E block, from a previous test sharing the same session
 // key). Callers that must ignore that stale tail scope through this helper.
 function lastRoundMessages(messages: unknown[]): unknown[] {
-  let lastUserIndex = -1;
-  for (let i = messages.length - 1; i >= 0; i--) {
-    if ((messages[i] as { role?: unknown })?.role === "user") {
-      lastUserIndex = i;
-      break;
-    }
-  }
+  const lastUserIndex = lastPromptIndex(messages);
   return lastUserIndex === -1 ? messages : messages.slice(lastUserIndex + 1);
 }
 
@@ -1806,6 +1848,30 @@ export async function handleRequest(req: http.IncomingMessage, res: http.ServerR
     return;
   }
 
+  // Register a runtime tool trigger (used by the MCP E2E for dynamic
+  // `<serverKey>__<tool>` names that only exist once a connectionId is
+  // minted). Body: { trigger, toolName, arguments?, response? }.
+  if (method === "POST" && url === "/control/tool-trigger") {
+    const body = await readJsonBody(req);
+    dynamicToolTriggers.push({
+      trigger: String(body.trigger),
+      toolName: String(body.toolName),
+      arguments: (body.arguments ?? {}) as Record<string, unknown>,
+      response: typeof body.response === "string" ? body.response : FAKE_RESPONSE,
+    });
+    res.writeHead(200, { "Content-Type": "application/json" });
+    res.end(JSON.stringify({ ok: true, count: dynamicToolTriggers.length }));
+    return;
+  }
+
+  // Clear all registered dynamic tool triggers (per-test isolation).
+  if (method === "POST" && url === "/control/reset") {
+    dynamicToolTriggers.length = 0;
+    res.writeHead(200, { "Content-Type": "application/json" });
+    res.end(JSON.stringify({ ok: true }));
+    return;
+  }
+
   if (method === "GET" && url === "/api/tags") {
     res.writeHead(200, { "Content-Type": "application/json" });
     res.end(
@@ -1847,14 +1913,12 @@ export async function handleRequest(req: http.IncomingMessage, res: http.ServerR
     const payload = await readJsonBody(req);
     recordAdvertisedTools(payload);
     const messages = Array.isArray(payload.messages) ? payload.messages : [];
-    const lastUserMessage = [...messages]
-      .reverse()
-      .find((message) => (message as { role?: unknown })?.role === "user");
+    const lastUserMessage = messages[lastPromptIndex(messages)];
     const hasToolResult = lastRoundHasToolResult(messages);
 
     const lastContent = messageContent(lastUserMessage);
     recordRequestText(messages);
-    const activeTrigger = TOOL_TRIGGERS.find(({ trigger }) => lastContent.includes(trigger));
+    const activeTrigger = findActiveTrigger(lastContent);
 
     if (lastContent.includes(SKILL_READ_PROBE_TRIGGER)) {
       const reply = skillReadProbeReply(messages, hasToolResult);
@@ -2090,13 +2154,11 @@ export async function handleRequest(req: http.IncomingMessage, res: http.ServerR
     const payload = await readJsonBody(req);
     recordAdvertisedTools(payload);
     const messages = Array.isArray(payload.messages) ? payload.messages : [];
-    const lastUserMessage = [...messages]
-      .reverse()
-      .find((message) => (message as { role?: unknown })?.role === "user");
+    const lastUserMessage = messages[lastPromptIndex(messages)];
     const hasToolResult = lastRoundHasToolResult(messages);
     const lastContent = messageContent(lastUserMessage);
     recordRequestText(messages);
-    const activeTrigger = TOOL_TRIGGERS.find(({ trigger }) => lastContent.includes(trigger));
+    const activeTrigger = findActiveTrigger(lastContent);
 
     if (lastContent.includes(SKILL_READ_PROBE_TRIGGER)) {
       const reply = skillReadProbeReply(messages, hasToolResult);

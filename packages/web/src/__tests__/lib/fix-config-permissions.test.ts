@@ -9,13 +9,15 @@ import {
   statSync,
   writeFileSync,
   chmodSync,
+  utimesSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve, delimiter } from "node:path";
 
-// config/fix-config-permissions.sh is start-openclaw.sh's 50 ms permission tick,
+// config/fix-config-permissions.sh is start-openclaw.sh's permission repair (run
+// on every watched change — see watch-config-permissions.test.ts),
 // extracted into a sourceable helper (same pattern as install-plugin-deps.sh and
-// stage-llama-cpp-provider.sh) so its invariants are unit-testable. The tick is
+// stage-llama-cpp-provider.sh) so its invariants are unit-testable. It is
 // the only place in the stack that can repair cross-uid state on the shared
 // `openclaw-config` volume: OpenClaw runs as root, Pinchy as uid 999, and only
 // root can chown.
@@ -71,7 +73,7 @@ function stubChown(): void {
  * Record every `chmod` invocation while still performing it, and return a
  * reader for the recorded argument lines.
  *
- * The 50 ms tick's gates are asserted on the chmod call, not on ctime: Linux
+ * The gates are asserted on the chmod call, not on ctime: Linux
  * rewrites ctime on a chmod to the mode a file already has (and raises an
  * inotify attribute event), macOS does not, so a ctime assertion would pass on
  * a developer's Mac whatever the script did.
@@ -180,8 +182,9 @@ describe("fix_config_permissions — per-agent directory ownership (#934)", () =
   it("skips directories already owned by the pinchy uid", () => {
     // chown rewrites ctime, and start-openclaw.sh's own comments record that
     // OpenClaw's session-takeover detector treats a ctime change as external
-    // modification. At a 50 ms tick an ungated chown is ~20 ctime bumps/second
-    // per agent directory, forever.
+    // modification. And the chown's attribute event starts the watcher's next
+    // pass: ungated, every pass would set off another, per agent directory,
+    // forever (the 50 ms tick this used to run on made it ~20 a second).
     seedAgentDir("agent-a");
 
     execFileSync("bash", ["-c", `source '${SCRIPT}'; fix_config_permissions`], {
@@ -301,8 +304,8 @@ describe("fix_config_permissions — workspace bootstrap file ownership (#1095)"
   });
 
   it("skips workspace files already owned by the pinchy uid", () => {
-    // Same ctime argument as the agents/ gate above: at a 50 ms tick an
-    // ungated chown is ~20 ctime bumps a second, per file, forever.
+    // Same ctime and attribute-event argument as the agents/ gate above, per
+    // file.
     seedWorkspaceFile("agent-a", "TOOLS.md");
 
     execFileSync("bash", ["-c", `source '${SCRIPT}'; fix_config_permissions`], {
@@ -322,10 +325,10 @@ describe("fix_config_permissions — workspace bootstrap file ownership (#1095)"
   });
 
   it("leaves agent-created content below the bootstrap level alone", () => {
-    // The tick runs every 50 ms. Workspaces hold uploads/ and memory/ with
-    // unbounded file counts, so the repair is scoped to the bootstrap files
-    // Pinchy actually writes — a recursive sweep would re-stat the whole
-    // corpus 20 times a second for no benefit.
+    // A pass runs on every watched change. Workspaces hold uploads/ and
+    // memory/ with unbounded file counts, so the repair is scoped to the
+    // bootstrap files Pinchy actually writes — a recursive sweep would re-stat
+    // the whole corpus on each pass for no benefit.
     const dir = join(stateDir, "workspaces", "agent-a", "uploads");
     mkdirSync(dir, { recursive: true });
     const upload = join(dir, "invoice.pdf");
@@ -352,8 +355,8 @@ describe("fix_config_permissions — behaviour carried over from start-openclaw.
 
   it("leaves an openclaw.json that is already 0666 untouched", () => {
     // OpenClaw 2026.9 watches openclaw.json with a 300 ms debounce that every
-    // event restarts — attribute events included. An ungated chmod on the 50 ms
-    // tick fires one every 50 ms, so the debounce never elapses: a config Pinchy
+    // event restarts — attribute events included. An ungated chmod fires one on
+    // every pass (every 50 ms on the old tick), so the debounce never elapses: a config Pinchy
     // writes to the file is never reloaded, and every later config.apply fails
     // "config changed since last load" against the stale snapshot.
     const file = join(stateDir, "openclaw.json");
@@ -451,8 +454,8 @@ describe("fix_config_permissions — behaviour carried over from start-openclaw.
   });
 
   it("leaves a secrets file that is already OpenClaw's and 0600 untouched", () => {
-    // Ungated, the 50 ms tick raised two attribute events on the file every
-    // 50 ms. OPENCLAW_UID stands in for root here: the test process cannot own
+    // Ungated, every pass raises two attribute events on the file, and each
+    // starts the watcher's next pass. OPENCLAW_UID stands in for root here: the test process cannot own
     // a file as root.
     writeFileSync(secretsFile, "{}\n");
     chmodSync(secretsFile, 0o600);
@@ -555,6 +558,153 @@ describe("restore_gateway_lock_ownership", () => {
   it("tolerates a missing tmp/ (first boot)", () => {
     expect(() => runRestore()).not.toThrow();
     expect(chownedPaths()).toEqual([]);
+  });
+});
+
+// OpenClaw 2026.12 decides whether the holder of its gateway lock is gone from
+// the processNamespace the holder wrote into the lock. OpenClaw 2026.9 (Pinchy
+// v0.11) wrote no such field, so 2026.12 can never rule its lock stale: it
+// refuses to start ("cannot verify Gateway ownership from this process …
+// holder N at unknown host"), however old the lock is, and the container
+// crash-loops on the first boot after the upgrade. The old gateway died with
+// its container, so its lock is clutter; a lock in the current format is
+// OpenClaw's own business and stays.
+describe("clear_unverifiable_gateway_lock", () => {
+  const LEGACY_LOCK = {
+    pid: 1333,
+    ownerId: "4f0c2a8e-1d7b-4a55-9a51-1b1f6f0b2c11",
+    cronOwnerProjection: "dynamic-default-v1",
+    createdAt: "2026-12-15T16:33:56.000Z",
+    configPath: "/root/.openclaw/openclaw.json",
+    stateDir: "/root/.openclaw",
+    port: 18789,
+    startTime: 123456,
+  };
+
+  function writeLock(payload: unknown, ageSeconds: number, name = "gateway.state.lock"): string {
+    const lockDir = join(stateDir, "tmp", "openclaw-0");
+    mkdirSync(lockDir, { recursive: true });
+    const lock = join(lockDir, name);
+    writeFileSync(lock, typeof payload === "string" ? payload : JSON.stringify(payload));
+    const at = Date.now() / 1000 - ageSeconds;
+    utimesSync(lock, at, at);
+    return lock;
+  }
+
+  // Under `set -e`, as start-openclaw.sh runs: a failure inside the helper must
+  // not abort the entrypoint. The marker proves the caller kept going.
+  function runClear(): string {
+    const out = execFileSync(
+      "bash",
+      [
+        "-c",
+        `set -e; source '${SCRIPT}'; clear_unverifiable_gateway_lock 2>&1; echo CALLER-CONTINUED`,
+      ],
+      {
+        env: { ...process.env, OPENCLAW_STATE_DIR: stateDir },
+        stdio: ["ignore", "pipe", "pipe"],
+        encoding: "utf8",
+      }
+    );
+    expect(out).toContain("CALLER-CONTINUED");
+    return out;
+  }
+
+  it("removes a lock left by OpenClaw 2026.9 and says so", () => {
+    const lock = writeLock(LEGACY_LOCK, 15 * 3600);
+
+    const out = runClear();
+
+    expect(existsSync(lock)).toBe(false);
+    expect(out).toContain(lock);
+  });
+
+  it("also removes the config lock 2026.9 wrote beside it", () => {
+    // 2026.9 takes gateway.state.lock and gateway.<hash of the config path>.lock;
+    // 2026.12 checks both and refuses on either. Their SQLite siblings carry no
+    // owner and stay.
+    const stateLock = writeLock(LEGACY_LOCK, 15 * 3600);
+    const configLock = writeLock(LEGACY_LOCK, 15 * 3600, "gateway.a504a3cd.lock");
+    const sqlite = writeLock("", 15 * 3600, "gateway.a504a3cd.lock.sqlite");
+
+    const out = runClear();
+
+    expect(existsSync(stateLock)).toBe(false);
+    expect(existsSync(configLock)).toBe(false);
+    expect(existsSync(sqlite)).toBe(true);
+    expect(out).toContain(configLock);
+  });
+
+  it("keeps going, and says so, when the check itself fails", () => {
+    // A failing node must not take PID 1 down under set -e.
+    writeLock(LEGACY_LOCK, 15 * 3600);
+    const fakeBin = join(root, "failing-bin");
+    mkdirSync(fakeBin, { recursive: true });
+    writeFileSync(join(fakeBin, "node"), "#!/bin/sh\nexit 1\n");
+    chmodSync(join(fakeBin, "node"), 0o755);
+
+    const out = execFileSync(
+      "bash",
+      [
+        "-c",
+        `set -e; source '${SCRIPT}'; clear_unverifiable_gateway_lock 2>&1; echo CALLER-CONTINUED`,
+      ],
+      {
+        env: {
+          ...process.env,
+          PATH: `${fakeBin}${delimiter}${process.env.PATH ?? ""}`,
+          OPENCLAW_STATE_DIR: stateDir,
+        },
+        stdio: ["ignore", "pipe", "pipe"],
+        encoding: "utf8",
+      }
+    );
+
+    expect(out).toContain("WARNING");
+    expect(out).toContain("CALLER-CONTINUED");
+  });
+
+  it("keeps a legacy lock written within the last 90 seconds", () => {
+    // OpenClaw's own staleness window (GATEWAY_OWNER_HEARTBEAT_STALE_MS). 2026.9
+    // never renews its lock, so this is only a lock written that recently; the
+    // watchdog loop retries and clears it on a later pass.
+    const lock = writeLock(LEGACY_LOCK, 30);
+
+    runClear();
+
+    expect(existsSync(lock)).toBe(true);
+  });
+
+  it("keeps a lock that names its holder's process namespace", () => {
+    // 2026.12 writes this field and judges such a lock itself.
+    const lock = writeLock(
+      {
+        ...LEGACY_LOCK,
+        processNamespace: {
+          platform: "linux",
+          identity: "2d0f6b1e-3c1a-4c7e-8d6f-0a1b2c3d4e5f",
+          host: "78177d64d7df",
+          pidNsInode: "4026532451",
+        },
+      },
+      15 * 3600
+    );
+
+    runClear();
+
+    expect(existsSync(lock)).toBe(true);
+  });
+
+  it("keeps a lock it cannot read as JSON", () => {
+    const lock = writeLock("not json", 15 * 3600);
+
+    runClear();
+
+    expect(existsSync(lock)).toBe(true);
+  });
+
+  it("tolerates a missing tmp/ (first boot)", () => {
+    expect(runClear()).not.toContain("gateway.state.lock");
   });
 });
 
@@ -661,6 +811,65 @@ describe("restore_credentials_privacy", () => {
   });
 });
 
+describe("restore_openclaw_ownership", () => {
+  function runRestore(extraEnv: Record<string, string> = {}): void {
+    execFileSync("bash", ["-c", `source '${SCRIPT}'; restore_openclaw_ownership`], {
+      env: {
+        ...process.env,
+        PATH: `${binDir}${delimiter}${process.env.PATH ?? ""}`,
+        OPENCLAW_STATE_DIR: stateDir,
+        ...extraEnv,
+      },
+      stdio: ["ignore", "pipe", "pipe"],
+      encoding: "utf8",
+    });
+  }
+
+  function seed(...parts: string[]): string {
+    const path = join(stateDir, ...parts);
+    mkdirSync(join(path, ".."), { recursive: true });
+    writeFileSync(path, "");
+    return path;
+  }
+
+  it("hands OpenClaw's own state back to root", () => {
+    const theirs = [
+      seed("client", "credentials.sqlite"),
+      seed("state", "openclaw.sqlite"),
+      seed("identity", "device.json"),
+      seed("config-journal-fingerprint.key"),
+    ];
+
+    runRestore();
+
+    // The test process is not root, so every fixture counts as foreign-owned.
+    expect(chownedPaths()).toEqual(expect.arrayContaining(theirs));
+    expect(readFileSync(chownLog, "utf8")).toContain("root:root");
+  });
+
+  it("leaves what Pinchy writes with Pinchy", () => {
+    seed("agents", "a1", "agent", "models.json");
+    seed("workspaces", "a1", "AGENTS.md");
+    seed("extensions", "pinchy-audit", "index.js");
+    seed("openclaw.json");
+    seed("openclaw.json.bak");
+    seed("pinchy-last-good-bound.json");
+    seed(".secret-ref-migrated-v1");
+
+    runRestore();
+
+    expect(chownedPaths()).toEqual([]);
+  });
+
+  it("leaves a tree that is already OpenClaw's untouched", () => {
+    seed("state", "openclaw.sqlite");
+
+    runRestore({ OPENCLAW_UID: String(process.getuid!()) });
+
+    expect(chownedPaths()).toEqual([]);
+  });
+});
+
 describe("fix_config_permissions — wiring", () => {
   // An extracted script that never reaches the container repairs nothing, and
   // the tests above would stay green the whole time.
@@ -671,7 +880,7 @@ describe("fix_config_permissions — wiring", () => {
   });
 
   it("removes the retired auth-profiles.json before every gateway start", () => {
-    // Before the start, not on the 50 ms tick: OpenClaw reads the file when the
+    // Before the start, not on every pass: OpenClaw reads the file when the
     // gateway boots, and Pinchy no longer writes one, so once per start covers
     // the upgraded install.
     const startScript = readFileSync(resolve(REPO_ROOT, "config/start-openclaw.sh"), "utf8");
@@ -697,6 +906,22 @@ describe("fix_config_permissions — wiring", () => {
     }
   });
 
+  it("clears an unverifiable gateway lock before every gateway start and every migration", () => {
+    // The state migration's doctor run checks the same lock as the gateway, so
+    // the lock has to go before either of them.
+    const startScript = readFileSync(resolve(REPO_ROOT, "config/start-openclaw.sh"), "utf8");
+    const lines = startScript.split("\n");
+    const starts = lines.flatMap((line, i) => (/^\s*openclaw gateway\b/.test(line) ? [i] : []));
+    expect(starts.length).toBeGreaterThan(0);
+    for (const start of starts) {
+      const before = lines.slice(Math.max(0, start - 15), start);
+      const clear = before.findIndex((l) => l.trim() === "clear_unverifiable_gateway_lock");
+      const migrate = before.findIndex((l) => l.trim() === "migrate_legacy_openclaw_state");
+      expect(clear).toBeGreaterThanOrEqual(0);
+      expect(migrate).toBeGreaterThan(clear);
+    }
+  });
+
   it("restores credentials/ privacy before every gateway start", () => {
     // OpenClaw's browser relay reads its secret when the gateway starts the
     // relay, and the restart branch of the watchdog loop starts a gateway too.
@@ -707,6 +932,17 @@ describe("fix_config_permissions — wiring", () => {
     for (const start of starts) {
       const before = lines.slice(Math.max(0, start - 15), start).join("\n");
       expect(before).toContain("restore_credentials_privacy");
+    }
+  });
+
+  it("hands OpenClaw's state back before every gateway start", () => {
+    const startScript = readFileSync(resolve(REPO_ROOT, "config/start-openclaw.sh"), "utf8");
+    const lines = startScript.split("\n");
+    const starts = lines.flatMap((line, i) => (/^\s*openclaw gateway\b/.test(line) ? [i] : []));
+    expect(starts.length).toBeGreaterThan(0);
+    for (const start of starts) {
+      const before = lines.slice(Math.max(0, start - 15), start).join("\n");
+      expect(before).toContain("restore_openclaw_ownership");
     }
   });
 

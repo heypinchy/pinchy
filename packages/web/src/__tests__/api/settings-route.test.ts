@@ -29,12 +29,14 @@ vi.mock("@/lib/settings-timezone", async (importOriginal) => ({
 }));
 
 vi.mock("@/lib/audit", () => ({
-  appendAuditLog: vi.fn().mockResolvedValue(undefined),
+  deferAuditLog: vi.fn().mockResolvedValue(undefined),
 }));
+
+vi.mock("@/lib/audit-deferred", () => ({ deferAuditLog: vi.fn() }));
 
 import { auth } from "@/lib/auth";
 import { getAllSettings } from "@/lib/settings";
-import { appendAuditLog } from "@/lib/audit";
+import { deferAuditLog } from "@/lib/audit-deferred";
 import { getOrgTimezone, setOrgTimezone } from "@/lib/settings-timezone";
 import { after } from "next/server";
 
@@ -189,7 +191,7 @@ describe("POST /api/settings", () => {
     expect(response.status).toBe(400);
     expect((await response.json()).details.fieldErrors.key).toBeDefined();
     expect(setSetting).not.toHaveBeenCalled();
-    expect(appendAuditLog).not.toHaveBeenCalled();
+    expect(deferAuditLog).not.toHaveBeenCalled();
   });
 
   it("refuses a member-access policy key — those go through /api/settings/governance", async () => {
@@ -308,7 +310,7 @@ describe("POST /api/settings", () => {
     const response = await POST(request);
     expect(response.status).toBe(400);
     expect(setOrgTimezone).not.toHaveBeenCalled();
-    expect(appendAuditLog).not.toHaveBeenCalled();
+    expect(deferAuditLog).not.toHaveBeenCalled();
   });
 
   it("returns 400 on malformed JSON", async () => {
@@ -328,13 +330,12 @@ describe("POST /api/settings", () => {
     expect(body.error).toBe("Invalid JSON body");
   });
 
-  it("awaits the timezone audit write, so an audit failure surfaces instead of being dropped", async () => {
+  it("defers the timezone audit write, so an audit failure cannot turn a saved change into a 500", async () => {
     vi.mocked(auth.api.getSession).mockResolvedValueOnce({
       user: { id: "admin-1", role: "admin" },
       expires: "",
     } as any);
     vi.mocked(getOrgTimezone).mockResolvedValueOnce("UTC");
-    vi.mocked(appendAuditLog).mockRejectedValueOnce(new Error("audit db down"));
 
     const request = new NextRequest("http://localhost/api/settings", {
       method: "POST",
@@ -342,9 +343,10 @@ describe("POST /api/settings", () => {
       body: JSON.stringify({ key: "org.timezone", value: "Europe/Vienna" }),
     });
 
-    await expect(POST(request)).rejects.toThrow(/audit db down/);
+    const response = await POST(request);
+    expect(response.status).toBe(200);
     expect(setOrgTimezone).toHaveBeenCalledWith("Europe/Vienna");
-    expect(after).not.toHaveBeenCalled();
+    expect(deferAuditLog).toHaveBeenCalledTimes(1);
   });
 
   it("writes the timezone audit entry with the from/to diff", async () => {
@@ -364,7 +366,7 @@ describe("POST /api/settings", () => {
     expect(response.status).toBe(200);
 
     expect(setOrgTimezone).toHaveBeenCalledWith("Europe/Vienna");
-    expect(appendAuditLog).toHaveBeenCalledWith(
+    expect(deferAuditLog).toHaveBeenCalledWith(
       expect.objectContaining({
         actorType: "user",
         actorId: "admin-1",

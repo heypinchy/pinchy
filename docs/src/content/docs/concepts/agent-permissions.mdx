@@ -103,6 +103,8 @@ Under the hood, Pinchy emits a **fail-closed allow-list** into each agent's Open
 
 OpenClaw 2026.9 added built-ins that are on by default and have no switch of their own — questions that block a turn until someone answers, a shared credential store, and skills an agent writes for itself. The allow-list keeps them out like any other built-in, and a test runs Pinchy's config through OpenClaw's own tool policy on every OpenClaw upgrade to prove it. The one session built-in an agent does keep, session status, sees only the session it runs in (`tools.sessions.visibility: "self"`): never another agent's sessions, and never another user's conversation with the same shared agent.
 
+We also switch off tool search and code mode, two OpenClaw features that change how tools reach the model: your agents see the tools you granted, directly.
+
 This is the same fail-closed principle as the per-agent allow-list above, applied one layer down at the runtime boundary: rather than chasing a deny-list that must be revisited on every OpenClaw upgrade, Pinchy lists only what it trusts and denies the rest by default. It runs automatically whenever the OpenClaw config is regenerated — admins never interact with it directly. Per-agent tool gating still happens inside each Pinchy plugin, which only registers the tools an agent is permitted to use; the allow-list is the outer boundary that keeps everything else out.
 
 ## Integration tools
@@ -174,6 +176,14 @@ Each permission is selected per-agent and does **not** imply the others — gran
 :::
 
 For the full setup walkthrough, see [Connect Email](/guides/connect-email/). For details on setting up connections in general, see [Integrations](/concepts/integrations/).
+
+### MCP tools
+
+MCP integrations (GitHub, Linear, Atlassian, Stripe, Cloudflare, Intercom, HighLevel, or a custom server) are different from every other integration type here: instead of a fixed set of tools Pinchy defines, each connection exposes whatever tool list the third-party server reports at connect time. There's no access-level shortcut like Odoo's Read-only/Read & Write/Full — you check individual tools, grouped by category (for example GitHub's are grouped into Pull Requests, Issues, Files & Branches, and more) with a search box to find a specific one in a large list.
+
+A grant only holds as long as the tool is still part of the connection's most recently synced tool list — if a re-sync removes a tool the agent was granted, that grant becomes inert (it silently drops out of the agent's runtime allow-list) rather than being deleted outright, so re-adding the same tool later just requires granting it again, not reconnecting anything.
+
+Unlike Odoo and email, MCP tools aren't gated inside a Pinchy plugin — see [How permissions reach OpenClaw](#how-permissions-reach-openclaw) above for the general mechanism, and [The MCP Security Boundary](/explanation/mcp-security-boundary/) for why MCP's gating works differently and what that implies. For the full setup walkthrough, see [Connect an MCP Server](/guides/connect-mcp/); for the data model and audit events, see the [MCP Reference](/reference/mcp/).
 
 ## Agent templates and default permissions
 

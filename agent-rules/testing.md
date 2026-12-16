@@ -74,6 +74,22 @@ Known limitations, stated plainly:
 - **The rule bans the Playwright API, not the concept.** `await new Promise((r) => setTimeout(r, 500))` is the same sleep and is **not** reported — banning it would sweep up ~85 poll-loop intervals across the e2e tree, a separate change with a separate argument. So this is a tripwire against the call a developer reaches for by reflex, not a proof that the suite contains no sleeps. Writing the `setTimeout` form to dodge the rule is a deliberate act, and review owns that case.
 - **The scope is `packages/web/e2e/**` — every Playwright `testDir` in the repo, and nothing else.** Two `waitForTimeout` users sit outside it deliberately: `screenshots/capture.ts` (a capture script — a sleep there yields an ugly screenshot, never a false green) and the poll interval in `packages/web/eval/run-eval.ts` (a measurement harness, and a poll interval besides). Adding a Playwright `testDir` outside `e2e/` would escape the rule; extend the `files:` glob in `packages/web/eslint.config.mjs` if that ever happens.
 
+## The Standard E2E Suite's Postgres Port
+
+`pnpm -C packages/web test:e2e` needs one thing running: a Postgres, expected on port 5433. Playwright starts the web server itself, and global setup creates the `pinchy_test` database. Global setup and teardown also **drop** that database, on whatever answers on the port — so when another project's server owns 5433, do not point the suite at it. Start your own on a free port and say so with `E2E_DB_PORT`:
+
+```bash
+docker run --rm -d --name pinchy-e2e-db -p 127.0.0.1:15433:5432 -e POSTGRES_USER=pinchy -e POSTGRES_PASSWORD=pinchy_dev pgvector/pgvector:pg17-trixie
+```
+
+```bash
+E2E_DB_PORT=15433 pnpm -C packages/web test:e2e
+```
+
+- The port is named once, in `packages/web/e2e/shared/e2e-db.ts`; the web server's `DATABASE_URL`, global setup and teardown, and every spec that queries the database take their URL from `e2eDbUrl()`. `scripts/lib/e2e-db-port.test.mjs` (`pnpm test:scripts`) fails on a second hard-coded copy under `packages/web/e2e/` or in a Playwright config, comments included, and on a CI service that no longer publishes the default.
+- `E2E_DB_PORT` moves this suite only. The compose-stack suites keep their own pinned ports.
+- The web server's own port, 7778, is not configurable.
+
 ## Test Migrations Against Pre-Existing Data
 
 When you change **where a feature reads its data from** — a new table, a new store, a different source (e.g. the Telegram mirror switching from OpenClaw `chat.history` to Pinchy's `channel_messages`) — you MUST add a test that reads data written by the **old** source with the **new** code.
@@ -91,7 +107,7 @@ Concretely:
 
 `packages/web` test files (`*.test.ts(x)`, `*.integration.test.ts`, `*.test-d.ts`) are type-checked in CI by the `quality` job's "Typecheck web (incl. tests)" step: `pnpm -C packages/web typecheck` → `tsc --noEmit -p packages/web/tsconfig.typecheck.json`.
 
-This exists because `next build` type-checks the web package but its `tsconfig.json` deliberately **excludes** `src/**/*.test.ts(x)`, and vitest runs without `--typecheck`. So test-file type errors — including dormant `expectTypeOf`/`assertType` assertions that silently pass as runtime no-ops — went undetected until this gate landed. `tsconfig.typecheck.json` extends the base config but INCLUDES the test files and adds `vitest/globals` + `@testing-library/jest-dom` to `types`.
+This exists because `next build` type-checks the web package but its `tsconfig.json` deliberately **excludes** `src/**/*.test.ts(x)`, and vitest runs without `--typecheck`. So test-file type errors — including dormant `expectTypeOf`/`assertType` assertions that silently pass as runtime no-ops — went undetected until this gate landed. `tsconfig.typecheck.json` extends the base config but INCLUDES the test files and adds `vitest/globals` + `@testing-library/jest-dom/vitest` to `types` (since jest-dom 8 the bare entry only augments Jest's `expect`, not vitest's).
 
 - Write genuine type-level tests: `expectTypeOf(...).toEqualTypeOf<T>()` / `.toExtend<T>()` are now real compile-time checks. Do NOT paper over failures with `as any` / `@ts-expect-error`.
 - Shared, correctly-typed test helpers live in `packages/web/src/test-helpers/` (`auth.ts` → `mockSession`, `route.ts` → `makeNextRequest`/`routeContext`, `fixtures.ts` → `makeAgent`/`makeTemplateItem`). Prefer them over inline fixtures so a type change is a one-line helper fix, not a sweep across test files.

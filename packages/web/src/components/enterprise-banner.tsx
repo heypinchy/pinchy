@@ -2,6 +2,7 @@
 
 import { useState, useEffect, useCallback } from "react";
 import { X } from "lucide-react";
+import { AMBER_BAR } from "@/components/amber-bar";
 import type { LicenseState } from "@/lib/license-state";
 import { evaluateSeatPressure } from "@/lib/seat-grace";
 import {
@@ -127,9 +128,7 @@ function seatBanner(license: LicenseInfo): Banner | null {
 }
 
 function BannerBar({ banner, onDismiss }: { banner: Banner; onDismiss: (key: string) => void }) {
-  const toneClass =
-    // Dark text on amber: white on amber-500 is ~2.1:1, below WCAG AA (#1300).
-    banner.tone === "warn" ? "bg-amber-500 text-amber-950" : "bg-muted text-foreground border-b";
+  const toneClass = banner.tone === "warn" ? AMBER_BAR : "bg-muted text-foreground border-b";
   return (
     <div role="alert" className={`relative px-8 py-2 text-sm text-center ${toneClass}`}>
       {banner.message}{" "}

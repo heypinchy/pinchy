@@ -10,9 +10,10 @@
  * Pinchy checked, and the TLS handshake must still name the host (SNI), so
  * the certificate is checked against what the admin typed.
  */
-import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
+import { describe, it, expect, beforeAll, beforeEach, afterEach, vi } from "vitest";
 import { createServer, type Server, type Socket } from "node:net";
 import { createRequire } from "node:module";
+import { createSecureContext } from "node:tls";
 import type { AddressInfo } from "node:net";
 import { ImapAdapter } from "../imap-adapter";
 import type { PinnedTarget } from "../pinned-target";
@@ -122,6 +123,13 @@ async function listen(protocol: "imap" | "smtp") {
   await new Promise<void>((resolve) => fake.server.listen(0, "127.0.0.1", resolve));
   port = (fake.server.address() as AddressInfo).port;
 }
+
+// A process's first TLS context loads the trusted certificates. With
+// NODE_USE_SYSTEM_CA on macOS that reads the keychain and takes seconds on a
+// busy machine, which must not count against the first test's timeout.
+beforeAll(() => {
+  createSecureContext();
+}, 60_000);
 
 beforeEach(() => {
   delete process.env.IMAP_MOCK_HOST;

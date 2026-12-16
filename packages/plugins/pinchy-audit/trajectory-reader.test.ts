@@ -3,6 +3,7 @@ import { DatabaseSync } from "node:sqlite";
 import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { brotliCompressSync } from "node:zlib";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { createTrajectoryReadMethod, readSessionTrajectory } from "./trajectory-reader";
@@ -26,6 +27,15 @@ const SCHEMA = `
     PRIMARY KEY (session_id, seq)
   ) STRICT;
 `;
+
+// OpenClaw 2026.12 stores a large event compressed: `event_json` is left empty
+// and the Brotli bytes go to `event_payload`, tagged `event_codec = 'br'` with
+// the uncompressed size in `event_utf8_bytes`. Small events stay in `event_json`
+// with all three columns NULL.
+const SCHEMA_WITH_PAYLOAD = SCHEMA.replace(
+  "created_at INTEGER NOT NULL,\n    PRIMARY KEY (session_id, seq)",
+  "created_at INTEGER NOT NULL,\n    event_utf8_bytes INTEGER,\n    event_payload BLOB,\n    event_codec TEXT,\n    PRIMARY KEY (session_id, seq)"
+);
 
 let stateDir: string;
 
@@ -202,5 +212,74 @@ describe("createTrajectoryReadMethod", () => {
       code: "UNAVAILABLE",
       message: expect.any(String),
     });
+  });
+});
+
+describe("readSessionTrajectory on OpenClaw 2026.12's compressed events", () => {
+  function seedCompressed(seed: (db: DatabaseSync) => void): void {
+    const dir = join(stateDir, "agents", "smithers", "agent");
+    mkdirSync(dir, { recursive: true });
+    const db = new DatabaseSync(join(dir, "openclaw-agent.sqlite"));
+    db.exec(SCHEMA_WITH_PAYLOAD);
+    seed(db);
+    db.close();
+  }
+
+  it("decompresses an event OpenClaw stored in event_payload, keeping seq order with plain events", () => {
+    const model = JSON.stringify({
+      type: "model.completed",
+      data: { usage: { input: 42, output: 17 } },
+    });
+    seedCompressed((db) => {
+      addSession(db, "agent:smithers:direct:u", "ses-1");
+      db.prepare(
+        "insert into trajectory_runtime_events (session_id, seq, run_id, event_json, created_at) values ('ses-1', 1, 'r', ?, 0)"
+      ).run('{"type":"session.started"}');
+      db.prepare(
+        "insert into trajectory_runtime_events (session_id, seq, run_id, event_json, created_at, event_utf8_bytes, event_payload, event_codec) values ('ses-1', 2, 'r', '', 0, ?, ?, 'br')"
+      ).run(Buffer.byteLength(model), brotliCompressSync(Buffer.from(model)));
+    });
+
+    expect(
+      readSessionTrajectory({
+        stateDir,
+        agentId: "smithers",
+        sessionKey: "agent:smithers:direct:u",
+      }).jsonl
+    ).toBe(`{"type":"session.started"}\n${model}\n`);
+  });
+
+  it("refuses a codec it does not know instead of returning an empty event", () => {
+    seedCompressed((db) => {
+      addSession(db, "agent:smithers:direct:u", "ses-1");
+      db.prepare(
+        "insert into trajectory_runtime_events (session_id, seq, run_id, event_json, created_at, event_utf8_bytes, event_payload, event_codec) values ('ses-1', 1, 'r', '', 0, 3, ?, 'zstd')"
+      ).run(Buffer.from("abc"));
+    });
+
+    expect(() =>
+      readSessionTrajectory({
+        stateDir,
+        agentId: "smithers",
+        sessionKey: "agent:smithers:direct:u",
+      })
+    ).toThrow(/Unsupported trajectory payload codec: zstd/);
+  });
+
+  it("refuses a payload whose size does not match the recorded size", () => {
+    seedCompressed((db) => {
+      addSession(db, "agent:smithers:direct:u", "ses-1");
+      db.prepare(
+        "insert into trajectory_runtime_events (session_id, seq, run_id, event_json, created_at, event_utf8_bytes, event_payload, event_codec) values ('ses-1', 1, 'r', '', 0, 999, ?, 'br')"
+      ).run(brotliCompressSync(Buffer.from('{"type":"x"}')));
+    });
+
+    expect(() =>
+      readSessionTrajectory({
+        stateDir,
+        agentId: "smithers",
+        sessionKey: "agent:smithers:direct:u",
+      })
+    ).toThrow();
   });
 });

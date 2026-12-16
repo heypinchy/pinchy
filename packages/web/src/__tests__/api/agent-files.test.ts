@@ -603,3 +603,68 @@ describe("PUT /api/agents/[agentId]/files/[filename] — audit trail", () => {
     expect(mockAppendAuditLog).not.toHaveBeenCalled();
   });
 });
+
+// Workspaces created before the editor had a real placeholder hold the example
+// as an HTML comment, and people typed their instructions inside it.
+describe("legacy comment-only placeholder files", () => {
+  const legacy = {
+    "AGENTS.md": `<!-- Define your agent's instructions here. For example:\nYou answer questions about our company's HR policies.\nAlways cite the specific document and section number.\nIf unsure, say so rather than guessing. -->`,
+    "SOUL.md": `<!-- Describe your agent's personality here. For example:\nYou are a helpful project manager. You are structured, concise,\nand always keep track of deadlines and action items. -->`,
+  };
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    vi.mocked(auth.api.getSession).mockResolvedValue({
+      user: { id: "1", email: "admin@test.com" },
+    } as any);
+    vi.mocked(getAgentWithAccess).mockResolvedValue(defaultAgent);
+    mockRequireAgentWriteAccess.mockReturnValue(null);
+  });
+
+  async function get(filename: string, onDisk: string) {
+    vi.mocked(readWorkspaceFile).mockReturnValueOnce(onDisk);
+    const response = await GET(
+      makeGetRequest("agent-1", filename),
+      makeParams("agent-1", filename)
+    );
+    return (await response.json()).content;
+  }
+
+  it.each(Object.entries(legacy))("serves an untouched %s as empty", async (filename, content) => {
+    expect(await get(filename, content)).toBe("");
+    expect(await get(filename, `${content}\n`)).toBe("");
+    expect(writeWorkspaceFile).not.toHaveBeenCalled();
+  });
+
+  it("serves a placeholder somebody typed into unchanged, so their text stays visible", async () => {
+    const edited = legacy["AGENTS.md"].replace("-->", "Watch our competitors. -->");
+    expect(await get("AGENTS.md", edited)).toBe(edited);
+  });
+
+  it("does not audit an edit when saving the empty editor over the old placeholder", async () => {
+    vi.mocked(readWorkspaceFile).mockReturnValueOnce(legacy["SOUL.md"]);
+
+    const response = await PUT(
+      makePutRequest("agent-1", "SOUL.md", { content: "" }),
+      makeParams("agent-1", "SOUL.md")
+    );
+
+    expect(response.status).toBe(200);
+    expect(mockAppendAuditLog).not.toHaveBeenCalled();
+  });
+
+  it("does not count the old placeholder's lines as removed by the first real edit", async () => {
+    vi.mocked(readWorkspaceFile).mockReturnValueOnce(legacy["AGENTS.md"]);
+
+    await PUT(
+      makePutRequest("agent-1", "AGENTS.md", { content: "Watch our competitors." }),
+      makeParams("agent-1", "AGENTS.md")
+    );
+
+    expect(mockAppendAuditLog).toHaveBeenCalledWith(
+      expect.objectContaining({
+        detail: expect.objectContaining({ addedLines: 1, removedLines: 0 }),
+      })
+    );
+  });
+});
