@@ -9,6 +9,10 @@ const SECRETS_RESTART =
 const SHUTDOWN = "2026-12-14T11:09:47.202+00:00 [gateway] received SIGTERM; shutting down";
 const IGNORED =
   "2026-12-14T11:09:47.369+00:00 [gateway] received SIGTERM during shutdown; ignoring";
+const STOPPED =
+  "OpenClaw Gateway stopped (process gone, or port 18789 not responding), restarting...";
+const FENCE = "2026-12-14T11:09:47.126+00:00 [admission] closed: restart-signal fence";
+const READY = "2026-12-14T11:10:09.439+00:00 [gateway] ready";
 
 describe("unexplainedShutdowns", () => {
   it("counts nothing for a log without a shutdown", () => {
@@ -16,7 +20,7 @@ describe("unexplainedShutdowns", () => {
   });
 
   it("does not count the secrets watcher's own restart, nor the line OpenClaw prints for it", () => {
-    const logs = [SECRETS_RESTART, "Stopping OpenClaw Gateway...", SHUTDOWN, IGNORED].join("\n");
+    const logs = [SECRETS_RESTART, SHUTDOWN, IGNORED, STOPPED].join("\n");
     expect(unexplainedShutdowns(logs)).toBe(0);
   });
 
@@ -35,5 +39,24 @@ describe("unexplainedShutdowns", () => {
   it("counts the shutdown beyond the one the secrets watcher explains", () => {
     const logs = [SECRETS_RESTART, SHUTDOWN, IGNORED, SHUTDOWN, IGNORED].join("\n");
     expect(unexplainedShutdowns(logs)).toBe(1);
+  });
+
+  // An announcement explains the shutdown that follows it, not any shutdown in
+  // the window. The watcher also announces when its pkill finds no process.
+  it.each([
+    ["before the announcement", [SHUTDOWN, SECRETS_RESTART]],
+    [
+      "after an announcement made while the gateway was down",
+      [SECRETS_RESTART, SHUTDOWN, STOPPED, SECRETS_RESTART, READY, SHUTDOWN],
+    ],
+    ["after an announcement no gateway was there to receive", [SECRETS_RESTART, STOPPED, SHUTDOWN]],
+    ["after a booted gateway outlived the announcement", [SECRETS_RESTART, READY, SHUTDOWN]],
+  ])("counts a shutdown %s", (_, lines) => {
+    expect(unexplainedShutdowns(lines.join("\n"))).toBe(1);
+  });
+
+  it("keeps the announcement when the booting gateway gets ready just after the signal", () => {
+    const logs = [SECRETS_RESTART, FENCE, READY, SHUTDOWN].join("\n");
+    expect(unexplainedShutdowns(logs)).toBe(0);
   });
 });

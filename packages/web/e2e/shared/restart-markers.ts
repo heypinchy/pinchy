@@ -5,15 +5,38 @@
  * `during shutdown; finishing shutdown without restart`), so every
  * `received SIGTERM` line counts but one: `received SIGTERM during shutdown;
  * ignoring` is a second signal reaching a gateway that is already stopping, the
- * same shutdown and not another one. The secrets watcher in start-openclaw.sh
- * restarts the gateway once when secrets.json first appears and says so with
- * `[secrets-watcher] first-time secrets.json detected`; each such line explains
- * one shutdown.
+ * same shutdown and not another one.
+ *
+ * The secrets watcher in start-openclaw.sh restarts the gateway once when
+ * secrets.json first appears and says so with `[secrets-watcher] first-time
+ * secrets.json detected`. Such a line explains the next shutdown only. It also
+ * announces when there is no gateway to signal, so the announcement expires
+ * when the restart loop reports the gateway stopped or a gateway gets ready,
+ * unless that gateway had already logged receiving the signal.
  */
 export function unexplainedShutdowns(logs: string): number {
-  const shutdowns = (logs.match(/received SIGTERM(?! during shutdown; ignoring)/g) ?? []).length;
-  const asked = (logs.match(/\[secrets-watcher\] first-time secrets\.json detected/g) ?? []).length;
-  return Math.max(0, shutdowns - asked);
+  let announced = false;
+  let signalled = false;
+  let unexplained = 0;
+
+  for (const line of logs.split("\n")) {
+    if (line.includes("[secrets-watcher] first-time secrets.json detected")) {
+      announced = true;
+      signalled = false;
+    } else if (/received SIGTERM(?! during shutdown; ignoring)/.test(line)) {
+      if (!announced) unexplained++;
+      announced = false;
+    } else if (line.includes("[admission] closed: restart-signal fence")) {
+      signalled = true;
+    } else if (
+      line.includes("OpenClaw Gateway stopped (") ||
+      (line.includes("[gateway] ready") && !signalled)
+    ) {
+      announced = false;
+    }
+  }
+
+  return unexplained;
 }
 
 /**
