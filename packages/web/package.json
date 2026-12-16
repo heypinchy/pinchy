@@ -116,7 +116,7 @@
     "@types/ws": "^8.18.2",
     "@typescript-eslint/parser": "^8.74.0",
     "@vitejs/plugin-react": "^6.3.0",
-    "@vitest/coverage-v8": "5.1.1",
+    "@vitest/coverage-v8": "^5.1.1",
     "cfb": "1.2.2",
     "eslint": "^9.39.4",
     "eslint-config-next": "16.4.6",
