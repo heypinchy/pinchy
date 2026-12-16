@@ -305,9 +305,9 @@ const NOT_CONNECTED_RETRY_DELAY_MS = 2_000;
 // reload hangs on a config the runtime already holds, until the next write
 // supersedes it or openclaw-node's 30 s request timeout gives up. The file is
 // written either way, and the reload that runs on it is OpenClaw's own — so a
-// retry of the same content cannot deliver anything, and hangs again. Only
-// "(superseded)": the same text carries the reload's other outcomes, and
-// "(failed)" or "(stopped)" mean the runtime did not take the file — a retry
+// retry of the same content cannot deliver anything while the runtime already
+// holds it, and hangs again. Only "(superseded)": the same text carries the
+// reload's other outcomes, and "(failed)" or "(stopped)" mean the runtime did not take the file — a retry
 // re-runs that reload. A timeout counts only once config.get says the runtime
 // holds the file (runtimeHoldsFile): a reload that outlasts it can still fail.
 const UNANSWERED_APPLY_ERROR_FRAGMENTS = [
@@ -389,7 +389,8 @@ const MAX_ROSTER_REMOVAL_ROUNDS = 3;
  * next write arrives (UNANSWERED_APPLY_ERROR_FRAGMENTS) — no reload is running
  * behind it, and this push's write is the one that releases it. Without the
  * bound, every change behind such an apply would wait out the 30 s request
- * timeout.
+ * timeout. It also caps the config.get poll after an apply timed out
+ * (runtimeHoldsFile), as wall-clock time, however long each ask takes.
  */
 const CONFIG_WRITE_MAX_WAIT_MS = 15_000;
 
@@ -463,13 +464,20 @@ async function runtimeHoldsFile(
   stopped: () => boolean
 ): Promise<"held" | "behind" | "unknown"> {
   let answered = false;
-  for (let waited = 0; ; waited += APPLIED_POLL_MS) {
+  // A wall-clock bound: a config.get that itself runs into openclaw-node's
+  // request timeout must not stretch the cap by the time it takes.
+  const deadline = Date.now() + CONFIG_WRITE_MAX_WAIT_MS;
+  for (;;) {
     if (stopped()) return "unknown";
     try {
-      const snapshot = (await client.config.get()) as {
-        configRevisionHash?: unknown;
-        appliedConfigHash?: unknown;
-      };
+      const snapshot = await raceDeadline(
+        client.config.get() as Promise<{
+          configRevisionHash?: unknown;
+          appliedConfigHash?: unknown;
+        }>,
+        deadline - Date.now()
+      );
+      if (snapshot === DEADLINE_PASSED) return answered ? "behind" : "unknown";
       if (
         typeof snapshot.configRevisionHash === "string" &&
         typeof snapshot.appliedConfigHash === "string"
@@ -480,8 +488,28 @@ async function runtimeHoldsFile(
     } catch {
       // Asked again on the next tick.
     }
-    if (waited >= CONFIG_WRITE_MAX_WAIT_MS) return answered ? "behind" : "unknown";
+    if (Date.now() >= deadline) return answered ? "behind" : "unknown";
     await new Promise((resolve) => setTimeout(resolve, APPLIED_POLL_MS));
+  }
+}
+
+const DEADLINE_PASSED = Symbol("deadline passed");
+
+/** `pending`'s result, or DEADLINE_PASSED once `ms` have gone by first. */
+async function raceDeadline<T>(
+  pending: Promise<T>,
+  ms: number
+): Promise<T | typeof DEADLINE_PASSED> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      pending,
+      new Promise<typeof DEADLINE_PASSED>((resolve) => {
+        timer = setTimeout(() => resolve(DEADLINE_PASSED), Math.max(ms, 0));
+      }),
+    ]);
+  } finally {
+    clearTimeout(timer);
   }
 }
 
@@ -499,7 +527,9 @@ const MAX_SIZE_DROP_REFUSALS = 3;
  * config actually reached OpenClaw's runtime or the on-disk file — i.e. a
  * successful `config.apply`, an apply OpenClaw persisted but left unanswered
  * while openclaw.json holds its payload (UNANSWERED_APPLY_ERROR_FRAGMENTS — on
- * 2026.9 that can be a config the runtime already held), or any
+ * 2026.9 that can be a config the runtime already held; a timeout counts only
+ * once config.get confirms the runtime holds the file or cannot say, and
+ * "(superseded)" is OpenClaw's own answer for a newer reload), or any
  * `writeConfigAtomic` fallback (no client, rate-limit budget exhausted, retries
  * exhausted). It deliberately does NOT fire when the push is a semantic no-op
  * (skipped because the supplemented payload already equals OC's runtime) or
@@ -1284,7 +1314,8 @@ export function pushConfigInBackground(newContent: string, options: PushConfigOp
         // preconditions (the inherited-auth owner is refused, and the next
         // round re-sends the bridge), and the target apply that follows
         // carries everything else the bridge did. A target counts
-        // as delivered only when the file holds it: its reload is then
+        // as delivered when the file holds it and the runtime does not
+        // report itself behind (runtimeHoldsFile): its reload is then
         // OpenClaw's own, on that file. Not for a shrink step: its
         // budget accounting stays with the retry.
         if (
@@ -1315,7 +1346,13 @@ export function pushConfigInBackground(newContent: string, options: PushConfigOp
             // Superseded while it asked: the newer push owns delivery, and
             // must not take the file for the runtime unless it holds it.
             if (generation !== getCurrentConfigPushGeneration()) {
-              if (runtime !== "held") noteFileOnlyDelivery();
+              if (runtime !== "held") {
+                // The newer push may have taken the file for the runtime
+                // before this flag was set (its no-op guard ran first) and
+                // sent nothing: the follow-up is the delivery left.
+                noteFileOnlyDelivery();
+                scheduleFileOnlyFollowUp(regenerateForFileOnlyDelivery);
+              }
               onSuperseded();
               return;
             }
