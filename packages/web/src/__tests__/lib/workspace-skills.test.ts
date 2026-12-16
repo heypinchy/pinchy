@@ -159,7 +159,24 @@ describe("workspace skills", () => {
         throw err;
       });
 
+      const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+
       expect(listWorkspaceSkillIds("agent-1")).toEqual([]);
+      expect(warn).not.toHaveBeenCalled();
+      warn.mockRestore();
+    });
+
+    it("returns an empty array but warns when skills/ cannot be read", () => {
+      const err = new Error("EACCES: permission denied");
+      (err as NodeJS.ErrnoException).code = "EACCES";
+      mockedReaddirSync.mockImplementation(() => {
+        throw err;
+      });
+      const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+
+      expect(listWorkspaceSkillIds("agent-1")).toEqual([]);
+      expect(warn).toHaveBeenCalledWith(expect.stringContaining("agent-1"), err);
+      warn.mockRestore();
     });
 
     it("rejects an invalid agentId", () => {
