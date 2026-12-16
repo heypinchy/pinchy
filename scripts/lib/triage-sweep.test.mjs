@@ -4,6 +4,7 @@ import {
   BUCKET_ORDER,
   BUCKET_DESCRIPTIONS,
   SWEEP_QUERY,
+  ROSTER_LIMIT,
   classifyIssue,
   classifyIssues,
   parseSweepResponse,
@@ -115,7 +116,13 @@ test("parseSweepResponse tells an open pull request from a merged one", () => {
   const issues = parseSweepResponse(
     responseWithTimeline([
       { __typename: "PullRequest", number: 8, merged: false, state: "OPEN" },
-      { __typename: "PullRequest", number: 9, merged: true, state: "MERGED" },
+      {
+        __typename: "PullRequest",
+        number: 9,
+        merged: true,
+        state: "MERGED",
+        baseRefName: "main",
+      },
       { __typename: "PullRequest", number: 10, merged: false, state: "CLOSED" },
     ]),
   );
@@ -266,6 +273,7 @@ test("parseSweepResponse flattens the GraphQL payload", () => {
                       __typename: "PullRequest",
                       number: 8,
                       merged: true,
+                      baseRefName: "main",
                     },
                   },
                 ],
@@ -291,7 +299,12 @@ test("only merged pull requests count as merge evidence", () => {
   const issues = parseSweepResponse(
     responseWithTimeline([
       { __typename: "PullRequest", number: 8, merged: false },
-      { __typename: "PullRequest", number: 9, merged: true },
+      {
+        __typename: "PullRequest",
+        number: 9,
+        merged: true,
+        baseRefName: "main",
+      },
     ]),
   );
 
@@ -370,20 +383,118 @@ test("the report names the protected issues explicitly", () => {
 // clean tracker. These two tests are the only thing standing between a
 // one-word edit and a sweep that silently finds nothing.
 test("the query selects every field the parser reads", () => {
-  for (const field of [
-    "merged", // → mergedPrs, the whole closed-by-pr bucket
-    "state", // → trackedBy, open-tracking-issue check
-    "__typename", // → tells a PR source from an Issue source
-    "authorAssociation", // → externalWaiting
-    "pageInfo", // → pagination; without it the sweep reads one page
-    "totalCount", // → the truncation check below
-  ]) {
-    assert.match(
-      SWEEP_QUERY,
-      new RegExp(`\\b${field}\\b`),
-      `SWEEP_QUERY must select ${field}`,
-    );
+  // Per fragment, not anywhere in the string: `state` is also selected on the
+  // Issue fragment, so a whole-query word match stays green after it is
+  // removed from the PullRequest one — and openPrs goes empty for everybody.
+  const wanted = [
+    [/on PullRequest \{[^}]*\bnumber\b/, "PullRequest.number"],
+    [/on PullRequest \{[^}]*\bmerged\b/, "PullRequest.merged → mergedPrs"],
+    [/on PullRequest \{[^}]*\bstate\b/, "PullRequest.state → openPrs"],
+    [/on PullRequest \{[^}]*\bbaseRefName\b/, "PullRequest.baseRefName"],
+    [/on Issue \{[^}]*\bnumber\b/, "Issue.number"],
+    [/on Issue \{[^}]*\btitle\b/, "Issue.title → trackedBy"],
+    [/on Issue \{[^}]*\bstate\b/, "Issue.state → trackedBy"],
+    [
+      /on CrossReferencedEvent \{\s*isCrossRepository\b/,
+      "event.isCrossRepository",
+    ],
+    [/source \{[^}]*\b__typename\b/, "source.__typename"],
+    [
+      /\bauthorAssociation\b[^}]*\bauthor \{ login \}/,
+      "issue authorAssociation + author",
+    ],
+    [
+      /comments\(first: \d+\) \{ totalCount nodes \{ authorAssociation author \{ login \} \} \}/,
+      "comments fields",
+    ],
+    [/labels\(first: \d+\) \{ totalCount nodes \{ name \} \}/, "labels fields"],
+    [/timelineItems\([^)]*\) \{\s*totalCount/, "timelineItems.totalCount"],
+    [/pageInfo \{ hasNextPage endCursor \}/, "pageInfo"],
+  ];
+  for (const [pattern, what] of wanted) {
+    assert.match(SWEEP_QUERY, pattern, `SWEEP_QUERY must select ${what}`);
   }
+});
+
+// #139's PR #1021 was merged into release/0.9, not main. The fix is not on the
+// branch the issue lives on, so counting it would recommend closing an issue
+// whose work has not reached main.
+test("only a PR merged into main counts as merge evidence", () => {
+  const issues = parseSweepResponse(
+    responseWithTimeline([
+      {
+        __typename: "PullRequest",
+        number: 1,
+        merged: true,
+        state: "MERGED",
+        baseRefName: "main",
+      },
+      {
+        __typename: "PullRequest",
+        number: 2,
+        merged: true,
+        state: "MERGED",
+        baseRefName: "release/0.9",
+      },
+    ]),
+  );
+
+  assert.deepEqual(issues[0].mergedPrs, [1]);
+});
+
+// A PR in another repository can carry the same number as one here, and its
+// merge says nothing about this tracker.
+test("a cross-repository reference is no evidence at all", () => {
+  const response = responseWithTimeline([
+    {
+      __typename: "PullRequest",
+      number: 5,
+      merged: true,
+      state: "MERGED",
+      baseRefName: "main",
+    },
+    {
+      __typename: "PullRequest",
+      number: 6,
+      merged: false,
+      state: "OPEN",
+      baseRefName: "main",
+    },
+    { __typename: "Issue", number: 7, state: "OPEN", title: "Tracking: x" },
+    {
+      __typename: "PullRequest",
+      number: 8,
+      merged: true,
+      state: "MERGED",
+      baseRefName: "main",
+    },
+  ]);
+  const events = response.data.repository.issues.nodes[0].timelineItems.nodes;
+  for (const event of events.slice(0, 3)) event.isCrossRepository = true;
+
+  const [parsed] = parseSweepResponse(response);
+
+  assert.deepEqual(parsed.mergedPrs, [8]);
+  assert.deepEqual(parsed.openPrs, []);
+  assert.deepEqual(parsed.trackedBy, []);
+});
+
+// `gh pr list --limit N` stops at N without a word. A roster of exactly N is
+// indistinguishable from "that is all of them", right before a block-close.
+test("a roster that hit its limit says it may be cut short", () => {
+  const full = Array.from({ length: ROSTER_LIMIT }, (_, i) => ({
+    number: i + 1,
+    title: `PR ${i + 1}`,
+  }));
+
+  assert.match(
+    formatSweepReport([], { openPrs: full }),
+    /may be (incomplete|truncated)/i,
+  );
+  assert.doesNotMatch(
+    formatSweepReport([], { openPrs: full.slice(1) }),
+    /may be (incomplete|truncated)/i,
+  );
 });
 
 // A page-size cap is a silent lie of the same family: 51 comments and the

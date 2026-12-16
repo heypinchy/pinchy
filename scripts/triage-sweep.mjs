@@ -15,9 +15,15 @@
  */
 
 import { execFileSync } from "node:child_process";
-import { graphql, currentRepo } from "./lib/github-api.mjs";
+import {
+  graphql,
+  currentRepo,
+  createWriteAccessResolver,
+} from "./lib/github-api.mjs";
+import { annotateWriteAccess } from "./lib/issue-triage.mjs";
 import {
   SWEEP_QUERY,
+  ROSTER_LIMIT,
   parseSweepResponse,
   classifyIssues,
   formatSweepReport,
@@ -88,8 +94,10 @@ function openPullRequests() {
           "list",
           "--state",
           "open",
+          "--repo",
+          `${owner}/${name}`,
           "--limit",
-          "100",
+          String(ROSTER_LIMIT),
           "--json",
           "number,title",
         ],
@@ -101,8 +109,16 @@ function openPullRequests() {
   }
 }
 
+// `authorAssociation` is relative to the asking token and can call a
+// maintainer a stranger (see createWriteAccessResolver), which would put their
+// own issues in the protected section. Resolve it the way the alarm does.
+const known = await annotateWriteAccess(
+  issues.slice(0, limit),
+  createWriteAccessResolver({ owner, name }),
+);
+
 process.stdout.write(
-  formatSweepReport(classifyIssues(issues.slice(0, limit)), {
+  formatSweepReport(classifyIssues(known), {
     openPrs: openPullRequests(),
   }),
 );

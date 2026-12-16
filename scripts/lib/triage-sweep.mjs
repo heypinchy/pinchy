@@ -20,6 +20,18 @@
 import { isExternalIssue, hasMaintainerReply } from "./issue-triage.mjs";
 
 /**
+ * How many open pull requests the CLI asks `gh` for. Exported so the report can
+ * tell a roster that stopped here from one that is simply complete.
+ */
+export const ROSTER_LIMIT = 100;
+
+/**
+ * The branch whose merges count as evidence. A PR merged into a release branch
+ * has not reached the code the issue is about (#139 / #1021, `release/0.9`).
+ */
+const MERGE_TARGET = "main";
+
+/**
  * Buckets in priority order: an issue lands in the first one it matches.
  *
  * Ordering is what keeps the strongest evidence visible. An issue is very
@@ -205,7 +217,10 @@ export function parseSweepResponse(response) {
     requireComplete(node.number, "comments", node.comments);
     requireComplete(node.number, "cross-references", node.timelineItems);
 
+    // A reference from another repository says nothing about this tracker: a
+    // fork's PR can share a number with one here, and its merge is not ours.
     const sources = (node.timelineItems?.nodes ?? [])
+      .filter((item) => item.isCrossRepository !== true)
       .map((item) => item.source)
       .filter(Boolean);
 
@@ -230,9 +245,16 @@ export function parseSweepResponse(response) {
         .map((s) => s.number),
       // `merged` rather than "there was a PR": a pull request closed without
       // merging is evidence of nothing, and counting it would recommend
-      // closing an issue whose fix was abandoned.
+      // closing an issue whose fix was abandoned. Merged into MERGE_TARGET
+      // only, for the same reason one level up: a release-branch merge has not
+      // reached main.
       mergedPrs: sources
-        .filter((s) => s.__typename === "PullRequest" && s.merged === true)
+        .filter(
+          (s) =>
+            s.__typename === "PullRequest" &&
+            s.merged === true &&
+            s.baseRefName === MERGE_TARGET,
+        )
         .map((s) => s.number),
       trackedBy: sources
         .filter(
@@ -269,9 +291,10 @@ query($owner: String!, $name: String!, $cursor: String) {
           totalCount
           nodes {
             ... on CrossReferencedEvent {
+              isCrossRepository
               source {
                 __typename
-                ... on PullRequest { number merged state }
+                ... on PullRequest { number merged state baseRefName }
                 ... on Issue { number title state }
               }
             }
@@ -360,6 +383,13 @@ function rosterSection(openPrs) {
   return [
     `## Open PRs (${openPrs.length}) — check every close candidate against this`,
     "",
+    ...(openPrs.length >= ROSTER_LIMIT
+      ? [
+          `**The roster stopped at the ${ROSTER_LIMIT}-PR limit and may be incomplete.**`,
+          "Run `gh pr list --state open --limit 500` before block-closing anything.",
+          "",
+        ]
+      : []),
     "An open PR need not mention its issue, and when it does not, no bucket",
     "here can see it. Read these titles against anything you plan to close.",
     "",
