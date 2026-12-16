@@ -67,7 +67,7 @@ Rules that matter only when touching one area live in `agent-rules/`, one file p
 - `agent-rules/web-routes.md` — before adding or changing an API route, a request schema, a client-side `fetch`, `next.config.ts` headers, or anything under `/api/internal/`.
 - `agent-rules/ui.md` — before building a create form, config dialog, wizard, settings tab or onboarding step, or deciding how an error is shown.
 - `agent-rules/secrets.md` — before handling a credential, an API key or an `openclaw.json` value, or changing how a plugin fetches credentials.
-- `agent-rules/plugins.md` — before changing anything under `packages/plugins/`, or adding a plugin or a tool.
+- `agent-rules/plugins.md` — before changing anything under `packages/plugins/`, adding a plugin or a tool, or writing an externally-named file into an agent workspace.
 - `agent-rules/docs.md` — before changing `docs/`, a user-visible surface or a docs check, and before opening a PR.
 - `agent-rules/eval.md` — before committing eval data under `packages/web/eval/` or changing `model-resolver/blocklist.ts`.
 - `agent-rules/issue-triage.md` — before changing `.github/workflows/issue-triage.yml`, `scripts/lib/issue-triage.mjs`, `scripts/triage-sweep.mjs`, `scripts/lib/triage-sweep.mjs` or the in-app bug-report link.

@@ -1,6 +1,6 @@
 # Plugins
 
-Read this before changing anything under `packages/plugins/`, or adding a plugin or a tool. Part of the agent rules indexed in `AGENTS.md` § "Topic Rules".
+Read this before changing anything under `packages/plugins/`, adding a plugin or a tool, or writing an externally-named file into an agent workspace. Part of the agent rules indexed in `AGENTS.md` § "Topic Rules".
 
 ## Plugin Integration Contract
 
@@ -101,3 +101,21 @@ The fake-LLM instead resolves the ref **dynamically**, exactly like a real model
 A dedicated guard, `odoo-ref-tool-e2e-coverage.test.ts` (pinchy#791), enforces this per-tool: it auto-detects every ref-based odoo tool from the plugin source and requires each to be either E2E-covered or carry a `PENDING_E2E` exemption citing the tracking issue. `PENDING_E2E` is now **empty** — all ten ref tools are covered. A **new** ref-based odoo tool with neither coverage nor an exemption fails CI. To cover the next one: add a `RefDispatchProbe` entry (its `reads` model must be seeded in the spec's `beforeAll` and the agent granted read on it, plus whatever write/create the tool checks), add the spec probe, and confirm the guard stays green.
 
 `odoo_reconcile` is covered via the **payment-counterpart** path only: the mock's `js_assign_outstanding_line` handler zeroes the bill's `amount_residual`, which is the sole signal the plugin's `didReconcile` trusts, so `outcome=success` proves the real verification path rather than a blind return value. The **bank-statement** counterpart path (x2many write-command expansion + journal suspense/default accounts, which real Odoo 19 makes silent-no-op-prone) is deliberately left on live verification — a naive mock of it would risk a false-green, and the payment path already discharges the tool's coverage obligation.
+
+## Workspace Filenames Are NFC At Every Write Boundary
+
+Any code path that turns an **externally-supplied name** into a file in an agent workspace must `.normalize("NFC")` the basename before it becomes a path. External means: a browser upload, an email attachment, a channel document, a name the model typed into a tool that generates files — anything Pinchy did not spell itself. The one exception is `pinchy_write`: it writes the path the caller passed rather than minting a name, and it resolves that path through `resolveOnDiskPath` so an NFC request lands on a legacy NFD file instead of duplicating it. Normalizing there would defeat that overwrite, so `pinchy-files/index.ts` is a boundary only through `pinchy_generate_file` (see the read-fallback paragraph below).
+
+macOS emits filenames decomposed (NFD): `ä` arrives as `a` + U+0308. The workspace volume is Linux and does **no** Unicode folding, so the NFD bytes are what land on disk — while every path that round-trips through JSON and the agent's own model comes back **composed** (NFC). The two never match, and the file the user just uploaded is unreadable to the agent (`ENOENT`, prod incident 2026-07-14). Composing at the boundary makes the bytes on disk, the DB row, and the path the model sees the same string.
+
+Today's boundaries, with the policy each one deliberately uses:
+
+- `packages/web/src/lib/upload-validation.ts` — `sanitizeFilename` **rejects** unsafe names: the uploader is present and can pick another one.
+- `packages/plugins/pinchy-email/index.ts` — `sanitizeNameToken` **sanitizes**: the sender picks the name and there is nobody to ask.
+- `packages/plugins/pinchy-files/deliverable-filename.ts` — `normalizeDeliverableBasename` rejects, and must stay a fixed point of the serve route's sanitizer (`sanitize(name) === name`) or a generated file 404s on its own download grant (#788).
+
+The two sanitizers are near-duplicates on purpose — plugins cannot import from `packages/web` — with intentionally different reject-vs-sanitize policies. Do not "unify" them into one lenient helper.
+
+**The read fallback is for legacy files only.** `resolveOnDiskPath` in `packages/plugins/pinchy-files/index.ts` tries a path as-given → NFC → NFD, and `pinchy_write` uses it so an NFC request overwrites a pre-existing NFD file instead of duplicating it. That tolerance exists for files written before this convention held; it is not a licence for a new boundary to skip normalizing.
+
+The drift guard is `packages/web/src/__tests__/lib/workspace-filename-nfc.test.ts`. It requires every module under `packages/web/src` or `packages/plugins` that writes a file to be **classified**: either a boundary (and then it normalizes, itself or through a listed module) or explicitly not one (and then the reason is written down, as for pinchy-transcript's media mirror, which copies a file that already exists under OpenClaw's own basename). A new channel or plugin that saves user-named files fails the guard until someone decides which it is — that decision is the whole point. The web half is not optional: the next boundary is at least as likely to land in the app as in a plugin, and today's browser-upload boundary already does.
