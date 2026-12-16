@@ -53,6 +53,7 @@ overrides:
   '@modelcontextprotocol/sdk@<1.31.0': '>=1.31.0 <2'
   proxy-addr@<2.0.8: '>=2.0.8 <3'
   minimatch@>=11.0.0 <11.0.10: '>=11.0.10 <12'
+  semver@>=7.0.0 <7.8.6: '>=7.8.6 <8'
 
 patchedDependencies:
   '@assistant-ui/react@0.15.38':
@@ -7075,11 +7076,6 @@ packages:
     resolution: {integrity: sha512-GYrCADwpu6yV5OAvchkQ27Z5wwMxWAEMg5NNWjyHh/5DboFFqbdbvYNIvZouQpxXyeMPoTOh0vdPYKlf0ZswdQ==}
     hasBin: true
 
-  semver@7.8.5:
-    resolution: {integrity: sha512-Y7/KDsb8LjooZpwaqGyulO6DQlksgCncchHGk+sZIY4SBvUocMBEFH5Ur1fI4dV+Jvl0w6cjvucaIi40puRioA==}
-    engines: {node: '>=10'}
-    hasBin: true
-
   semver@7.8.6:
     resolution: {integrity: sha512-9lpSSU4Mly3mrtruwLs1eLK6+gzbzqeBFwRNjIjE+9LuDpWdYctrQlQ3ej1Ilgi7gknpsTRnPoLP8DpCHqHIJw==}
     engines: {node: '>=10'}
@@ -13993,7 +13989,7 @@ snapshots:
       proxy-from-env: 2.1.0
       qrcode: 1.5.4
       rastermill: 0.4.1
-      semver: 7.8.5
+      semver: 7.8.6
       tslog: 5.4.0
       typebox: 1.4.3
       undici: 8.12.4
@@ -14824,8 +14820,6 @@ snapshots:
       parseley: 0.13.1
 
   semver@6.3.2: {}
-
-  semver@7.8.5: {}
 
   semver@7.8.6: {}
 

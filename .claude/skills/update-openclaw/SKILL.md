@@ -181,9 +181,10 @@ openclaw/openclaw --json state,closedAt`). But **"issue closed" is
      override rather than accepting it.
    - A green scan does not cover what OpenClaw **inlines** into its `dist/`
      (zod, protobufjs, semver, qs, …): overrides cannot reach those copies.
-     Re-check the open cases in `osv-scanner.toml`'s header (zod inlined at
-     4.4.3 as of 2026.7.1-2) against the new release's `dist/` and drop a
-     note once its inlined version is fixed.
+     Re-check every "Known open case" in `osv-scanner.toml`'s header against
+     the new release's installed tree (its `dist/`, bundled dependencies and
+     npm's own `node_modules`) and drop a note once every copy it names is
+     fixed.
    - Check `npm view openclaw@<target> engines.node` against `.nvmrc` —
      2026.11.x requires Node >=24.16. The pinned major covers it, and the
      images float to the newest 24.x; a target that needs another major means
