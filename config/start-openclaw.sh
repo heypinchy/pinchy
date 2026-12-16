@@ -95,7 +95,8 @@ fi
 # cross-uid invariants is unit-testable — see
 # packages/web/src/__tests__/lib/fix-config-permissions.test.ts. Defines
 # fix_config_permissions(), remove_retired_auth_profiles(),
-# restore_gateway_lock_ownership() and restore_credentials_privacy() into this
+# restore_gateway_lock_ownership(), clear_unverifiable_gateway_lock() and
+# restore_credentials_privacy() into this
 # shell;
 # it reads $SECRETS_FILE from above.
 # shellcheck source=fix-config-permissions.sh
@@ -285,6 +286,7 @@ forward_shutdown_to_gateway
 ensure_secrets_root_owned
 remove_retired_auth_profiles
 restore_gateway_lock_ownership
+clear_unverifiable_gateway_lock
 restore_credentials_privacy
 restore_openclaw_ownership
 migrate_legacy_openclaw_state
@@ -320,6 +322,7 @@ while true; do
     ensure_secrets_root_owned
     remove_retired_auth_profiles
     restore_gateway_lock_ownership
+    clear_unverifiable_gateway_lock
     restore_credentials_privacy
     restore_openclaw_ownership
     migrate_legacy_openclaw_state
