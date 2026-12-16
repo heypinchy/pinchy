@@ -24,6 +24,14 @@ describe("unexplainedShutdowns", () => {
     expect(unexplainedShutdowns([SHUTDOWN, IGNORED].join("\n"))).toBe(1);
   });
 
+  it.each([
+    "received SIGTERM; restarting",
+    "received SIGTERM during shutdown; finishing shutdown without restart",
+    "received SIGTERM; overriding pending startup restart with shutdown",
+  ])("counts `%s`, which is a shutdown of its own", (message) => {
+    expect(unexplainedShutdowns(`[gateway] ${message}`)).toBe(1);
+  });
+
   it("counts the shutdown beyond the one the secrets watcher explains", () => {
     const logs = [SECRETS_RESTART, SHUTDOWN, IGNORED, SHUTDOWN, IGNORED].join("\n");
     expect(unexplainedShutdowns(logs)).toBe(1);

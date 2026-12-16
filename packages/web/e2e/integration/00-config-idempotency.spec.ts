@@ -246,7 +246,7 @@ test.describe("regenerateOpenClawConfig — cold-start & idempotency contract", 
    * Pinchy-side code paths.
    *
    * Counts `received SIGUSR1` markers — each is one full restart.
-   * Bonjour-induced SIGTERMs surface as `received SIGTERM; shutting down`
+   * Bonjour-induced SIGTERMs surface as `received SIGTERM`
    * and are caught here, unless the secrets watcher announced the restart
    * (`unexplainedShutdowns`). We currently expect zero of those on the
    * integration stack since Bonjour is a container-environment quirk
