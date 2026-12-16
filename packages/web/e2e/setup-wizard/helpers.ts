@@ -81,7 +81,7 @@ export async function resetStack(): Promise<void> {
   // when it finds openclaw.json missing on restart. If OpenClaw's OLD process
   // is still running when that 42-byte seed lands, its file-watcher sees a
   // size-drop (4.9 KB → 42 B) whose diff is missing every restart-class field
-  // (gateway.controlUi/auth, discovery, update, canvasHost) → OpenClaw fires a
+  // (gateway.controlUi/auth, discovery, update) → OpenClaw fires a
   // SIGUSR1 gateway restart, and the cascade (compounded by the first-time
   // secrets.json bootstrap pkill) keeps the freshly-created Smithers agent out
   // of OC's runtime `agents.list` for >90 s → the wizard's first chat times out
@@ -98,9 +98,15 @@ export async function resetStack(): Promise<void> {
   // (2026.6.11 upgrade; recovery reads `${configPath}.last-good` and no-ops if
   // the file is absent, so deleting it makes this a true fresh install).
   // `sh -c` gives us glob expansion for the `.bak*` ring.
+  //
+  // Pinchy keeps its own note of how large a last-known-good OpenClaw may still
+  // hold (`pinchy-last-good-bound.json`, last-good-bound.ts). Left behind, it
+  // makes Pinchy refuse to write the small post-reset config, gateway token
+  // included, and OpenClaw then loops on "Refusing to bind gateway to lan
+  // without auth" until the settle wait below gives up.
   execSync(
     `docker compose ${COMPOSE_ARGS} exec -T openclaw sh -c ` +
-      `'rm -f /root/.openclaw/openclaw.json /root/.openclaw/openclaw.json.last-good /root/.openclaw/openclaw.json.bak* /openclaw-secrets/secrets.json /openclaw-secrets/.bootstrap-applied'`,
+      `'rm -f /root/.openclaw/openclaw.json /root/.openclaw/openclaw.json.last-good /root/.openclaw/openclaw.json.bak* /root/.openclaw/pinchy-last-good-bound.json /openclaw-secrets/secrets.json /openclaw-secrets/.bootstrap-applied'`,
     { stdio: "pipe", cwd: REPO_ROOT }
   );
 
@@ -165,16 +171,24 @@ export async function resetStack(): Promise<void> {
   // window small enough that dispatch resilience comfortably covers it.
   //
   // "Settled" = health reports connected & not-restarting continuously for 5 s
-  // (a transient reload/restart resets the streak). 60 s budget covers a
-  // worst-case cold-start reload cycle while leaving headroom under the 120 s
-  // beforeAll timeout (this runs after the ~30 s container restart above).
-  const settleDeadline = Date.now() + 60000;
+  // (a transient reload/restart resets the streak).
+  //
+  // 120 s budget. OpenClaw 2026.12 takes about 50 s here on a fast machine
+  // (gateway boot, the secrets.json restart, then three config applies that each
+  // wait for the plugins they replace), and the previous 60 s was not enough on
+  // a CI runner. The hook runs under the config's 240 s timeout, which leaves
+  // room for the container restart above. The measured time is logged on every
+  // reset so a further slowdown shows up before it turns into a failure.
+  const settleStart = Date.now();
+  const settleDeadline = settleStart + 120000;
   let connectedSince: number | null = null;
+  let lastHealth = "no answer";
   while (Date.now() < settleDeadline) {
     try {
       const out = execSync(`curl -fsS http://localhost:7777/api/health/openclaw`, {
         stdio: "pipe",
       }).toString();
+      lastHealth = out;
       const health = JSON.parse(out) as {
         connected?: boolean;
         status?: string;
@@ -185,7 +199,11 @@ export async function resetStack(): Promise<void> {
       // `connected` is true — handing off to the wizard then races the apply.
       if (health.connected && health.status === "ok" && (health.configPushesPending ?? 0) === 0) {
         connectedSince ??= Date.now();
-        if (Date.now() - connectedSince >= 5000) return;
+        if (Date.now() - connectedSince >= 5000) {
+          const seconds = Math.round((Date.now() - settleStart) / 1000);
+          console.log(`[resetStack] OpenClaw settled after ${String(seconds)}s`);
+          return;
+        }
       } else {
         connectedSince = null;
       }
@@ -194,7 +212,15 @@ export async function resetStack(): Promise<void> {
     }
     await sleep(1000);
   }
-  throw new Error("OpenClaw did not settle within 60s after reset");
+  // The job's log dump only runs at the end of the shard, when later resets have
+  // replaced these lines, so attach them to the failure itself.
+  const logs = execSync(`docker compose ${COMPOSE_ARGS} logs --since 3m --tail 150 openclaw`, {
+    stdio: "pipe",
+    cwd: REPO_ROOT,
+  }).toString();
+  throw new Error(
+    `OpenClaw did not settle within 120s after reset. Last health: ${lastHealth}\n${logs}`
+  );
 }
 
 /**
@@ -308,7 +334,14 @@ export async function runProviderSmokeTest(page: Page, spec: ProviderSmokeTestSp
   // The submit button label in ProviderKeyForm is "Continue" (the default
   // submitLabel) on the setup-wizard path — not "Connect" or "Save", those
   // only appear in /settings/providers where `configuredProviders` is passed.
-  await page.getByRole("button", { name: spec.buttonName }).click();
+  // The provider click is retried: signing in is a full page load (#1286), so
+  // the URL can match before the page has hydrated, and a click that lands
+  // first is silently dropped (same fix as 03-provider.spec.ts). The retry
+  // waits on the field the next step fills.
+  await expect(async () => {
+    await page.getByRole("button", { name: spec.buttonName }).click();
+    await expect(page.getByPlaceholder(spec.placeholderRegex)).toBeVisible({ timeout: 1000 });
+  }).toPass({ timeout: 15000 });
   await page.getByPlaceholder(spec.placeholderRegex).fill(spec.keyValue);
   await page.getByRole("button", { name: /^continue$/i }).click();
   await expect(page.getByText(/provider connected/i)).toBeVisible({ timeout: 15000 });

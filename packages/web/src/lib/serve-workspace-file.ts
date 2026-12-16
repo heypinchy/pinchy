@@ -1,9 +1,16 @@
 import { NextResponse } from "next/server";
 import { open } from "fs/promises";
+import { constants as fsConstants } from "fs";
 import { extname } from "path";
 import { fileTypeFromBuffer } from "file-type";
 import { ALLOWED_ATTACHMENT_MIMES, ALLOWED_TEXT_MIMES } from "@/lib/upload-validation";
 import { EXTENSION_TO_MIME } from "@/lib/attachment-mime";
+import {
+  ifNoneMatchHits,
+  servePosture,
+  sessionScopedRevalidateHeaders,
+  weakFileEtag,
+} from "@/lib/session-scoped-cache";
 
 /**
  * Binary MIME types that are safe to SERVE for download but are intentionally
@@ -24,6 +31,24 @@ import { EXTENSION_TO_MIME } from "@/lib/attachment-mime";
 const DELIVERY_ONLY_BINARY_MIMES = new Set<string>([
   "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
 ]);
+
+/**
+ * Read-only, and refuse to follow a symlink at the final component.
+ *
+ * Every caller has already resolved symlinks and checked containment on the
+ * RESULT (`resolveAllowedFile`, `realpathWithinDir`), so a path arriving here
+ * is never legitimately a link — a realpath's output cannot be one. That makes
+ * `O_NOFOLLOW` free for correct callers and load-bearing for two wrong ones:
+ * a future caller that passes the REQUESTED path instead of the resolved one
+ * (the containment check would then be read once and the link followed again
+ * here, buying nothing), and the window between a caller's check and this
+ * open, in which a link could be swapped in. Both surface as ELOOP → 404
+ * rather than as bytes from outside the workspace.
+ *
+ * `?? 0` because Windows has no `O_NOFOLLOW`: there the flag degrades to a
+ * plain read rather than poisoning the mask with `undefined` (`NaN`).
+ */
+const READ_NO_SYMLINK = fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW ?? 0);
 
 /**
  * The MIME types this serving route can actually stream — the union of the
@@ -53,32 +78,47 @@ export const SERVABLE_DELIVERED_MIMES: ReadonlySet<string> = new Set<string>([
  *
  * The caller MUST have already sanitized the filename and verified `fullPath`
  * is contained within the intended workspace zone — this helper does not
- * re-validate the path.
+ * re-validate the path. Pass the SYMLINK-RESOLVED path (what
+ * `resolveAllowedFile` and `realpathWithinDir` return), not the requested one:
+ * the open below follows symlinks, so handing it an unresolved path would
+ * re-follow a link the caller's containment check has already read once.
+ *
+ * `request` carries the browser's validator. The response is cached
+ * `no-cache`, so every reuse comes back here as a conditional request, and
+ * the caller's access check has already run by the time it does: an unchanged
+ * file the caller may still see is answered 304 without a body, anyone else
+ * never gets this far (#1286 follow-up).
  *
  * Returns 404 if the file is missing/not a regular file, 415 if its content-type
- * is outside the upload allowlist, 200 with the bytes otherwise.
+ * is outside the upload allowlist, 304 if `If-None-Match` names the file as it
+ * is, 200 with the bytes otherwise.
  */
 export async function streamWorkspaceFile(
   fullPath: string,
-  safeName: string
+  safeName: string,
+  request: Request
 ): Promise<NextResponse> {
   // Open FIRST, then fstat the open handle (never re-stat the path) — a
   // check-then-open on the path is a TOCTOU race (js/file-system-race). A
   // missing/permission-denied file surfaces as the open throwing → 404. The
   // handle's own stat is authoritative for the bytes we're about to read.
+  // O_NOFOLLOW (see READ_NO_SYMLINK) makes "the caller passed the resolved
+  // path" a check rather than a comment: a link here is ELOOP → 404.
   let fh;
   try {
     // eslint-disable-next-line security/detect-non-literal-fs-filename -- caller sanitized + containment-checked the path
-    fh = await open(fullPath, "r");
+    fh = await open(fullPath, READ_NO_SYMLINK);
   } catch {
     return new NextResponse("Not found", { status: 404 });
   }
   let buffer: Buffer;
+  let stat: { size: number; mtimeMs: number; ctimeMs: number; ino: number };
   try {
     const info = await fh.stat();
     if (!info.isFile()) {
       return new NextResponse("Not found", { status: 404 });
     }
+    stat = info;
     buffer = await fh.readFile();
   } finally {
     await fh.close();
@@ -109,11 +149,26 @@ export async function streamWorkspaceFile(
     servedMime = detected.mime;
   }
 
+  // The served type is part of what a cached copy stands for (servePosture):
+  // the same bytes served as CSV instead of text are a different response.
+  const etag = weakFileEtag(stat, `file${servePosture(servedMime, "inline", safeName)}`);
+
+  // After the MIME check, so a 304 always vouches for a file this route would
+  // serve — a bare `*` included. Reading first costs a local read of a small
+  // file (uploads are capped at upload time, and the pinned-grant artifacts path has
+  // already hashed it in full); what a 304 saves is the transfer.
+  if (ifNoneMatchHits(request.headers.get("if-none-match"), etag)) {
+    return new NextResponse(null, { status: 304, headers: sessionScopedRevalidateHeaders(etag) });
+  }
+
   return new NextResponse(Uint8Array.from(buffer), {
     headers: {
       "content-type": servedMime,
       "content-length": String(buffer.byteLength),
-      "cache-control": "private, max-age=3600",
+      // Kept, but revalidated on every reuse: the reuse reaches the caller's
+      // access check, so a revoked grant stops it; keyed to the session so a
+      // copy never reaches the next user on the same browser (#1286).
+      ...sessionScopedRevalidateHeaders(etag),
       // Inline so the browser renders PDFs/images directly instead of forcing a
       // download. The filename is advisory.
       "content-disposition": `inline; filename="${safeName.replace(/[^\x20-\x7e]/g, "_")}"; filename*=UTF-8''${encodeURIComponent(safeName)}`,

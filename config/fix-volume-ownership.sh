@@ -1,0 +1,71 @@
+#!/bin/sh
+# Ownership repair for the shared `openclaw-config` volume, run by the pinchy
+# container's entrypoint before it drops privileges. Extracted from entrypoint.sh
+# (same pattern as config/sync-plugins.sh) so the one path it must NOT repair is
+# unit-testable — see packages/web/src/__tests__/lib/fix-volume-ownership.test.ts.
+#
+# OpenClaw runs as root and creates most of this volume; Pinchy runs as uid 999
+# and needs write access to a few paths in it. So the entrypoint takes ownership
+# of exactly those, because only root can chown and this is the last moment in
+# the boot where the pinchy container still is root:
+#
+#   - the volume root (Pinchy writes openclaw.json atomically into it)
+#   - openclaw.json and its siblings, pinchy-* and Pinchy's migration marker
+#   - agents/ and workspaces/
+#
+# EVERYTHING ELSE IS OPENCLAW'S, and that rule is the whole reason this file
+# exists. It used to be the other way round — chown the volume, prune what
+# OpenClaw refuses to share — and lost every time OpenClaw added a private
+# directory, because OpenClaw refuses a foreign owner:
+#
+#   - npm/, its plugin store: "blocked plugin candidate: suspicious ownership",
+#     so the bundled embedding provider sat blocked on production (#1196)
+#   - tmp/, the gateway lock: "device identity coordinator directory belongs to
+#     another user", and the gateway never started again (2026.9)
+#   - credentials/: its browser relay ignores a foreign-owned secret (2026.9)
+#   - client/ and the runtime pin store: "Client credential directory is
+#     unsafe", "Runtime pin store directory is unsafe", failing the state
+#     migration and with it the gateway (2026.12)
+#
+# Repairing on the OpenClaw side alone is not enough: that repair runs at
+# OpenClaw CONTAINER boot, and docker-compose.yml declares
+# `openclaw: depends_on: pinchy: service_healthy`. A pinchy-only restart would
+# otherwise re-break the tree while OpenClaw keeps running. The migration half
+# for a volume an earlier Pinchy already chowned is restore_openclaw_ownership
+# in config/fix-config-permissions.sh, run before every gateway start; keep its
+# list of Pinchy's paths in step with this one.
+#
+# `! -uid` gates the chown so an already-correct tree is left alone. Same
+# reasoning as config/fix-config-permissions.sh: this volume carries
+# agents/<id>/sessions and workspaces/ with unbounded file counts, and chown
+# rewrites ctime — which OpenClaw's session-takeover detector reads as external
+# modification. The gate is on the uid only, so a file that is already
+# pinchy-owned keeps whatever group it has; ownership is what grants the write,
+# and root ignores group bits anyway.
+#
+# Paths and the target uid are env-overridable so the unit test can drive the
+# real script against temp dirs; production uses the defaults.
+set -e
+
+# Trailing slash stripped so the -path match below matches what find prints.
+OPENCLAW_CONFIG_DIR="${OPENCLAW_CONFIG_DIR:-/openclaw-config}"
+OPENCLAW_CONFIG_DIR="${OPENCLAW_CONFIG_DIR%/}"
+# The pinchy user inside the Pinchy container (Dockerfile.pinchy: useradd -u 999).
+PINCHY_UID="${PINCHY_UID:-999}"
+PINCHY_GID="${PINCHY_GID:-999}"
+
+# The volume root and the files directly in it.
+find "$OPENCLAW_CONFIG_DIR" -maxdepth 1 \
+    \( -path "$OPENCLAW_CONFIG_DIR" -o -name 'openclaw.json*' -o -name 'pinchy-*' \
+    -o -name '.secret-ref-migrated-v1' \) \
+    ! -uid "$PINCHY_UID" -exec chown "$PINCHY_UID:$PINCHY_GID" {} + 2>/dev/null || true
+
+# The two trees. Either may not exist yet on a fresh volume.
+find "$OPENCLAW_CONFIG_DIR/agents" "$OPENCLAW_CONFIG_DIR/workspaces" \
+    ! -uid "$PINCHY_UID" -exec chown "$PINCHY_UID:$PINCHY_GID" {} + 2>/dev/null || true
+
+# Belt-and-suspenders: ensure pinchy can stat AND write the directory itself.
+# The Dockerfile mkdir -p creates /openclaw-config as root:0755; the chown above
+# fixes ownership but the directory mode is not always 0755 in fresh CI volumes.
+chmod 0755 "$OPENCLAW_CONFIG_DIR"
+echo "[entrypoint] $OPENCLAW_CONFIG_DIR: $(stat -c '%U:%G %a' "$OPENCLAW_CONFIG_DIR" 2>/dev/null || echo 'stat-failed')"

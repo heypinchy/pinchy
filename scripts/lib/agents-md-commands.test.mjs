@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { readFileSync, readdirSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { dirname, join, resolve } from "node:path";
 import {
@@ -156,6 +156,41 @@ test("createWorkspaceResolver still returns null for a package that does not exi
 
 test("every pnpm command in the real AGENTS.md resolves to a real script", () => {
   const markdown = readFileSync(join(REPO_ROOT, "AGENTS.md"), "utf8");
+  assert.deepEqual(
+    checkAgentsMdCommands(markdown, createWorkspaceResolver(REPO_ROOT)),
+    [],
+  );
+});
+
+test("every pnpm command in the real agent-rules/*.md resolves to a real script", () => {
+  // AGENTS.md's topic rules moved into agent-rules/ verbatim, bash blocks
+  // included (`pnpm worktree:env`, the format and docs gates). They are the
+  // same instructions, so they get the same check.
+  const dir = join(REPO_ROOT, "agent-rules");
+  const files = readdirSync(dir).filter((f) => f.endsWith(".md"));
+  assert.ok(files.length >= 10, `only found ${files.length} topic files`);
+  const problems = files.flatMap((f) =>
+    checkAgentsMdCommands(
+      readFileSync(join(dir, f), "utf8"),
+      createWorkspaceResolver(REPO_ROOT),
+    ).map((p) => `agent-rules/${f}: ${p}`),
+  );
+  assert.deepEqual(problems, []);
+});
+
+test("every pnpm command in the real CONTRIBUTING.md resolves to a real script", () => {
+  // CONTRIBUTING.md is the second file this drift class hits: it documented
+  // `pnpm db:migrate` and `pnpm test:db` as root commands when those scripts
+  // only exist in packages/web. checkAgentsMdCommands / createWorkspaceResolver
+  // are markdown-agnostic (they take the text as an argument), so no new
+  // production code is needed to extend coverage here.
+  //
+  // Those two are what THIS test caught, and the distinction matters: the same
+  // file's `pnpm lint`, and two more `pnpm test:db`, sat inline in prose, where
+  // the guard reads nothing (see the scope note in agents-md-commands.mjs).
+  // They were found and fixed by hand. A green run here means the bash blocks
+  // resolve — not that the file names no non-existent command.
+  const markdown = readFileSync(join(REPO_ROOT, "CONTRIBUTING.md"), "utf8");
   assert.deepEqual(
     checkAgentsMdCommands(markdown, createWorkspaceResolver(REPO_ROOT)),
     [],

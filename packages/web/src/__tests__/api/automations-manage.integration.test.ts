@@ -18,12 +18,17 @@ import {
   emailWorkflows,
   emailWorkflowConnections,
   integrationConnections,
+  costBudgets,
+  usageRecords,
 } from "@/db/schema";
 import { makeNextRequest, routeContext } from "@/test-helpers/route";
+import type { AgentVisibility } from "@/db/enums";
+import { setInstancePolicy } from "@/lib/instance-policy";
 
-const { getSessionMock, deferAuditLogMock } = vi.hoisted(() => ({
+const { getSessionMock, deferAuditLogMock, licenseStateMock } = vi.hoisted(() => ({
   getSessionMock: vi.fn(),
   deferAuditLogMock: vi.fn(),
+  licenseStateMock: vi.fn(),
 }));
 
 vi.mock("next/headers", () => ({
@@ -35,6 +40,16 @@ vi.mock("@/lib/auth", () => ({
 }));
 vi.mock("@/lib/audit-deferred", () => ({
   deferAuditLog: (...args: unknown[]) => deferAuditLogMock(...args),
+}));
+
+// Only the license STATE is replaced. The visibility half of the access gate is
+// live only on a LICENSED instance — a community instance maps "restricted" to
+// "all" (agent-access.effectiveVisibility) — so a suite that inherited the state
+// could not tell a visibility denial from a scope denial, and would stay green
+// whichever one the route produced. This suite was in exactly that position.
+vi.mock("@/lib/enterprise", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/enterprise")>()),
+  getLicenseState: licenseStateMock,
 }));
 
 const { GET } = await import("@/app/api/automations/route");
@@ -54,7 +69,15 @@ function asAdmin(id: string) {
 async function seedUser(id: string, role: "member" | "admin" = "member") {
   await db.insert(users).values({ id, name: id, email: `${id}@test.com`, role });
 }
-async function seedAgent(opts: { isPersonal: boolean; ownerId: string | null }) {
+// `visibility` is spelled out by every case whose answer depends on it, rather
+// than inherited from the column default — the default IS "restricted", and a
+// test whose meaning turns on that is a test that reads as the opposite of what
+// it pins.
+async function seedAgent(opts: {
+  isPersonal: boolean;
+  ownerId: string | null;
+  visibility?: AgentVisibility;
+}) {
   const [row] = await db
     .insert(agents)
     .values({
@@ -63,6 +86,7 @@ async function seedAgent(opts: { isPersonal: boolean; ownerId: string | null }) 
       greetingMessage: "Hi",
       isPersonal: opts.isPersonal,
       ownerId: opts.ownerId,
+      ...(opts.visibility ? { visibility: opts.visibility } : {}),
     })
     .returning();
   return row;
@@ -111,6 +135,7 @@ async function loadWorkflow(id: string) {
 describe("Automations management API", () => {
   beforeEach(async () => {
     vi.clearAllMocks();
+    licenseStateMock.mockResolvedValue("paid");
     await seedUser(OWNER);
     await seedUser(OTHER);
     await seedUser(ADMIN, "admin");
@@ -140,14 +165,80 @@ describe("Automations management API", () => {
       });
     });
 
-    it("forbids a member from listing a shared agent's workflows", async () => {
+    it("forbids a member from listing the workflows of a shared agent they CAN see", async () => {
+      // visibility "all" on purpose: the member can see this agent, so the 403
+      // pins the SCOPE rule and nothing else. Left restricted, the very same 403
+      // would also be produced by a route that had no scope gate at all — which
+      // is the shape this suite was in before the license state was pinned.
       asMember(OWNER);
-      const agent = await seedAgent({ isPersonal: false, ownerId: null });
+      const agent = await seedAgent({ isPersonal: false, ownerId: null, visibility: "all" });
       const res = await GET(
         req(`http://localhost/api/automations?agentId=${agent.id}`),
         routeContext()
       );
       expect(res.status).toBe(403);
+      // The read-side wording, which the shared gate supplies as its default
+      // (#1087) — the create route deliberately overrides it.
+      expect(await res.json()).toEqual({ error: "You do not have access to this agent" });
+    });
+
+    it("answers 404 for someone else's personal agent — never confirms it exists", async () => {
+      // Nobody can enumerate another user's personal agents (getVisibleAgents
+      // withholds them from admins too), so a 403 would disclose the one thing
+      // the rest of the product refuses to (#880).
+      asMember(OTHER);
+      const agent = await seedAgent({ isPersonal: true, ownerId: OWNER });
+      const res = await GET(
+        req(`http://localhost/api/automations?agentId=${agent.id}`),
+        routeContext()
+      );
+      expect(res.status).toBe(404);
+    });
+
+    it("answers 404 for a restricted shared agent outside the member's groups", async () => {
+      asMember(OWNER);
+      const agent = await seedAgent({ isPersonal: false, ownerId: null, visibility: "restricted" });
+      const res = await GET(
+        req(`http://localhost/api/automations?agentId=${agent.id}`),
+        routeContext()
+      );
+      expect(res.status).toBe(404);
+    });
+
+    it("answers an agent it may not see byte-identically to one that does not exist", async () => {
+      asMember(OTHER);
+      const agent = await seedAgent({ isPersonal: true, ownerId: OWNER });
+
+      const denied = await GET(
+        req(`http://localhost/api/automations?agentId=${agent.id}`),
+        routeContext()
+      );
+      const missing = await GET(
+        req(`http://localhost/api/automations?agentId=ghost`),
+        routeContext()
+      );
+
+      // Pinned explicitly, not only compared: two equal statuses prove the
+      // oracle closed only once we know WHICH status they agree on.
+      expect(denied.status).toBe(404);
+      expect(denied.status).toBe(missing.status);
+      expect(await denied.json()).toEqual(await missing.json());
+    });
+
+    it("answers 404 to an ADMIN for someone else's personal agent", async () => {
+      // A deliberate narrowing, not a side effect (#880). `assertAgentAccess`
+      // holds personal agents private to their owner *including admins*, while
+      // `canManageAgentWorkflows` admits any admin anywhere; the Automations API
+      // was where the two met, and it used to resolve them the other way.
+      // Running the read gate first settles it the way every other agent-scoped
+      // surface already does.
+      asAdmin(ADMIN);
+      const agent = await seedAgent({ isPersonal: true, ownerId: OWNER });
+      const res = await GET(
+        req(`http://localhost/api/automations?agentId=${agent.id}`),
+        routeContext()
+      );
+      expect(res.status).toBe(404);
     });
 
     it("requires an agentId query parameter", async () => {
@@ -191,6 +282,25 @@ describe("Automations management API", () => {
       expect(entry.detail.changes).toMatchObject({ enabled: { from: false, to: true } });
     });
 
+    it("answers 404 for a soft-deleted agent's workflow, like a workflow that does not exist", async () => {
+      asMember(OWNER);
+      const agent = await seedAgent({ isPersonal: true, ownerId: OWNER });
+      const wf = await seedWorkflow(agent.id, { enabled: false, createdBy: OWNER });
+      await db.update(agents).set({ deletedAt: new Date() }).where(eq(agents.id, agent.id));
+
+      const res = await PATCH(
+        req(`http://localhost/api/automations/${wf.id}`, {
+          method: "PATCH",
+          body: { enabled: true },
+        }),
+        routeContext({ id: wf.id })
+      );
+
+      expect(res.status).toBe(404);
+      expect((await loadWorkflow(wf.id)).enabled).toBe(false);
+      expect(deferAuditLogMock).not.toHaveBeenCalled();
+    });
+
     it("does not audit a no-op toggle", async () => {
       asMember(OWNER);
       const agent = await seedAgent({ isPersonal: true, ownerId: OWNER });
@@ -207,9 +317,16 @@ describe("Automations management API", () => {
       expect(deferAuditLogMock).not.toHaveBeenCalled();
     });
 
-    it("forbids a member from toggling a shared agent's workflow", async () => {
+    it("answers 404 for a shared agent's workflow — even when the agent is visible", async () => {
+      // The verdict for this route differs from the agent-keyed ones, and the
+      // visible agent is what makes the difference visible: there, a 403 is
+      // honest because the caller has already been told the agent exists. Here
+      // the resource is the WORKFLOW, and nobody who fails this scope gate can
+      // enumerate workflows at all — GET /api/automations is gated by the very
+      // same predicate. So any distinguishable answer discloses that this
+      // workflow id is real (#880).
       asMember(OWNER);
-      const agent = await seedAgent({ isPersonal: false, ownerId: null });
+      const agent = await seedAgent({ isPersonal: false, ownerId: null, visibility: "all" });
       const wf = await seedWorkflow(agent.id, { enabled: false });
 
       const res = await PATCH(
@@ -219,8 +336,35 @@ describe("Automations management API", () => {
         }),
         routeContext({ id: wf.id })
       );
-      expect(res.status).toBe(403);
+      expect(res.status).toBe(404);
       expect((await loadWorkflow(wf.id)).enabled).toBe(false);
+    });
+
+    it("answers a workflow it may not manage exactly as one that does not exist", async () => {
+      asMember(OWNER);
+      const agent = await seedAgent({ isPersonal: false, ownerId: null, visibility: "all" });
+      const wf = await seedWorkflow(agent.id, { enabled: false });
+
+      const denied = await PATCH(
+        req(`http://localhost/api/automations/${wf.id}`, {
+          method: "PATCH",
+          body: { enabled: true },
+        }),
+        routeContext({ id: wf.id })
+      );
+      // A real uuid that matches no row — not a malformed id, which the route
+      // short-circuits on shape alone and would prove nothing here.
+      const ghost = "00000000-0000-4000-8000-000000000000";
+      const missing = await PATCH(
+        req(`http://localhost/api/automations/${ghost}`, {
+          method: "PATCH",
+          body: { enabled: true },
+        }),
+        routeContext({ id: ghost })
+      );
+
+      expect(denied.status).toBe(missing.status);
+      expect(await denied.json()).toEqual(await missing.json());
     });
 
     it("returns 404 for an unknown workflow", async () => {
@@ -230,6 +374,114 @@ describe("Automations management API", () => {
         routeContext({ id: "ghost" })
       );
       expect(res.status).toBe(404);
+    });
+  });
+
+  describe("PATCH while members may not run automations on a personal agent", () => {
+    beforeEach(async () => {
+      await setInstancePolicy({ memberPersonalAgents: true, memberAutomations: false });
+    });
+
+    function patch(id: string, enabled: boolean) {
+      return PATCH(
+        req(`http://localhost/api/automations/${id}`, { method: "PATCH", body: { enabled } }),
+        routeContext({ id })
+      );
+    }
+
+    it("refuses to switch a member's paused automation on", async () => {
+      asMember(OWNER);
+      const agent = await seedAgent({ isPersonal: true, ownerId: OWNER });
+      const wf = await seedWorkflow(agent.id, { enabled: false, createdBy: OWNER });
+
+      const res = await patch(wf.id, true);
+
+      expect(res.status).toBe(403);
+      expect(await res.json()).toMatchObject({ code: "member_automations_disabled" });
+      expect((await loadWorkflow(wf.id)).enabled).toBe(false);
+    });
+
+    it("refuses an admin too — it would be switched on and still never run", async () => {
+      asAdmin(ADMIN);
+      const agent = await seedAgent({ isPersonal: true, ownerId: OWNER });
+      const wf = await seedWorkflow(agent.id, { enabled: false, createdBy: OWNER });
+
+      const res = await patch(wf.id, true);
+
+      expect(res.status).toBe(403);
+    });
+
+    it("still lets the member switch one off — stopping is never what the policy is against", async () => {
+      asMember(OWNER);
+      const agent = await seedAgent({ isPersonal: true, ownerId: OWNER });
+      const wf = await seedWorkflow(agent.id, { enabled: true, createdBy: OWNER });
+
+      const res = await patch(wf.id, false);
+
+      expect(res.status).toBe(200);
+      expect((await loadWorkflow(wf.id)).enabled).toBe(false);
+    });
+
+    it("leaves an admin's own personal-agent automation alone", async () => {
+      asAdmin(ADMIN);
+      const agent = await seedAgent({ isPersonal: true, ownerId: ADMIN });
+      const wf = await seedWorkflow(agent.id, { enabled: false, createdBy: ADMIN });
+
+      const res = await patch(wf.id, true);
+
+      expect(res.status).toBe(200);
+    });
+  });
+
+  describe("while a blocking cost budget is used up for this month", () => {
+    async function exhaustBlockingBudget(agentId: string) {
+      await db.insert(usageRecords).values({
+        userId: ADMIN,
+        agentId,
+        agentName: "Smithers",
+        sessionKey: `agent:${agentId}:direct:${ADMIN}`,
+        inputTokens: 1,
+        outputTokens: 1,
+        estimatedCostUsd: "6.000000",
+      });
+      await db
+        .insert(costBudgets)
+        .values({ agentId, monthlyLimitUsd: "5.00", onExceeded: "block" });
+    }
+
+    it("refuses to switch an automation on — it would read enabled and not run until next month", async () => {
+      asAdmin(ADMIN);
+      const agent = await seedAgent({ isPersonal: false, ownerId: null, visibility: "all" });
+      const wf = await seedWorkflow(agent.id, { enabled: false, createdBy: ADMIN });
+      await exhaustBlockingBudget(agent.id);
+
+      const res = await PATCH(
+        req(`http://localhost/api/automations/${wf.id}`, {
+          method: "PATCH",
+          body: { enabled: true },
+        }),
+        routeContext({ id: wf.id })
+      );
+
+      expect(res.status).toBe(403);
+      expect(await res.json()).toMatchObject({ code: "budget_exhausted" });
+      expect((await loadWorkflow(wf.id)).enabled).toBe(false);
+    });
+
+    it("marks the agent's automations as paused by the budget in the list", async () => {
+      asAdmin(ADMIN);
+      const agent = await seedAgent({ isPersonal: false, ownerId: null, visibility: "all" });
+      await seedWorkflow(agent.id, { enabled: true, createdBy: ADMIN });
+      await exhaustBlockingBudget(agent.id);
+
+      const res = await GET(
+        req(`http://localhost/api/automations?agentId=${agent.id}`),
+        routeContext()
+      );
+
+      // The sweep skips them without touching `status`, so `status` alone
+      // would keep saying "active" for automations that are not running.
+      expect(await res.json()).toEqual([expect.objectContaining({ pausedByBudget: true })]);
     });
   });
 
@@ -266,17 +518,57 @@ describe("Automations management API", () => {
       expect(entry.detail.name).toBe("Reject me");
     });
 
-    it("forbids a member from deleting a shared agent's workflow", async () => {
+    it("answers 404 for a shared agent's workflow — even when the agent is visible", async () => {
       asMember(OWNER);
-      const agent = await seedAgent({ isPersonal: false, ownerId: null });
+      const agent = await seedAgent({ isPersonal: false, ownerId: null, visibility: "all" });
       const wf = await seedWorkflow(agent.id);
 
       const res = await DELETE(
         req(`http://localhost/api/automations/${wf.id}`, { method: "DELETE" }),
         routeContext({ id: wf.id })
       );
-      expect(res.status).toBe(403);
+      expect(res.status).toBe(404);
+      // The refusal is a refusal, not just a quieter status.
       expect(await loadWorkflow(wf.id)).toBeDefined();
+      expect(deferAuditLogMock).not.toHaveBeenCalled();
+    });
+
+    it("answers 404 for a workflow on someone else's personal agent", async () => {
+      asMember(OTHER);
+      const agent = await seedAgent({ isPersonal: true, ownerId: OWNER });
+      const wf = await seedWorkflow(agent.id);
+
+      const res = await DELETE(
+        req(`http://localhost/api/automations/${wf.id}`, { method: "DELETE" }),
+        routeContext({ id: wf.id })
+      );
+      expect(res.status).toBe(404);
+      expect(await loadWorkflow(wf.id)).toBeDefined();
+      expect(deferAuditLogMock).not.toHaveBeenCalled();
+    });
+
+    it("still lets an admin stop a workflow on someone else's personal agent", async () => {
+      // The other half of the #880 narrowing, and the reason it is a narrowing
+      // rather than a revocation: the agentId-keyed routes now answer 404 to an
+      // admin for a colleague's private agent, but a workflow is standing
+      // autonomous authority, and one that misbehaves must stay stoppable by
+      // someone. This route is keyed by WORKFLOW id and gates on
+      // `canManageAgentWorkflows` alone, so an admin who already holds the id —
+      // from the audit trail, which is where they would learn of a runaway
+      // workflow — can still delete it.
+      //
+      // That asymmetry is deliberate: it grants no way to FIND the workflow, so
+      // it adds no enumeration, only the ability to act on one already known.
+      asAdmin(ADMIN);
+      const agent = await seedAgent({ isPersonal: true, ownerId: OWNER });
+      const wf = await seedWorkflow(agent.id);
+
+      const res = await DELETE(
+        req(`http://localhost/api/automations/${wf.id}`, { method: "DELETE" }),
+        routeContext({ id: wf.id })
+      );
+      expect(res.status).toBe(200);
+      expect(await loadWorkflow(wf.id)).toBeUndefined();
     });
 
     it("lets an admin delete a shared agent's workflow", async () => {

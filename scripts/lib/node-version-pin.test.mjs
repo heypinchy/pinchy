@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, readFileSync, readdirSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { dirname, join, resolve } from "node:path";
@@ -244,6 +244,78 @@ function readRepoDockerfiles() {
     .filter((entry) => entry.versions.length > 0);
 }
 
+/**
+ * Every workflow and composite action git tracks, with the Node it declares.
+ *
+ * Composite actions count: `.github/actions/setup-pnpm` is what installs Node
+ * for almost every CI job, so a pin there matters more than any in a workflow.
+ */
+function readRepoWorkflows() {
+  return execFileSync("git", ["ls-files", "-z", ".github"], {
+    cwd: REPO_ROOT,
+    encoding: "utf8",
+  })
+    .split("\0")
+    .filter((file) =>
+      /^\.github\/(workflows\/[^/]+|actions\/.+\/action)\.ya?ml$/.test(file),
+    )
+    .map((file) => {
+      const text = readFileSync(join(REPO_ROOT, file), "utf8");
+      return {
+        file,
+        versions: extractWorkflowNodeVersions(text),
+        versionFiles: extractWorkflowNodeVersionFiles(text),
+      };
+    });
+}
+
+test("the shared setup action is part of what the guard reads", () => {
+  // It used to carry `default: "22"` under an input named node-version, which
+  // the workflow scan never opened: bumping everything the guard named would
+  // have left nearly every CI job on the old major, green.
+  const setup = readRepoWorkflows().find(
+    ({ file }) => file === ".github/actions/setup-pnpm/action.yml",
+  );
+  assert.ok(setup, "setup-pnpm/action.yml is not among the files read");
+  assert.deepEqual(setup.versionFiles, [".nvmrc"]);
+  assert.deepEqual(setup.versions, []);
+});
+
+test("a standalone package may raise the minor floor, never change the major", () => {
+  // docs/ is not part of the workspace and has its own engines: astro 7 needs
+  // >=22.22.0, a floor the root's `>=22 <23` does not state. That is a
+  // legitimate narrowing. A second MAJOR is not — and nothing read this file
+  // before, so a Node bump would have left docs/ on the old one in silence.
+  const base = {
+    nvmrc: "22",
+    enginesNode: ">=22 <23",
+    workflows: [],
+  };
+  for (const enginesNode of [">=22 <23", ">=22.22.0 <23"]) {
+    assert.deepEqual(
+      validateNodeVersionPin({
+        ...base,
+        packages: [{ file: "docs/package.json", enginesNode }],
+      }),
+      [],
+      enginesNode,
+    );
+  }
+  for (const enginesNode of [
+    ">=22.22.0",
+    ">=24 <25",
+    ">=22.22.0 <24",
+    undefined,
+  ]) {
+    const errors = validateNodeVersionPin({
+      ...base,
+      packages: [{ file: "docs/package.json", enginesNode }],
+    });
+    assert.equal(errors.length, 1, String(enginesNode));
+    assert.match(errors[0], /docs\/package\.json/);
+  }
+});
+
 // The assertion that matters: not that the validators work on fixtures, but
 // that THIS repo is pinned coherently right now.
 test("the repo pins one Node version across .nvmrc, engines, workflows, and images", () => {
@@ -252,19 +324,17 @@ test("the repo pins one Node version across .nvmrc, engines, workflows, and imag
 
   const pkg = JSON.parse(readFileSync(join(REPO_ROOT, "package.json"), "utf8"));
 
-  const workflowDir = join(REPO_ROOT, ".github/workflows");
-  const workflows = readdirSync(workflowDir)
-    .filter((name) => name.endsWith(".yml") || name.endsWith(".yaml"))
-    .map((name) => {
-      const text = readFileSync(join(workflowDir, name), "utf8");
-      return {
-        file: `.github/workflows/${name}`,
-        versions: extractWorkflowNodeVersions(text),
-        versionFiles: extractWorkflowNodeVersionFiles(text),
-      };
-    });
+  const workflows = readRepoWorkflows();
 
   const dockerfiles = readRepoDockerfiles();
+
+  // Standalone packages with their own lockfile (not workspace members) state
+  // their own engines and are read here, or a Node bump leaves them behind.
+  const packages = ["docs/package.json"].map((file) => ({
+    file,
+    enginesNode: JSON.parse(readFileSync(join(REPO_ROOT, file), "utf8")).engines
+      ?.node,
+  }));
 
   // Guards the guard: if setup-node disappears from every workflow, or the
   // Dockerfiles stop naming a node image, the loops below have nothing to
@@ -283,6 +353,7 @@ test("the repo pins one Node version across .nvmrc, engines, workflows, and imag
     enginesNode: pkg.engines?.node,
     workflows,
     dockerfiles,
+    packages,
   });
   assert.deepEqual(errors, [], errors.join("\n"));
 });

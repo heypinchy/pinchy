@@ -24,6 +24,10 @@ import type { DispatchableEmail } from "@/lib/email-workflows/types";
 import { inboxSessionKey } from "@/lib/session-key";
 
 let userCounter = 0;
+function ledgerRows(workflowId: string) {
+  return db.select().from(processedEmails).where(eq(processedEmails.workflowId, workflowId));
+}
+
 async function seedUser() {
   const [row] = await db
     .insert(users)
@@ -353,6 +357,60 @@ describe("dispatchEmails — delivery failure", () => {
   });
 });
 
+describe("dispatchEmails — agent not in the runtime yet", () => {
+  // The claim of a run that never started must not outlive the pass: the stuck
+  // grace is 15 minutes, while the runtime usually catches up within seconds of
+  // the readiness gate giving up.
+  const notInRuntime = () =>
+    new RunDeferredError("agent not in the OpenClaw runtime yet", { retryNextPass: true });
+
+  it("releases the claim, so the next pass processes the mail", async () => {
+    const workflow = await workflowForDispatch();
+
+    const first = await dispatchEmails({
+      workflow,
+      emails: [email()],
+      runAgent: async () => {
+        throw notInRuntime();
+      },
+    });
+
+    expect(first).toMatchObject({ claimed: 1, succeeded: 0, failed: 0, deferred: 1 });
+    expect(await ledgerRows(workflow.id)).toHaveLength(0);
+
+    const second = await dispatchEmails({
+      workflow,
+      emails: [email()],
+      runAgent: async () => ({
+        status: "done",
+        title: "Filed",
+        content: "Filed.",
+        runId: "run-2",
+      }),
+    });
+
+    expect(second).toMatchObject({ claimed: 1, succeeded: 1, deferred: 0 });
+    expect((await ledgerRow(workflow.id, "msg-1")).status).toBe("done");
+  });
+
+  it("stops the batch, since every further mail would wait for the same agent", async () => {
+    const workflow = await workflowForDispatch();
+    let calls = 0;
+
+    await dispatchEmails({
+      workflow,
+      emails: [email({ providerMessageId: "a" }), email({ providerMessageId: "b" })],
+      runAgent: async () => {
+        calls++;
+        throw notInRuntime();
+      },
+    });
+
+    expect(calls).toBe(1);
+    expect(await ledgerRows(workflow.id)).toHaveLength(0);
+  });
+});
+
 describe("dispatchEmails × createOpenClawRunAgent — production adapter end-to-end", () => {
   it("streams a real-shaped OpenClaw run into a finalized ledger row and a feed notification", async () => {
     const workflow = await workflowForDispatch();
@@ -378,6 +436,7 @@ describe("dispatchEmails × createOpenClawRunAgent — production adapter end-to
       client: client as never,
       loadAgentModel: async () => "ollama-cloud/gemini-3-flash",
       waitForAgentReady: async () => true,
+      isBudgetBlocked: async () => false,
     });
 
     const summary = await dispatchEmails({ workflow, emails: [email()], runAgent });

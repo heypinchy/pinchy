@@ -25,6 +25,11 @@ export type AuditPdfOptions = {
     to?: string | null;
     status?: string | null;
   };
+  // Set when the caller capped `rows` below the full matching set (see
+  // MAX_AUDIT_EXPORT_ROWS in lib/audit-query.ts). Deliberately does not carry
+  // the true total: computing it would need a second full-table COUNT(*),
+  // which is exactly the unbounded-query risk this cap exists to avoid.
+  truncated?: boolean;
 };
 
 export function formatActor(row: AuditExportRow): string {
@@ -59,6 +64,9 @@ export function renderAuditPdf(
       size: "A4",
       layout: "landscape",
       margin: 36,
+      // The footer loop below revisits every page to stamp "Page i of n";
+      // pdfkit only keeps earlier pages addressable when they are buffered.
+      bufferPages: true,
       info: {
         Title: "Pinchy Audit Trail Report",
         Author: "Pinchy",
@@ -81,8 +89,28 @@ export function renderAuditPdf(
       .fillColor("#555")
       .text(`Generated: ${new Date().toISOString()}`)
       .text(`Filters: ${buildFilterSummary(options.filters)}`)
-      .text(`Total entries: ${rows.length}`)
+      // NOT "Total entries" when capped: `rows.length` is what this file
+      // contains, which is exactly what "total" would misreport as the size of
+      // the matching set. The true total is deliberately unknown here (see
+      // `truncated` above).
+      .text(
+        options.truncated
+          ? `Entries in this export: ${rows.length} (capped)`
+          : `Total entries: ${rows.length}`
+      )
       .fillColor("black");
+    if (options.truncated) {
+      doc
+        .font("Helvetica-Bold")
+        .fontSize(9)
+        .fillColor("#b40020")
+        .text(
+          "Export truncated: additional entries match these filters. Narrow the filters " +
+            "(date range, event type, actor) and export again to see the rest."
+        )
+        .fillColor("black")
+        .font("Helvetica");
+    }
     doc.moveDown(0.5);
 
     // ── Table ──────────────────────────────────────────────────────────
@@ -176,7 +204,11 @@ export function renderAuditPdf(
     const range = doc.bufferedPageRange();
     for (let i = 0; i < range.count; i++) {
       doc.switchToPage(range.start + i);
-      const bottom = doc.page.height - doc.page.margins.bottom + 10;
+      // The footer sits inside the bottom margin. With the margin in place,
+      // pdfkit reads text there as overflow and starts a new blank page.
+      const marginBottom = doc.page.margins.bottom;
+      const bottom = doc.page.height - marginBottom + 10;
+      doc.page.margins.bottom = 0;
       doc
         .font("Helvetica")
         .fontSize(8)
@@ -191,6 +223,7 @@ export function renderAuditPdf(
           }
         )
         .fillColor("black");
+      doc.page.margins.bottom = marginBottom;
     }
 
     doc.end();

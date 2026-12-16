@@ -31,6 +31,8 @@ import { fileURLToPath } from "node:url";
 
 import { unreservedBandConflicts } from "./worktree-ports.mjs";
 import { MANAGED_KEYS } from "./env-file.mjs";
+import { trackedFilesIn } from "./tracked-files.mjs";
+import { publishedHostPorts } from "./compose-port-bindings.mjs";
 
 const ROOT = fileURLToPath(new URL("../..", import.meta.url));
 const WEB = join(ROOT, "packages", "web");
@@ -38,36 +40,32 @@ const DEV_OVERLAY = "docker-compose.dev.yml";
 
 const read = (...parts) => readFileSync(join(ROOT, ...parts), "utf8");
 
-const composeFiles = readdirSync(ROOT).filter(
+// git, NOT readdir — for BOTH corpora below. An untracked
+// `docker-compose.local.yml`, or a `playwright.local.config.ts` pointed at some
+// other stack, is a developer's own business: guard 2 asserts about ports
+// "hard-coded in the repo", and a file git does not track is not in the repo.
+// Reading one produced a red that could only be cleared by committing one
+// worktree's local port into the shared RESERVED_PORTS list — and it was red
+// locally while staying green in CI, where the file does not exist. See
+// lib/tracked-files.mjs.
+//
+// Both fall back to the directory listing when git cannot answer: a guard may
+// check too much, never too little.
+const composeFiles = (trackedFilesIn(ROOT) ?? readdirSync(ROOT)).filter(
   (f) => f.startsWith("docker-compose") && f.endsWith(".yml"),
 );
 
 const playwrightConfigs = [
-  ...readdirSync(WEB)
+  ...(trackedFilesIn(WEB) ?? readdirSync(WEB))
     .filter((f) => f.startsWith("playwright") && f.endsWith(".config.ts"))
     .map((f) => join("packages", "web", f)),
   join("packages", "web", "eval", "playwright.eval.config.ts"),
 ];
 
-/**
- * Host ports a compose file publishes. `${VAR:-default}` resolves to its
- * default — that is what a checkout without `.env` actually binds. A
- * single-element entry ("9100") publishes on a random host port and is not a
- * claim on anything.
- */
-function publishedHostPorts(text) {
-  const ports = [];
-  for (const line of text.split("\n")) {
-    const entry = /^\s*-\s*"?([^"#\s]+)"?\s*$/.exec(line);
-    if (!entry) continue;
-    const resolved = entry[1].replace(/\$\{[^:}]+:-([^}]*)\}/g, "$1");
-    const parts = resolved.split(":");
-    if (parts.length < 2) continue;
-    const host = parts.length >= 3 ? parts[1] : parts[0];
-    if (/^\d+$/.test(host)) ports.push(Number(host));
-  }
-  return ports;
-}
+// `publishedHostPorts` is imported rather than defined here: which host port a
+// compose entry claims and which interface it binds are the same reading of the
+// same line, and two copies of it would eventually answer differently. See
+// compose-port-bindings.mjs.
 
 /** Ports a Playwright config or package script expects to talk to. */
 function expectedPorts(text) {

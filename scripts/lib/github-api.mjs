@@ -104,3 +104,104 @@ export async function addLabels({ owner, name }, issueNumber, labels) {
     );
   }
 }
+
+/** The repo roles that can push. `triage` manages issues but cannot write. */
+const WRITE_PERMISSIONS = new Set(["admin", "maintain", "write"]);
+
+/**
+ * Every value the permission API's `permission` field may take.
+ *
+ * We read that field rather than the neighbouring `role_name` deliberately:
+ * `permission` is the collapsed *base* permission, so an org's CUSTOM role
+ * arrives as the role it inherits instead of as a name this set has never
+ * heard of. `maintain` and `triage` are listed because the field may stop
+ * collapsing them; measured on 2026-08-05 they arrive as `write` and `read`.
+ *
+ * An unrecognised value THROWS, for the same reason a failed lookup does. A
+ * renamed or absent field parses fine and yields `undefined`, which set
+ * membership answers "cannot write" — every author silently demoted to
+ * outsider, which is the 2026-08-05 incident reproduced with no trace of why.
+ */
+const KNOWN_PERMISSIONS = new Set([
+  "admin",
+  "maintain",
+  "write",
+  "triage",
+  "read",
+  "none",
+]);
+
+/**
+ * GitHub logins are 1–39 alphanumerics and hyphens, never leading or
+ * trailing. The strictness is not decoration: these arrive from the tracker,
+ * so a stranger picks them, and they go straight into a request path. Bots
+ * (`x[bot]`) fail this on purpose — callers must not ask about them at all.
+ *
+ * Consecutive hyphens are allowed, deliberately. Today's signup rule forbids
+ * them, but accounts that predate it are still around (`J--J` is real), and
+ * refusing to resolve one would hold the sweep red for as long as that person
+ * has an issue open — an alarm nobody can clear, which is the state this
+ * whole check exists to end. Rejecting them buys no path safety: a hyphen
+ * cannot steer a URL.
+ */
+const LOGIN = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,37}[A-Za-z0-9])?$/;
+
+/**
+ * Answers "may this person write to the repo?" from the permission API,
+ * caching one answer per login.
+ *
+ * This exists because `authorAssociation` answers a different question than
+ * it appears to. It is computed relative to the asking token, and an Actions
+ * `GITHUB_TOKEN` cannot see a private org membership — so on 2026-08-05 the
+ * sweep saw this repo's admin as CONTRIBUTOR and reported 99 of our own
+ * issues as strangers waiting for a reply. This endpoint returns the
+ * effective permission and does not depend on who is asking; a canary run
+ * confirmed the workflow's existing `contents: read` is enough to call it.
+ *
+ * A failed lookup THROWS rather than answering "no write access". Guessing
+ * would recreate the incident silently, which is the one outcome worth a red
+ * run to avoid.
+ */
+export function createWriteAccessResolver({ owner, name }) {
+  const answers = new Map();
+
+  return async function hasWriteAccess(login) {
+    if (typeof login !== "string" || !LOGIN.test(login)) {
+      throw new Error(`Refusing to build a request path for login "${login}"`);
+    }
+    if (answers.has(login)) return answers.get(login);
+
+    const { ok, status, body } = await request(
+      `/repos/${owner}/${name}/collaborators/${login}/permission`,
+    );
+
+    // 404 is the honest "no such collaborator" — a deleted or renamed
+    // account, which is an outsider for our purposes. Every other non-2xx is
+    // us failing to ask, not an answer.
+    if (!ok && status !== 404) {
+      throw new Error(
+        `Could not read repo permission for @${login} (HTTP ${status}): ${body}`,
+      );
+    }
+
+    let permission = "none";
+    if (ok) {
+      try {
+        permission = JSON.parse(body).permission;
+      } catch {
+        throw new Error(
+          `Could not read repo permission for @${login}: unparseable response ${body}`,
+        );
+      }
+      if (!KNOWN_PERMISSIONS.has(permission)) {
+        throw new Error(
+          `Could not read repo permission for @${login}: unexpected permission ${JSON.stringify(permission)} in ${body}`,
+        );
+      }
+    }
+
+    const answer = WRITE_PERMISSIONS.has(permission);
+    answers.set(login, answer);
+    return answer;
+  };
+}

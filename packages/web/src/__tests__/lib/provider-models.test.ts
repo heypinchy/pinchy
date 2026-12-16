@@ -97,6 +97,19 @@ import { getSetting } from "@/lib/settings";
 import { listProvidersForModelFetch } from "@/lib/openai-compatible-providers";
 import type { ProviderModelFetchSource } from "@/lib/openai-compatible-providers";
 import { resolveCustomProviderModels } from "@/lib/openai-compatible-discovery";
+import { getModelCatalogForProvider } from "@/lib/openclaw-builtin-models";
+
+/**
+ * What the model picker lists for a built-in provider when its live catalog is
+ * unreachable: the curated catalog, i.e. exactly the models OpenClaw is told
+ * about. A hand-kept second list here drifted the moment the catalog moved on.
+ */
+function curatedFallback(provider: "anthropic" | "openai" | "google") {
+  return getModelCatalogForProvider(provider).map((m) => ({
+    id: `${provider}/${m.id}`,
+    name: m.name,
+  }));
+}
 
 /**
  * Build a typed custom-provider model-fetch source. Only `slug`,
@@ -115,6 +128,7 @@ function customProvider(
     displayName,
     baseUrl: `https://${slug}.test/v1`,
     apiKey: `sk-${slug}-key`,
+    keyVersion: `${slug}-key-version`,
     models: modelDefs.map((m) => ({
       id: m.id,
       name: m.name,
@@ -127,6 +141,19 @@ function customProvider(
     })),
   };
 }
+
+// `pnpm models:discover` on 2026-11-16: https://ollama.com/v1/models no longer
+// serves these curated models, so they were dropped from the catalog.
+const RETIRED_2026_11_16 = [
+  "deepseek-v4-flash",
+  "deepseek-v4-pro",
+  "glm-5.1",
+  "kimi-k2.5",
+  "minimax-m2.5",
+  "minimax-m2.7",
+  "mistral-large-3:675b",
+  "qwen3.5:397b",
+];
 
 describe("fetchProviderModels", () => {
   beforeEach(() => {
@@ -170,6 +197,23 @@ describe("fetchProviderModels", () => {
     });
   });
 
+  // Anthropic pages the list (20 by default, newest first). The curated models
+  // are the oldest live ones, so reading one default page would drop them as
+  // Anthropic ships more — and the balanced default would fall back to a model
+  // Pinchy has no definition for.
+  it("asks Anthropic for the whole model list, not its first page", async () => {
+    vi.mocked(getSetting).mockImplementation(async (key: string) =>
+      key === "anthropic_api_key" ? "sk-ant-test-key" : null
+    );
+    vi.mocked(fetch).mockResolvedValue(new Response(JSON.stringify({ data: [] }), { status: 200 }));
+
+    await fetchProviderModels();
+
+    const url = new URL(String(vi.mocked(fetch).mock.calls[0][0]));
+    expect(url.pathname).toBe("/v1/models");
+    expect(url.searchParams.get("limit")).toBe("1000");
+  });
+
   it("skips providers without stored keys", async () => {
     vi.mocked(getSetting).mockResolvedValue(null);
 
@@ -191,11 +235,7 @@ describe("fetchProviderModels", () => {
 
     expect(result).toHaveLength(1);
     expect(result[0].id).toBe("anthropic");
-    expect(result[0].models).toEqual([
-      { id: "anthropic/claude-opus-4-7", name: "Claude Opus 4.7" },
-      { id: "anthropic/claude-sonnet-4-6", name: "Claude Sonnet 4.6" },
-      { id: "anthropic/claude-haiku-4-5-20251001", name: "Claude Haiku 4.5" },
-    ]);
+    expect(result[0].models).toEqual(curatedFallback("anthropic"));
   });
 
   it("bounds a hanging provider fetch instead of pinning the request", async () => {
@@ -225,11 +265,7 @@ describe("fetchProviderModels", () => {
       const result = await pending;
 
       expect(result).toHaveLength(1);
-      expect(result[0].models).toEqual([
-        { id: "anthropic/claude-opus-4-7", name: "Claude Opus 4.7" },
-        { id: "anthropic/claude-sonnet-4-6", name: "Claude Sonnet 4.6" },
-        { id: "anthropic/claude-haiku-4-5-20251001", name: "Claude Haiku 4.5" },
-      ]);
+      expect(result[0].models).toEqual(curatedFallback("anthropic"));
     } finally {
       vi.useRealTimers();
       // `beforeEach` runs `clearAllMocks`, which clears calls but keeps
@@ -371,6 +407,7 @@ describe("fetchProviderModels", () => {
         slug: "acme",
         baseUrl: "https://acme.test/v1",
         apiKey: "sk-acme-key",
+        keyVersion: "acme-key-version",
         models: snapshot.models,
       })
     );
@@ -462,6 +499,11 @@ describe("fetchProviderModels", () => {
     );
 
     const result = await fetchProviderModels();
+    const googleCall = vi
+      .mocked(fetch)
+      .mock.calls.find(([u]) => String(u).includes("generativelanguage"))!;
+    expect(String(googleCall[0])).not.toContain("key=");
+    expect((googleCall[1] as RequestInit).headers).toEqual({ "x-goog-api-key": "AIza-test" });
     const google = result.find((p) => p.id === "google");
     expect(google).toBeDefined();
     expect(google!.models).toEqual([{ id: "google/gemini-2.5-flash", name: "Gemini 2.0 Flash" }]);
@@ -484,26 +526,21 @@ describe("fetchProviderModels", () => {
         JSON.stringify({
           data: [
             // Tool-capable — should appear
-            { id: "deepseek-v4-flash" },
-            { id: "deepseek-v4-pro" },
             { id: "gemma4:31b" },
-            { id: "glm-5.1" },
             { id: "glm-5.2" },
             { id: "gpt-oss:20b" },
             { id: "gpt-oss:120b" },
             // kimi-k2-thinking: still returned by Ollama API but removed from Pinchy allowlist (#305)
             { id: "kimi-k2-thinking" },
-            { id: "kimi-k2.5" },
             { id: "kimi-k2.6" },
             { id: "kimi-k2.7-code" },
-            { id: "minimax-m2.5" },
-            { id: "minimax-m2.7" },
             { id: "minimax-m3" },
-            { id: "mistral-large-3:675b" },
             { id: "nemotron-3-super" },
             { id: "nemotron-3-ultra" },
             { id: "qwen3-next:80b" },
-            { id: "qwen3.5:397b" },
+            // Retired from the catalog 2026-11-16 — a stale or proxied /v1/models
+            // that still lists them must not bring them back into the picker.
+            ...RETIRED_2026_11_16.map((id) => ({ id })),
             // Tool-broken on the live chat/completions endpoint — must be filtered out
             { id: "cogito-2.1:671b" },
             // Still served, but dropped from the catalog on 2026-07-30: it skips
@@ -528,23 +565,15 @@ describe("fetchProviderModels", () => {
     // Every tool-capable model surfaces
     expect(ids).toEqual(
       expect.arrayContaining([
-        "ollama-cloud/deepseek-v4-flash",
-        "ollama-cloud/deepseek-v4-pro",
         "ollama-cloud/gemma4:31b",
-        "ollama-cloud/glm-5.1",
         "ollama-cloud/glm-5.2",
         "ollama-cloud/gpt-oss:20b",
         "ollama-cloud/gpt-oss:120b",
-        "ollama-cloud/kimi-k2.5",
         "ollama-cloud/kimi-k2.6",
         "ollama-cloud/kimi-k2.7-code",
-        "ollama-cloud/minimax-m2.5",
-        "ollama-cloud/minimax-m2.7",
         "ollama-cloud/minimax-m3",
-        "ollama-cloud/mistral-large-3:675b",
         "ollama-cloud/nemotron-3-super",
         "ollama-cloud/nemotron-3-ultra",
-        "ollama-cloud/qwen3.5:397b",
       ])
     );
     // kimi-k2-thinking removed from allowlist (#305 — Ollama Cloud returns HTTP 500 for this model)
@@ -558,7 +587,12 @@ describe("fetchProviderModels", () => {
     expect(ids).not.toContain("ollama-cloud/qwen3-next:80b");
     // minimax-m3 was added to the allowlist (vision + tools confirmed live).
     expect(ids).toContain("ollama-cloud/minimax-m3");
-    expect(ids).toHaveLength(17);
+    // The 8 models Ollama stopped serving (2026-11-16) are not in the mock
+    // response above and must not come back from the allowlist either.
+    for (const retired of RETIRED_2026_11_16) {
+      expect(ids).not.toContain(`ollama-cloud/${retired}`);
+    }
+    expect(ids).toHaveLength(9);
 
     // Tool-broken models are filtered out (probed 2026-06-12: gemma3:4b leaks
     // pseudo tool calls as text, gemma3:12b serves HTTP 500, gemma3:27b
@@ -584,11 +618,7 @@ describe("fetchProviderModels", () => {
     const result = await fetchProviderModels();
     const openai = result.find((p) => p.id === "openai");
     expect(openai).toBeDefined();
-    expect(openai!.models).toEqual([
-      { id: "openai/gpt-5.5", name: "GPT-5.5" },
-      { id: "openai/gpt-5.4", name: "GPT-5.4" },
-      { id: "openai/gpt-5.4-mini", name: "GPT-5.4 Mini" },
-    ]);
+    expect(openai!.models).toEqual(curatedFallback("openai"));
   });
 
   it("falls back to every tool-capable cloud model when Ollama Cloud API fails", async () => {
@@ -607,26 +637,22 @@ describe("fetchProviderModels", () => {
     const ids = ollama!.models.map((m) => m.id);
     // kimi-k2-thinking removed from allowlist (#305 — Ollama Cloud returns HTTP 500 for this model)
     expect(ids).not.toContain("ollama-cloud/kimi-k2-thinking");
-    expect(ids).toHaveLength(17);
+    expect(ids).toHaveLength(9);
+    // The offline fallback must not resurrect models Ollama stopped serving.
+    for (const retired of RETIRED_2026_11_16) {
+      expect(ids).not.toContain(`ollama-cloud/${retired}`);
+    }
     expect(ids).toEqual(
       expect.arrayContaining([
-        "ollama-cloud/deepseek-v4-flash",
-        "ollama-cloud/deepseek-v4-pro",
         "ollama-cloud/gemma4:31b",
-        "ollama-cloud/glm-5.1",
         "ollama-cloud/glm-5.2",
         "ollama-cloud/gpt-oss:20b",
         "ollama-cloud/gpt-oss:120b",
-        "ollama-cloud/kimi-k2.5",
         "ollama-cloud/kimi-k2.6",
         "ollama-cloud/kimi-k2.7-code",
-        "ollama-cloud/minimax-m2.5",
-        "ollama-cloud/minimax-m2.7",
         "ollama-cloud/minimax-m3",
-        "ollama-cloud/mistral-large-3:675b",
         "ollama-cloud/nemotron-3-super",
         "ollama-cloud/nemotron-3-ultra",
-        "ollama-cloud/qwen3.5:397b",
       ])
     );
   });
@@ -979,7 +1005,7 @@ describe("selectDefaultModel", () => {
     const { selectDefaultModel } = await import("@/lib/provider-models");
     const models = [{ id: "anthropic/claude-opus-4-7", name: "Claude Opus 4.7" }];
     // No sonnet in the list — falls back to BALANCED_ANCHORS
-    expect(selectDefaultModel("anthropic", models)).toBe("anthropic/claude-sonnet-4-6");
+    expect(selectDefaultModel("anthropic", models)).toBe("anthropic/claude-sonnet-5");
   });
 
   it("falls back to BALANCED_ANCHORS when model list is empty", async () => {
@@ -1517,7 +1543,7 @@ describe("selectDefaultModel — balanced-tier defaults", () => {
 
   it("falls back to BALANCED_ANCHORS when no candidate matches", () => {
     const models = [{ id: "anthropic/claude-experimental-foo", name: "x" }];
-    expect(selectDefaultModel("anthropic", models)).toBe("anthropic/claude-sonnet-4-6");
+    expect(selectDefaultModel("anthropic", models)).toBe("anthropic/claude-sonnet-5");
   });
 });
 

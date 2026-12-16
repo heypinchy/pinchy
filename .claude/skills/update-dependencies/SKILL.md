@@ -63,6 +63,18 @@ latest` columns are what matter.
        `eslint-plugin-react`, whose peer range caps ESLint below 10;
        forcing it past that crashes `pnpm lint` at runtime. Recheck when
        `eslint-config-next` ships a major that drops this constraint.
+     - `typescript` 7 is blocked: it does not ship the classic `ts` API.
+       typescript-eslint caps its peer range below it, and our own AST guards
+       `import ts from "typescript"` (`git grep -l 'from "typescript"'`). Next
+       no longer blocks it. Recheck when typescript-eslint supports it, and
+       port the guards in the same PR.
+     - `undici` 8 is blocked while the Node floor allows 22 or 24.13: there,
+       importing it replaces the global dispatcher and so disables
+       `NODE_USE_ENV_PROXY`. On 24.22 it no longer does. The guards are the
+       three `*global-dispatcher.test.ts` files; also check a real proxy.
+     - `@dicebear/core` past 9 is blocked: `@dicebear/notionists` has no
+       release past 9 and peers on `^9`. Replacing the style changes every
+       existing agent's avatar, so never do it without the user's yes.
      - A dependency's major version just became `latest` days/weeks ago
        (check `npm view <pkg> time` or the dist-tags) — prefer the newest
        release within the _previous_ major and flag the fresh major as a
@@ -78,17 +90,42 @@ latest` columns are what matter.
    ```bash
    pnpm install
    pnpm -C packages/web lint
-   pnpm test                      # root script fans out to workspaces
+   pnpm -C packages/web typecheck  # the only step that type-checks web's tests
+   pnpm typecheck:plugins
+   pnpm smoke-load:plugins        # a plugin's production install loads
+   pnpm test                      # packages/web only
+   pnpm test:plugins
    pnpm -C packages/web test:db
    pnpm test:scripts
    pnpm build
    pnpm format
+   pnpm audit --audit-level=high --prod
    cd docs && pnpm build           # if docs/ package.json changed
    ```
+
+   Then run osv-scanner from the repository root the way CI's `vuln-scan`
+   does, over **both** lockfiles:
+
+   ```bash
+   osv-scanner scan --config osv-scanner.toml --lockfile pnpm-lock.yaml --lockfile docs/pnpm-lock.yaml
+   ```
+
+   And read `osv-scanner.toml` itself:
+
+   - An `ignoreUntil` that has passed turns `vuln-scan` red with no commit
+     behind it. Deal with every entry due before the next sweep.
+   - An "unused ignore" can mean the advisory was fixed **or withdrawn**. Check
+     the advisory, then retire its entry in `osv-scanner.toml` and
+     `pnpm.auditConfig` together (`agent-rules/dependencies.md`).
 
    Run the relevant `pnpm -C packages/web test:e2e:<suffix>` for any plugin
    whose external-API client library was bumped (e.g. `googleapis` →
    `test:e2e:email`).
+
+   **Lockfile conflict with main?** Resolve `package.json` by hand, leave the
+   conflict markers in `pnpm-lock.yaml`, and run
+   `pnpm install --no-frozen-lockfile`: pnpm resolves them itself. Then check
+   that no resolved version is absent from both sides, and rerun the scanners.
 
 4. **Report, don't auto-commit.** This touches runtime dependencies, not
    just app code — present the diff (`git status --short`, `git diff --stat`
@@ -103,6 +140,8 @@ latest` columns are what matter.
 | -------------------------------------------------------------- | ----------------------------------------------------------------------- |
 | `openclaw` / `openclaw-node` outdated                          | Don't bump here — use `update-openclaw`                                 |
 | `eslint` 9 → 10 available                                      | Skip, known peer-dep blocker via `eslint-config-next`                   |
+| `typescript` 7 / `undici` 8 available                          | Skip, known blockers (step 2)                                           |
+| `@dicebear/core` past 9 available                              | Skip: the style package stops at 9; replacing it changes every avatar   |
 | Package in `pnpm.patchedDependencies`                          | Bump in its own commit, re-verify the patch applies                     |
 | Two packages from one vendor, only one has a new major         | Leave both pinned until the pair catches up                             |
 | Major version is brand new (days/weeks old)                    | Take the latest previous-major patch instead, flag the major separately |

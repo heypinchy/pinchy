@@ -450,11 +450,100 @@ describe("postChannelMessage", () => {
     expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 
+  // #599: the drop line said "capture rejected (403)" and nothing else, while
+  // the response body named the cause outright ("request host does not match
+  // the configured domain"). Reading it turns an afternoon of guessing into a
+  // log line that says what to fix.
+  it("quotes the rejection body in the drop warning", async () => {
+    const fetchMock = vi.fn().mockResolvedValue({
+      ok: false,
+      status: 403,
+      text: async () => '{"error":"Forbidden: request host does not match the configured domain"}',
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    const logger = { warn: vi.fn() };
+
+    await postChannelMessage(cfg, logger, payload);
+
+    expect(logger.warn).toHaveBeenCalledTimes(1);
+    const line = logger.warn.mock.calls[0][0] as string;
+    expect(line).toContain("403");
+    expect(line).toContain("request host does not match the configured domain");
+  });
+
+  it("keeps the warning on one line when the body is an HTML error page", async () => {
+    // A proxy answers with a multi-line document. Sliced but not collapsed, it
+    // turns one warning into a dozen orphaned log lines, and whatever ships
+    // these logs onward indexes the fragments as separate entries.
+    const fetchMock = vi.fn().mockResolvedValue({
+      ok: false,
+      status: 413,
+      text: async () =>
+        "<!DOCTYPE html>\n<html>\n<head><title>413 Request Entity Too Large</title>",
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    const logger = { warn: vi.fn() };
+
+    await postChannelMessage(cfg, logger, payload);
+
+    const line = logger.warn.mock.calls[0][0] as string;
+    expect(line).not.toContain("\n");
+    expect(line).toContain("413 Request Entity Too Large");
+  });
+
+  it("still warns when the rejection body cannot be read", async () => {
+    const fetchMock = vi.fn().mockResolvedValue({
+      ok: false,
+      status: 403,
+      text: async () => {
+        throw new Error("stream already consumed");
+      },
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    const logger = { warn: vi.fn() };
+
+    await postChannelMessage(cfg, logger, payload);
+
+    expect(logger.warn).toHaveBeenCalledTimes(1);
+    expect(logger.warn.mock.calls[0][0]).toContain("403");
+  });
+
   it("retries a 5xx and throws after exhausting retries", async () => {
     const fetchMock = vi.fn().mockResolvedValue({ ok: false, status: 503 });
     vi.stubGlobal("fetch", fetchMock);
     await expect(postChannelMessage(cfg, undefined, payload)).rejects.toThrow();
     expect(fetchMock).toHaveBeenCalledTimes(3); // 1 + MAX_RETRIES(2)
+  });
+
+  it("aborts a hung capture POST via AbortSignal.timeout(10_000) instead of blocking message capture forever", async () => {
+    // Simulates a Pinchy container that never answers and never resets the
+    // connection (mid-deploy, network blackhole) — the mock fetch only ever
+    // settles via the AbortSignal the plugin passes in, exactly like a real
+    // hung `fetch` would once the signal fires.
+    const timeoutSpy = vi.spyOn(AbortSignal, "timeout").mockImplementation((_ms: number) => {
+      const controller = new AbortController();
+      setTimeout(
+        () => controller.abort(new DOMException("The operation timed out.", "TimeoutError")),
+        1
+      );
+      return controller.signal;
+    });
+
+    const fetchMock = vi.fn((_url: string | URL, init?: RequestInit) => {
+      return new Promise((_resolve, reject) => {
+        const signal = init?.signal;
+        signal?.addEventListener("abort", () => {
+          reject(signal.reason ?? new Error("The operation was aborted"));
+        });
+      });
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    await expect(postChannelMessage(cfg, undefined, payload)).rejects.toThrow();
+
+    expect(fetchMock).toHaveBeenCalledTimes(3); // 1 + MAX_RETRIES(2)
+    expect(timeoutSpy).toHaveBeenCalledWith(10_000);
+    timeoutSpy.mockRestore();
   });
 });
 

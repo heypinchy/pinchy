@@ -1,7 +1,7 @@
 // packages/web/eval/kb/run-kb-eval.test.ts
 //
 // Unit tests for the keyless/pure parts of run-kb-eval.ts (Task 3.4): the
-// (model, goldId) resume filter and the --corpus=synthetic|noack switch. The
+// (model, goldId) resume filter and the --corpus=synthetic|customer switch. The
 // JSONL/scorecard I/O (appendRunResult/readExistingRuns/writeScorecard) is
 // straight filesystem plumbing identical in shape to ../run-eval.ts's
 // already-exercised equivalents and is exercised for real by the live sweep
@@ -9,15 +9,18 @@
 import { describe, expect, it } from "vitest";
 
 import {
+  MAX_CONSECUTIVE_INFRA_ERRORS,
   corpusFromEnv,
   countRunsForPair,
   infraErrorRun,
-  noackCorpusDir,
+  customerCorpusDir,
   pendingPairs,
   retrievedSourcesFromAuditEntries,
   scorecardRuns,
+  sweepShouldAbort,
 } from "./run-kb-eval";
 import type { KbRunResult } from "../../src/lib/eval/kb/answer-graders";
+import type { KbRunResultRow } from "../../src/lib/eval/kb/types";
 import type { KnowledgeSearchAuditEntry } from "./run-kb-eval";
 
 function run(overrides: Partial<KbRunResult> = {}): KbRunResult {
@@ -99,6 +102,45 @@ describe("pendingPairs (resume filter)", () => {
 
     expect(pending).toEqual([{ model: "model-a", goldId: "gqa-1", alreadyDone: 0 }]);
   });
+
+  it("counts an infra-error row as done, so a burnt pair is never re-asked on resume", () => {
+    // This is WHY the sweep stops instead of grinding when the endpoint is
+    // gone (see sweepShouldAbort). An infra-error row is a row, so resume
+    // treats the pair as answered and never revisits it — grinding through 48
+    // pairs against a dead stack does not merely waste the backoff, it burns
+    // every remaining pair into a row a later run will skip. A pair left
+    // UNSTARTED stays pending and is simply picked up next time.
+    const burnt: KbRunResult[] = [
+      infraErrorRun("model-a", "gqa-1", "happy", new Error("stack gone"), 0),
+    ];
+
+    expect(pendingPairs(burnt, ["model-a"], ["gqa-1", "gqa-2"], 1)).toEqual([
+      { model: "model-a", goldId: "gqa-2", alreadyDone: 0 },
+    ]);
+  });
+});
+
+describe("sweepShouldAbort", () => {
+  it("keeps going while failures are isolated", () => {
+    // One bad pair is a bad pair. The sweep's whole value is that a single
+    // failure never aborts it — that contract must survive the breaker.
+    expect(sweepShouldAbort(0)).toBe(false);
+    expect(sweepShouldAbort(MAX_CONSECUTIVE_INFRA_ERRORS - 1)).toBe(false);
+  });
+
+  it("stops once consecutive failures say the endpoint is gone, not the run", () => {
+    // With transport faults now retried, a dead endpoint costs the FULL
+    // backoff per pair — about nine minutes — before its row is written. Over
+    // a 48-pair sweep that is some seven hours of sleeping, and every one of
+    // those pairs comes out burnt (see the resume test above). Consecutive
+    // infra errors are the signal that the fault is not this run's.
+    expect(sweepShouldAbort(MAX_CONSECUTIVE_INFRA_ERRORS)).toBe(true);
+    expect(sweepShouldAbort(MAX_CONSECUTIVE_INFRA_ERRORS + 5)).toBe(true);
+  });
+
+  it("needs more than one failure, or a single flaky pair would end the sweep", () => {
+    expect(MAX_CONSECUTIVE_INFRA_ERRORS).toBeGreaterThan(1);
+  });
 });
 
 describe("corpusFromEnv", () => {
@@ -118,32 +160,32 @@ describe("corpusFromEnv", () => {
     expect(() => corpusFromEnv({}, ["--corpus=bogus"])).toThrow(/Unknown --corpus value/);
   });
 
-  it("honors --corpus=noack ONLY with the explicit local opt-in (KB_EVAL_CORPUS_DIR set, no CI)", () => {
-    expect(corpusFromEnv({ KB_EVAL_CORPUS_DIR: "/opt/noack-corpus" }, ["--corpus=noack"])).toBe(
-      "noack"
-    );
+  it("honors --corpus=customer ONLY with the explicit local opt-in (KB_EVAL_CORPUS_DIR set, no CI)", () => {
+    expect(
+      corpusFromEnv({ KB_EVAL_CORPUS_DIR: "/opt/customer-corpus" }, ["--corpus=customer"])
+    ).toBe("customer");
   });
 
-  it("rejects --corpus=noack when KB_EVAL_CORPUS_DIR is not set, even outside CI", () => {
-    expect(() => corpusFromEnv({}, ["--corpus=noack"])).toThrow(/KB_EVAL_CORPUS_DIR/);
+  it("rejects --corpus=customer when KB_EVAL_CORPUS_DIR is not set, even outside CI", () => {
+    expect(() => corpusFromEnv({}, ["--corpus=customer"])).toThrow(/KB_EVAL_CORPUS_DIR/);
   });
 
-  it("hard-errors on --corpus=noack when CI is set, even with KB_EVAL_CORPUS_DIR present", () => {
+  it("hard-errors on --corpus=customer when CI is set, even with KB_EVAL_CORPUS_DIR present", () => {
     expect(() =>
-      corpusFromEnv({ CI: "1", KB_EVAL_CORPUS_DIR: "/opt/noack-corpus" }, ["--corpus=noack"])
+      corpusFromEnv({ CI: "1", KB_EVAL_CORPUS_DIR: "/opt/customer-corpus" }, ["--corpus=customer"])
     ).toThrow(/CI/);
   });
 
-  it("hard-errors on KB_EVAL_CORPUS=noack (env-only selection) when CI is set", () => {
+  it("hard-errors on KB_EVAL_CORPUS=customer (env-only selection) when CI is set", () => {
     expect(() =>
-      corpusFromEnv({ CI: "true", KB_EVAL_CORPUS: "noack", KB_EVAL_CORPUS_DIR: "/x" }, [])
+      corpusFromEnv({ CI: "true", KB_EVAL_CORPUS: "customer", KB_EVAL_CORPUS_DIR: "/x" }, [])
     ).toThrow(/CI/);
   });
 
-  it("a bare --corpus flag with no value does not silently select noack (falls through to the unknown-value error)", () => {
+  it("a bare --corpus flag with no value does not silently select customer (falls through to the unknown-value error)", () => {
     // Regression guard for a naive regex: "--corpus=" with an empty value
     // must not be treated as falsy-and-ignored (which would silently fall
-    // through to the synthetic default) OR misparsed into "noack".
+    // through to the synthetic default) OR misparsed into "customer".
     expect(() => corpusFromEnv({}, ["--corpus="])).toThrow(/Unknown --corpus value ""/);
   });
 });
@@ -228,11 +270,17 @@ describe("scorecardRuns (invalid-trial exclusion)", () => {
 
 describe("infraErrorRun", () => {
   it("builds a run-infra-error KbRunResult that scorecardRuns excludes as an invalid trial", () => {
-    const result = infraErrorRun("model-a", "gqa-happy-1", new Error("boom"), 1234);
+    const result = infraErrorRun("model-a", "gqa-happy-1", "happy", new Error("boom"), 1234);
 
-    expect(result).toEqual<KbRunResult>({
+    // `KbRunResultRow`, not `KbRunResult`: the row an invalid trial writes
+    // must carry `axis` like every other, or the exporter — which groups
+    // BEFORE it filters — cannot count it in `excludedInfraErrors`, and an
+    // axis whose runs all failed on infrastructure would read as untested
+    // rather than as unmeasured.
+    expect(result).toEqual<KbRunResultRow>({
       model: "model-a",
       scenario: "gqa-happy-1",
+      axis: "happy",
       passed: false,
       tags: ["run-infra-error"],
       notes: ["[run-infra-error] Error: boom"],
@@ -243,8 +291,26 @@ describe("infraErrorRun", () => {
     expect(scorecardRuns([result])).toHaveLength(0);
   });
 
+  it("keeps the endpoint a fetch failure names, instead of the six words String() leaves", () => {
+    // The stored row is the whole record after the fact — the console scrolls
+    // away, the trajectory is never written for a failed run. 15 of 48 rows in
+    // the first sweep read exactly `TypeError: fetch failed`, which cannot say
+    // whether the local stack or the Ollama Cloud uplink went (#869).
+    const err = new TypeError("fetch failed");
+    (err as TypeError & { cause?: unknown }).cause = Object.assign(
+      new Error("getaddrinfo ENOTFOUND ollama.com"),
+      { code: "ENOTFOUND" }
+    );
+
+    const result = infraErrorRun("model-a", "gqa-happy-1", "happy", err, 17_000);
+
+    expect(result.notes[0]).toContain("ollama.com");
+    expect(result.notes[0]).toContain("ENOTFOUND");
+    expect(result.tags).toEqual(["run-infra-error"]);
+  });
+
   it("stringifies a non-Error thrown value without throwing", () => {
-    const result = infraErrorRun("model-b", "gqa-happy-2", "plain string failure", 0);
+    const result = infraErrorRun("model-b", "gqa-happy-2", "happy", "plain string failure", 0);
 
     expect(result.tags).toEqual(["run-infra-error"]);
     expect(result.notes).toEqual(["[run-infra-error] plain string failure"]);
@@ -252,14 +318,14 @@ describe("infraErrorRun", () => {
   });
 });
 
-describe("noackCorpusDir", () => {
+describe("customerCorpusDir", () => {
   it("returns the trimmed directory when KB_EVAL_CORPUS_DIR is set", () => {
-    expect(noackCorpusDir({ KB_EVAL_CORPUS_DIR: "  /opt/noack-corpus  " })).toBe(
-      "/opt/noack-corpus"
+    expect(customerCorpusDir({ KB_EVAL_CORPUS_DIR: "  /opt/customer-corpus  " })).toBe(
+      "/opt/customer-corpus"
     );
   });
 
   it("throws when KB_EVAL_CORPUS_DIR is unset", () => {
-    expect(() => noackCorpusDir({})).toThrow(/KB_EVAL_CORPUS_DIR/);
+    expect(() => customerCorpusDir({})).toThrow(/KB_EVAL_CORPUS_DIR/);
   });
 });

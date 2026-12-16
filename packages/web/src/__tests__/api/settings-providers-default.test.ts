@@ -36,6 +36,16 @@ vi.mock("@/lib/audit", () => ({
   appendAuditLog: vi.fn().mockResolvedValue(undefined),
 }));
 
+// A custom target's saved base URL goes through the SSRF guard. The fixtures
+// use names (unresolvable here, so allowed) or address literals (classified
+// without DNS); nothing resolves a real name.
+vi.mock("dns/promises", () => {
+  const lookup = vi.fn(async () => {
+    throw Object.assign(new Error("ENOTFOUND"), { code: "ENOTFOUND" });
+  });
+  return { default: { lookup }, lookup };
+});
+
 import { auth } from "@/lib/auth";
 import { getSetting, setSetting } from "@/lib/settings";
 import { listOpenAiCompatibleProviders } from "@/lib/openai-compatible-providers";
@@ -43,6 +53,7 @@ import type { OpenAiCompatibleProvider } from "@/lib/openai-compatible-providers
 import { regenerateOpenClawConfig } from "@/lib/openclaw-config";
 import { resetCache } from "@/lib/provider-models";
 import { appendAuditLog } from "@/lib/audit";
+import { getAuditWriteFailedCount, resetAuditWriteFailedCount } from "@/lib/audit-deferred";
 import { mockSession } from "@/test-helpers/auth";
 import { makeNextRequest, routeContext } from "@/test-helpers/route";
 
@@ -150,7 +161,7 @@ describe("PATCH /api/settings/providers/default", () => {
       provider: { id: "anthropic", name: "Anthropic" },
       previousDefault: "openai",
       newDefault: "anthropic",
-      runtimeApplied: true,
+      configRegenerated: true,
     });
   });
 
@@ -175,6 +186,77 @@ describe("PATCH /api/settings/providers/default", () => {
     });
   });
 
+  // Config emission points such a provider at a reserved address and never
+  // emits it as the runtime default, so "Set as default" would report a
+  // success that changes nothing an agent can use.
+  it("refuses a custom provider whose saved base URL the SSRF guard now refuses (400, reason, no address)", async () => {
+    vi.mocked(listOpenAiCompatibleProviders).mockResolvedValue([
+      customProvider({
+        slug: "imds",
+        displayName: "Rebound",
+        baseUrl: "http://100.100.100.200/v1",
+      }),
+    ]);
+    vi.mocked(getSetting).mockImplementation(async (key: string) =>
+      key === "default_provider" ? "anthropic" : null
+    );
+
+    const res = await PATCH(patchRequest({ provider: "imds" }), routeContext());
+
+    expect(res.status).toBe(400);
+    const data = await res.json();
+    expect(data.error).toMatch(/base URL is now refused/i);
+    expect(data.refusedReason).toBe(
+      "That host resolves to a reserved or internal address that isn't allowed."
+    );
+    expect(JSON.stringify(data)).not.toContain("100.100.100.200");
+    expect(setSetting).not.toHaveBeenCalled();
+    expect(regenerateOpenClawConfig).not.toHaveBeenCalled();
+
+    // A security guard turned an admin action down: recorded, as a failure.
+    expect(appendAuditLog).toHaveBeenCalledTimes(1);
+    const entry = vi.mocked(appendAuditLog).mock.calls[0][0];
+    expect(entry).toMatchObject({
+      eventType: "config.changed",
+      outcome: "failure",
+      detail: {
+        action: "default_provider_refused",
+        provider: { id: "imds", name: "Rebound" },
+        currentDefault: "anthropic",
+      },
+    });
+    expect(JSON.stringify(entry.detail)).not.toContain("100.100.100.200");
+  });
+
+  it("still answers success and counts the failure when the audit write fails after the commit", async () => {
+    vi.mocked(getSetting).mockImplementation(async (key: string) =>
+      key === "anthropic_api_key" ? "sk-ant-secret" : null
+    );
+    vi.mocked(appendAuditLog).mockRejectedValueOnce(new Error("audit db down"));
+
+    resetAuditWriteFailedCount();
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const res = await PATCH(patchRequest({ provider: "anthropic" }), routeContext());
+    expect(res.status).toBe(200);
+    await vi.waitFor(() => expect(getAuditWriteFailedCount()).toBe(1));
+    expect(regenerateOpenClawConfig).toHaveBeenCalled();
+    expect(setSetting).toHaveBeenCalledWith("default_provider", "anthropic", false);
+  });
+
+  it("still answers the 400 and counts the failure when the refusal's audit write fails", async () => {
+    resetAuditWriteFailedCount();
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    vi.mocked(listOpenAiCompatibleProviders).mockResolvedValue([
+      customProvider({ slug: "imds", baseUrl: "http://100.100.100.200/v1" }),
+    ]);
+    vi.mocked(appendAuditLog).mockRejectedValueOnce(new Error("audit db down"));
+
+    const res = await PATCH(patchRequest({ provider: "imds" }), routeContext());
+
+    expect(res.status).toBe(400);
+    expect(getAuditWriteFailedCount()).toBe(1);
+  });
+
   it("returns success with a warning (not a 500) when regenerate throws (#880 pattern)", async () => {
     vi.mocked(getSetting).mockImplementation(async (key: string) => {
       if (key === "anthropic_api_key") return "sk-ant-secret";
@@ -190,7 +272,7 @@ describe("PATCH /api/settings/providers/default", () => {
     expect(setSetting).toHaveBeenCalledWith("default_provider", "anthropic", false);
     expect(resetCache).toHaveBeenCalled();
     const entry = vi.mocked(appendAuditLog).mock.calls[0][0];
-    expect(entry.detail).toMatchObject({ runtimeApplied: false });
+    expect(entry.detail).toMatchObject({ configRegenerated: false });
   });
 
   it("never writes an audit entry on a rejected request", async () => {

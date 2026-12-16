@@ -4,12 +4,16 @@ import { render, screen, waitFor, act } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import "@testing-library/jest-dom";
 import { AgentSettingsPageContent as AgentSettingsPage } from "@/components/agent-settings-page-content";
+import { jsonResponse } from "@/test-helpers/fetch";
+import { useSearchParams } from "next/navigation";
+import { readonlySearchParams } from "@/test-helpers/navigation";
 
 // Capture onChange callbacks from tab components
 let capturedOnChangeGeneral: ((v: unknown, isDirty: boolean) => void) | undefined;
 let capturedOnChangePersonality: ((v: unknown, isDirty: boolean) => void) | undefined;
 let capturedOnChangeInstructions: ((v: string, isDirty: boolean) => void) | undefined;
 let _capturedOnChangePermissions: ((v: unknown, isDirty: boolean) => void) | undefined;
+let capturedMcpEnabled: boolean | undefined;
 
 vi.mock("@/components/agent-settings-general", () => ({
   AgentSettingsGeneral: (props: { onChange: (v: unknown, isDirty: boolean) => void }) => {
@@ -33,10 +37,18 @@ vi.mock("@/components/agent-settings-file", () => ({
 }));
 
 vi.mock("@/components/agent-settings-permissions", () => ({
-  AgentSettingsPermissions: (props: { onChange: (v: unknown, isDirty: boolean) => void }) => {
+  AgentSettingsPermissions: (props: {
+    onChange: (v: unknown, isDirty: boolean) => void;
+    mcpEnabled?: boolean;
+  }) => {
     _capturedOnChangePermissions = props.onChange;
+    capturedMcpEnabled = props.mcpEnabled;
     return <div data-testid="permissions-tab">Permissions</div>;
   },
+}));
+
+vi.mock("@/components/agent-settings-diagnostics", () => ({
+  AgentSettingsDiagnostics: () => <div data-testid="diagnostics-tab">Diagnostics</div>,
 }));
 
 const mockTriggerRestart = vi.fn();
@@ -61,7 +73,7 @@ vi.mock("@/lib/auth-client", () => ({
 }));
 
 vi.mock("sonner", () => ({
-  toast: { success: vi.fn(), error: vi.fn() },
+  toast: { success: vi.fn(), error: vi.fn(), dismiss: vi.fn() },
 }));
 
 const agentData = {
@@ -80,21 +92,21 @@ function mockFetchResponses() {
   return vi.spyOn(global, "fetch").mockImplementation(async (url) => {
     const urlStr = typeof url === "string" ? url : url.toString();
     if (urlStr.includes("/api/agents/agent-1/files/SOUL.md")) {
-      return { ok: true, json: async () => ({ content: "# Soul" }) } as Response;
+      return jsonResponse({ content: "# Soul" });
     }
     if (urlStr.includes("/api/agents/agent-1/files/AGENTS.md")) {
-      return { ok: true, json: async () => ({ content: "# Agents" }) } as Response;
+      return jsonResponse({ content: "# Agents" });
     }
     if (urlStr.includes("/api/agents/agent-1") && !urlStr.includes("/files/")) {
-      return { ok: true, json: async () => agentData } as Response;
+      return jsonResponse(agentData);
     }
     if (urlStr.includes("/api/providers/models")) {
-      return { ok: true, json: async () => ({ providers: [] }) } as Response;
+      return jsonResponse({ providers: [] });
     }
     if (urlStr.includes("/api/data-directories")) {
-      return { ok: true, json: async () => ({ directories: [] }) } as Response;
+      return jsonResponse({ directories: [] });
     }
-    return { ok: true, json: async () => ({}) } as Response;
+    return jsonResponse({});
   });
 }
 
@@ -110,7 +122,9 @@ describe("AgentSettingsPage", () => {
     capturedOnChangePersonality = undefined;
     capturedOnChangeInstructions = undefined;
     _capturedOnChangePermissions = undefined;
+    capturedMcpEnabled = undefined;
     mockTriggerRestart.mockClear();
+    vi.mocked(useSearchParams).mockReturnValue(readonlySearchParams());
     fetchSpy = mockFetchResponses();
   });
 
@@ -135,6 +149,35 @@ describe("AgentSettingsPage", () => {
 
     expect(screen.getByRole("button", { name: /save/i })).toBeDisabled();
     expect(screen.getByText("All changes saved")).toBeInTheDocument();
+  });
+
+  // Diagnostics, Telegram and Automations act immediately — nothing there is a
+  // draft. A bar reading "All changes saved" beside a Save button promised a
+  // step those sections do not have.
+  it("shows no save bar on a live section with nothing unsaved", async () => {
+    vi.mocked(useSearchParams).mockReturnValue(readonlySearchParams("tab=diagnostics"));
+    render(<AgentSettingsPage />);
+    await screen.findByTestId("diagnostics-tab");
+
+    expect(screen.queryByText("All changes saved")).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /^save/i })).not.toBeInTheDocument();
+  });
+
+  // It cannot simply vanish on live sections: an unsaved edit in General must
+  // stay in view, and savable, while the user looks at Diagnostics.
+  it("keeps the save bar on a live section while another section has unsaved changes", async () => {
+    vi.mocked(useSearchParams).mockReturnValue(readonlySearchParams("tab=diagnostics"));
+    render(<AgentSettingsPage />);
+    await screen.findByTestId("diagnostics-tab");
+
+    // General stays mounted (keepMounted), so its draft can be dirty while
+    // another section is showing — exactly a user's half-finished edit.
+    act(() => {
+      capturedOnChangeGeneral?.({ name: "Renamed" }, true);
+    });
+
+    expect(screen.getByText("Unsaved changes")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /^save/i })).toBeEnabled();
   });
 
   it("should show 'Save' button (not restart) when only non-restart tab is dirty", async () => {
@@ -318,7 +361,7 @@ describe("AgentSettingsPage", () => {
     // Simulate permissions tab dirty with empty integrations (no connections configured)
     act(() => {
       _capturedOnChangePermissions?.(
-        { allowedTools: [], allowedPaths: [], integrations: [] },
+        { allowedTools: [], allowedPaths: [], integrations: [], integrationsLoaded: true },
         true
       );
     });
@@ -448,7 +491,7 @@ describe("AgentSettingsPage", () => {
           patchStartedBeforePutResolved = true;
         }
       }
-      return { ok: true, json: async () => ({}) } as Response;
+      return jsonResponse({});
     });
 
     await userEvent.click(screen.getByRole("button", { name: /save & restart/i }));
@@ -492,6 +535,161 @@ describe("AgentSettingsPage", () => {
 
     await waitFor(() => {
       expect(screen.getByText(/leave without saving/i)).toBeInTheDocument();
+    });
+  });
+
+  describe("mcpEnabled prop threading", () => {
+    it("defaults mcpEnabled to false when the caller doesn't pass it (fail closed)", async () => {
+      render(<AgentSettingsPage />);
+      await waitFor(() => screen.getByText("Agent Settings"));
+
+      expect(capturedMcpEnabled).toBe(false);
+    });
+
+    it("passes mcpEnabled through to AgentSettingsPermissions when the caller sets it", async () => {
+      render(<AgentSettingsPage mcpEnabled={true} />);
+      await waitFor(() => screen.getByText("Agent Settings"));
+
+      expect(capturedMcpEnabled).toBe(true);
+    });
+  });
+
+  // The six loads run from an effect that awaits nothing. Before it caught, a
+  // network failure rendered "Agent not found." for an agent that exists, and
+  // a failed SOUL.md or AGENTS.md load opened its editor empty — whose Save
+  // replaced the real file.
+  describe("load failure", () => {
+    function failLoad(failing: string, response: () => Promise<Response>) {
+      const inner = fetchSpy.getMockImplementation()!;
+      fetchSpy.mockImplementation(async (url, init) =>
+        String(url) === failing ? response() : inner(url, init)
+      );
+    }
+
+    it.each([
+      ["the agent", "/api/agents/agent-1"],
+      ["SOUL.md", "/api/agents/agent-1/files/SOUL.md"],
+      ["AGENTS.md", "/api/agents/agent-1/files/AGENTS.md"],
+      ["the models", "/api/providers/models"],
+    ])("says the settings could not be loaded when %s fails to load", async (_label, failing) => {
+      failLoad(failing, () => Promise.reject(new TypeError("Failed to fetch")));
+      render(<AgentSettingsPage />);
+
+      expect(await screen.findByRole("alert")).toHaveTextContent(/couldn't load/i);
+      expect(screen.queryByText("Agent not found.")).not.toBeInTheDocument();
+      expect(screen.queryByText("Agent Settings")).not.toBeInTheDocument();
+    });
+
+    it("surfaces a 500 the same way", async () => {
+      failLoad("/api/agents/agent-1/files/SOUL.md", async () => jsonResponse({}, { status: 500 }));
+      render(<AgentSettingsPage />);
+
+      expect(await screen.findByRole("alert")).toHaveTextContent(/couldn't load/i);
+      expect(screen.queryByText("Agent Settings")).not.toBeInTheDocument();
+    });
+
+    it("still says the agent was not found for a 404", async () => {
+      failLoad("/api/agents/agent-1", async () =>
+        jsonResponse({ error: "Agent not found" }, { status: 404 })
+      );
+      render(<AgentSettingsPage />);
+
+      expect(await screen.findByText("Agent not found.")).toBeInTheDocument();
+    });
+
+    // The integrations list is admin-only: a member's own personal agent gets
+    // a 403 for it, which is "no integrations", not a failed page.
+    it("renders the settings when the integrations list answers 403", async () => {
+      failLoad("/api/integrations", async () =>
+        jsonResponse({ error: "Forbidden" }, { status: 403 })
+      );
+      render(<AgentSettingsPage />);
+
+      expect(await screen.findByText("Agent Settings")).toBeInTheDocument();
+      expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    });
+
+    // Any other integrations failure leaves the list unknown: the permissions
+    // tab says so and keeps the saved grants, but the rest of the page loads.
+    it("renders the settings when the integrations list fails", async () => {
+      failLoad("/api/integrations", async () => jsonResponse({}, { status: 500 }));
+      render(<AgentSettingsPage />);
+
+      expect(await screen.findByText("Agent Settings")).toBeInTheDocument();
+      expect(screen.queryByText(/couldn't load this agent's settings/i)).not.toBeInTheDocument();
+    });
+
+    // A refusal the route explains (personal agents switched off: 403) is not
+    // fixed by reloading; the page says what the route said.
+    it("shows the route's own reason when it refuses the agent", async () => {
+      failLoad("/api/agents/agent-1", async () =>
+        jsonResponse({ error: "Personal agents are turned off on this instance." }, { status: 403 })
+      );
+      render(<AgentSettingsPage />);
+
+      const alert = await screen.findByRole("alert");
+      expect(alert).toHaveTextContent("Personal agents are turned off on this instance.");
+      expect(alert).not.toHaveTextContent(/reload the page/i);
+    });
+
+    // An expired session is fixed by reloading: that is what sends it to login.
+    it("still says to reload when the session has expired", async () => {
+      failLoad("/api/agents/agent-1", async () =>
+        jsonResponse({ error: "Unauthorized" }, { status: 401 })
+      );
+      render(<AgentSettingsPage />);
+
+      expect(await screen.findByRole("alert")).toHaveTextContent(/reload the page/i);
+    });
+
+    // The reload after a save passes no signal: its failure must leave the
+    // saved page in place and say so in a toast, not replace it with an alert.
+    it("keeps the page and toasts when the reload after a save fails", async () => {
+      const { toast } = await import("sonner");
+      render(<AgentSettingsPage />);
+      await screen.findByText("Agent Settings");
+
+      const inner = fetchSpy.getMockImplementation()!;
+      fetchSpy.mockImplementation(async (url, init) =>
+        String(url) === "/api/agents/agent-1" && init?.method === "GET"
+          ? Promise.reject(new TypeError("Failed to fetch"))
+          : inner(url, init)
+      );
+      act(() => {
+        capturedOnChangeGeneral?.(
+          {
+            name: "New Name",
+            tagline: "",
+            model: "anthropic/claude-sonnet-4-6",
+            starterPrompts: [],
+          },
+          true
+        );
+      });
+      await userEvent.click(await screen.findByRole("button", { name: /save & restart/i }));
+      await screen.findByText(/apply changes and restart/i);
+      const confirmButtons = screen.getAllByRole("button", { name: /save & restart/i });
+      await userEvent.click(confirmButtons[confirmButtons.length - 1]);
+
+      await waitFor(() =>
+        expect(toast.error).toHaveBeenCalledWith("Failed to reload agent settings")
+      );
+      expect(screen.getByText("Agent Settings")).toBeInTheDocument();
+      expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    });
+
+    it("cancels its loads when it unmounts mid-flight", async () => {
+      const signals: (AbortSignal | undefined)[] = [];
+      fetchSpy.mockImplementation(async (_url, init) => {
+        signals.push(init?.signal ?? undefined);
+        return new Promise<Response>(() => {});
+      });
+      const { unmount } = render(<AgentSettingsPage />);
+
+      await waitFor(() => expect(signals).toHaveLength(6));
+      unmount();
+
+      expect(signals.every((signal) => signal?.aborted)).toBe(true);
     });
   });
 });

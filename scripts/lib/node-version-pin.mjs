@@ -1,7 +1,7 @@
 /**
  * Drift guard for the repo's Node version pin.
  *
- * CI has always said `node-version: 22`. Nothing said it to a developer's
+ * CI had always named a Node version. Nothing said it to a developer's
  * machine: there was no `.nvmrc` and no `engines` field, so a local Node could
  * drift arbitrarily far from CI's and nothing anywhere would mention it.
  *
@@ -26,7 +26,8 @@
  * each silently:
  *   1. `.nvmrc` — what a developer's version manager picks up,
  *   2. `engines.node` — what the package manager will warn or refuse on,
- *   3. `node-version:` in every workflow — what CI actually runs,
+ *   3. `node-version:`/`node-version-file:` in every workflow and composite action
+ *      — what CI actually runs,
  *   4. `FROM …node:<major>` in every Dockerfile — what SHIPS.
  *
  * The fourth is the one it is tempting to forget and the worst one to get
@@ -40,7 +41,7 @@
  * and that is the act this guard makes loud.
  *
  * Read-side sibling of the format-gate / ci-path-filter / plugin-typecheck
- * guards (see AGENTS.md).
+ * guards (see agent-rules/).
  */
 
 /**
@@ -160,7 +161,7 @@ export function extractWorkflowNodeVersionFiles(yamlText) {
  * Pull every Node version a Dockerfile's `FROM` lines name.
  *
  * Only `FROM` lines count: the Dockerfiles here explain their base image in a
- * comment right above it (`# Pull node:22-slim via …`), so a text search for
+ * comment right above it (`# Pull node:24-slim via …`), so a text search for
  * `node:` would read prose as a pin and a stale comment as drift.
  *
  * Handles the registry prefix these files use (`mirror.gcr.io/library/node:…`)
@@ -182,6 +183,22 @@ export function extractDockerfileNodeVersions(dockerfileText) {
     versions.push(tag[1].split("-")[0]);
   }
   return versions;
+}
+
+/**
+ * A standalone package may state a higher floor inside the pinned major —
+ * docs/ once needed `>=22.22.0` for astro 7 — but must stay bounded to that major.
+ *
+ * @param {{ file: string, enginesNode: string | undefined }} pkg
+ * @param {number} major
+ * @returns {string[]}
+ */
+function checkPackageEngines({ file, enginesNode }, major) {
+  const shape = new RegExp(`^>=${major}(?:\\.\\d+){0,2} <${major + 1}$`);
+  if (enginesNode && shape.test(enginesNode.trim())) return [];
+  return [
+    `${file} engines.node is ${JSON.stringify(enginesNode)}, expected "${expectedEnginesRange(major)}" (a higher floor inside major ${major}, like ">=${major}.22.0 <${major + 1}", is fine) to match .nvmrc (${major}).`,
+  ];
 }
 
 /**
@@ -217,6 +234,8 @@ function checkDeclaredVersions({ file, versions }, major, what) {
  * @param {string | undefined} input.enginesNode root package.json `engines.node`
  * @param {Array<{ file: string, versions: string[], versionFiles?: string[] }>} input.workflows
  * @param {Array<{ file: string, versions: string[] }>} [input.dockerfiles]
+ * @param {Array<{ file: string, enginesNode: string | undefined }>} [input.packages]
+ *   standalone packages (own lockfile, not workspace members) with their own engines
  * @returns {string[]} one message per problem; empty means the pin is coherent
  */
 export function validateNodeVersionPin({
@@ -224,6 +243,7 @@ export function validateNodeVersionPin({
   enginesNode,
   workflows,
   dockerfiles = [],
+  packages = [],
 }) {
   const errors = [];
 
@@ -267,6 +287,10 @@ export function validateNodeVersionPin({
 
   for (const dockerfile of dockerfiles) {
     errors.push(...checkDeclaredVersions(dockerfile, major, "FROM node:"));
+  }
+
+  for (const pkg of packages) {
+    errors.push(...checkPackageEngines(pkg, major));
   }
 
   return errors;
