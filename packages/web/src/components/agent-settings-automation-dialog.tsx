@@ -204,11 +204,18 @@ export function AgentSettingsAutomationDialog({
 
   function buildFilter(): EmailWorkflowFilter {
     const filter: EmailWorkflowFilter = {};
-    const fromList = parseList(from);
+    // A list field the user did not touch goes back exactly as stored: a stored
+    // value may itself contain a comma ("Invoice, March"), which re-splitting
+    // would turn into two entries on an edit that only renamed the workflow.
+    const listValue = (key: "from" | "toDomain" | "subjectContains", text: string): string[] => {
+      const stored = workflow?.filter?.[key];
+      return stored && text === stored.join(", ") ? stored : parseList(text);
+    };
+    const fromList = listValue("from", from);
     if (fromList.length) filter.from = fromList;
-    const toDomainList = parseList(toDomain);
+    const toDomainList = listValue("toDomain", toDomain);
     if (toDomainList.length) filter.toDomain = toDomainList;
-    const subjectList = parseList(subjectContains);
+    const subjectList = listValue("subjectContains", subjectContains);
     if (subjectList.length) filter.subjectContains = subjectList;
     if (hasAttachment) filter.hasAttachment = true;
     if (attachmentType.trim()) filter.attachmentType = attachmentType.trim();

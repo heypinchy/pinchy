@@ -184,7 +184,9 @@ export const PATCH = withAuth<RouteContext>(async (request, { params }, session)
  *
  * Connection reconciliation is a DIFF, not a rewrite: a mailbox kept across the
  * edit keeps its `sinceTs` watermark (rewriting it would make an enabled
- * reconciler re-list or skip mail across the gap), a newly added mailbox is
+ * reconciler re-list or skip mail across the gap) unless the trigger filter
+ * changed, in which case it restarts at `now` (mail the old filter rejected has
+ * no ledger row, so a widened filter would otherwise act on old mail), a newly added mailbox is
  * stamped at `now` (never retroactively sweeps history, same rule as create),
  * and a removed one is dropped.
  */
@@ -280,7 +282,8 @@ export const PUT = withAuth<RouteContext>(async (request, { params }, session) =
     changes.name = { from: scrubEmails(workflow.name), to: scrubEmails(name) };
   }
   if (workflow.action !== action) changedFields.push("action");
-  if (stableStringify(workflow.filter) !== stableStringify(filter)) changedFields.push("filter");
+  const filterChanged = stableStringify(workflow.filter) !== stableStringify(filter);
+  if (filterChanged) changedFields.push("filter");
   if (workflow.sweepWindowDays !== sweepWindowDays) {
     changedFields.push("sweepWindowDays");
     changes.sweepWindowDays = { from: workflow.sweepWindowDays, to: sweepWindowDays };
@@ -321,7 +324,25 @@ export const PUT = withAuth<RouteContext>(async (request, { params }, session) =
         // its own watermark, which we must not stomp — so skip the conflicting one.
         .onConflictDoNothing();
     }
-    // Kept connections are intentionally left untouched → watermark preserved.
+    // Kept connections keep their watermark — unless the trigger changed. The
+    // dispatcher filters before it claims a ledger row, so mail the old filter
+    // rejected has no row, and a sweep re-lists sweepWindowDays back. A kept
+    // watermark would let a widened filter act on that old mail (design: no
+    // retroactive action). Reset it to the edit time, like a newly added mailbox.
+    if (filterChanged) {
+      const kept = requestedConnectionIds.filter((c) => beforeSet.has(c));
+      if (kept.length) {
+        await tx
+          .update(emailWorkflowConnections)
+          .set({ sinceTs: now })
+          .where(
+            and(
+              eq(emailWorkflowConnections.workflowId, id),
+              inArray(emailWorkflowConnections.connectionId, kept)
+            )
+          );
+      }
+    }
   });
 
   deferAuditLog({

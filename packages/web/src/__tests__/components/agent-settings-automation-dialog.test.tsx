@@ -465,6 +465,39 @@ describe("AgentSettingsAutomationDialog", () => {
       expect(toast.success).toHaveBeenCalled();
     });
 
+    it("sends a stored filter value containing a comma back unchanged when only the name was edited", async () => {
+      mockEditHappyPath();
+      const user = userEvent.setup();
+      const workflow = {
+        ...EXISTING_WORKFLOW,
+        filter: { subjectContains: ["Invoice, March"], from: ["a@x.com", "b@x.com"] },
+      };
+      render(
+        <AgentSettingsAutomationDialog
+          agentId={AGENT_ID}
+          open={true}
+          onOpenChange={vi.fn()}
+          onSaved={vi.fn()}
+          workflow={workflow}
+        />
+      );
+      await waitFor(() =>
+        expect(screen.getByRole("checkbox", { name: /Invoices mailbox/i })).toBeInTheDocument()
+      );
+      const nameInput = screen.getByLabelText(/^Name/i);
+      await user.clear(nameInput);
+      await user.type(nameInput, "Renamed");
+      await user.click(screen.getByRole("button", { name: /save changes/i }));
+
+      const url = `/api/automations/${EXISTING_WORKFLOW.id}`;
+      await waitFor(() => expect(findPut(url)).toBeTruthy());
+      const body = JSON.parse((findPut(url)![1] as RequestInit).body as string);
+      expect(body.filter).toEqual({
+        subjectContains: ["Invoice, March"],
+        from: ["a@x.com", "b@x.com"],
+      });
+    });
+
     it("surfaces the API error and stays open when the edit fails", async () => {
       vi.mocked(global.fetch).mockImplementation(async (input, init) => {
         const url = String(input);

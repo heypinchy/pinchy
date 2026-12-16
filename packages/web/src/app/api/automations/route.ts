@@ -120,7 +120,7 @@ export const POST = withAuth(async (request, _ctx, session) => {
   // Every requested mailbox must be one the agent is allowed to READ — a
   // workflow's trigger lists and reads mail, so a draft/send-only grant is not
   // enough. The rule (and why an unknown connection id is rejected by the same
-  // check) lives in `findUnreadableConnectionIds`, which PATCH shares: the edit
+  // check) lives in `findUnreadableConnectionIds`, which PUT shares: the edit
   // path has to enforce the identical rule, and two copies of it would be one
   // copy away from a workflow pointing at a mailbox its agent cannot open.
   const requestedConnectionIds = [...new Set(connectionIds)];

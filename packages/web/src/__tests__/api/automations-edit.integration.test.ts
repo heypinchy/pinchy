@@ -295,6 +295,42 @@ describe("PUT /api/automations/[id]", () => {
     expect(entry.detail.connections).toEqual({ added: ["conn-add"], removed: ["conn-drop"] });
   });
 
+  it("resets every kept mailbox's watermark to now when the trigger filter changes, so widening it never re-reads old mail", async () => {
+    asMember(OWNER);
+    const agent = await seedAgent({ isPersonal: true, ownerId: OWNER });
+    await seedConnection("conn-a");
+    await seedConnection("conn-b");
+    await grantEmailRead(agent.id, "conn-a");
+    await grantEmailRead(agent.id, "conn-b");
+    const wf = await seedWorkflow(agent.id, {
+      createdBy: OWNER,
+      enabled: true,
+      filter: { hasAttachment: true },
+    });
+    const oldWatermark = new Date("2020-06-15T12:00:00Z");
+    await linkConnection(wf.id, "conn-a", oldWatermark);
+    await linkConnection(wf.id, "conn-b", oldWatermark);
+
+    const before = Date.now();
+    const res = await PUT(
+      put(
+        wf.id,
+        editBody({
+          filter: { hasAttachment: true, subjectContains: ["Invoice"] },
+          connectionIds: ["conn-a", "conn-b"],
+        })
+      ),
+      routeContext({ id: wf.id })
+    );
+    expect(res.status).toBe(200);
+
+    const conns = await loadConnections(wf.id);
+    expect(conns).toHaveLength(2);
+    // Non-matching mail never got a ledger row, so a kept watermark would let the
+    // next sweep act on up to sweepWindowDays of old mail matching only the new filter.
+    for (const c of conns) expect(c.sinceTs.getTime()).toBeGreaterThanOrEqual(before - 1000);
+  });
+
   it("rejects a connection the agent may not read — the same gate the create route enforces", async () => {
     asMember(OWNER);
     const agent = await seedAgent({ isPersonal: true, ownerId: OWNER });
