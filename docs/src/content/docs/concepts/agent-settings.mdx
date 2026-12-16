@@ -195,7 +195,7 @@ An errored workflow stays switched on and keeps being retried, so there's nothin
 
 Use **Enable** / **Disable** to turn a workflow on or off, and **Delete** to remove one for good. Enabling is the human-gated step that turns a proposal into a live automation; disabling pauses it without deleting it.
 
-**Edit** reopens the same form, pre-filled, so you can change a workflow's name, instruction, trigger, mailboxes, or look-back window in place. Two things stay put on purpose: editing **never** changes whether the workflow is enabled — activation is only ever the Enable/Disable toggle's job — and a mailbox you keep across an edit keeps its place in the mail stream, so no message is re-processed or skipped over the change. A mailbox you add starts watching from now on, never retroactively.
+**Edit** reopens the same form, pre-filled, so you can change a workflow's name, instruction, trigger, mailboxes, or look-back window in place. Two things stay put on purpose: editing **never** changes whether the workflow is enabled — activation is only ever the Enable/Disable toggle's job — and a mailbox you keep across an edit keeps its place in the mail stream, so no message is re-processed or skipped over the change. The exception is the trigger: if you change it, the new trigger applies to mail arriving from that moment onward, and earlier mail is not re-evaluated. A mailbox you add starts watching from now on, never retroactively.
 
 For a walkthrough from a connected mailbox to a running workflow — including how to scope a trigger and what to check afterwards — see [Set Up Email Automations](/guides/email-automations/).
 

@@ -1172,9 +1172,9 @@ Change an existing workflow in place — its name, instruction, trigger, mailbox
 
 **Request body:** `{ "name": "...", "filter": { … }, "action": "...", "connectionIds": ["..."], "sweepWindowDays": 7 }`
 
-**Response:** `{ "id": "..." }`
+**Response:** `{ "id": "...", "name": "..." }`
 
-Two things this endpoint deliberately does **not** do. It never changes `enabled` — activation stays with `PATCH`, so an edit cannot quietly switch a workflow on. And it reconciles mailboxes as a **diff**, not a rewrite: a mailbox you keep holds its position in the mail stream, a mailbox you add starts watching from now, and a removed one is dropped. Rewriting the set would make an enabled workflow re-process or skip mail across the edit.
+Two things this endpoint deliberately does **not** do. It never changes `enabled` — activation stays with `PATCH`, so an edit cannot quietly switch a workflow on. And it reconciles mailboxes as a **diff**, not a rewrite: a mailbox you keep holds its position in the mail stream, a mailbox you add starts watching from now, and a removed one is dropped. The one exception is the trigger: when `filter` changes, every kept mailbox also restarts from now, so the new trigger applies to mail arriving from the edit onward and earlier mail is not re-evaluated. Otherwise widening a filter would make an enabled workflow act on weeks of old mail that only the new filter matches.
 
 An edit that changes nothing is still `200` and writes no audit entry.
 
