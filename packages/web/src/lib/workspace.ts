@@ -326,7 +326,9 @@ export function removeWorkspaceSkill(agentId: string, skillId: string): void {
 // them instead of leaving them readable under the granted skills/ path. No existsSync pre-check (same
 // check-then-use race avoidance as getAgentBootstrapSizes above): a missing
 // skills/ directory just throws ENOENT, which we catch and treat as "no
-// skills materialized yet".
+// skills materialized yet". Any other error also yields [] so the regenerate
+// carries on, but it is logged: the cleanup is skipped then, and a dropped
+// skill stays readable.
 export function listWorkspaceSkillIds(agentId: string): string[] {
   assertValidAgentId(agentId);
   const skillsDir = join(getWorkspacePath(agentId), "skills");
@@ -335,7 +337,13 @@ export function listWorkspaceSkillIds(agentId: string): string[] {
     return readdirSync(skillsDir, { withFileTypes: true })
       .filter((entry) => entry.isDirectory())
       .map((entry) => entry.name);
-  } catch {
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code !== "ENOENT") {
+      console.warn(
+        `[workspace] Failed to list skill directories for agent ${agentId}; stale skills were not removed:`,
+        err
+      );
+    }
     return [];
   }
 }
