@@ -581,10 +581,10 @@ describe("clear_unverifiable_gateway_lock", () => {
     startTime: 123456,
   };
 
-  function writeLock(payload: unknown, ageSeconds: number): string {
+  function writeLock(payload: unknown, ageSeconds: number, name = "gateway.state.lock"): string {
     const lockDir = join(stateDir, "tmp", "openclaw-0");
     mkdirSync(lockDir, { recursive: true });
-    const lock = join(lockDir, "gateway.state.lock");
+    const lock = join(lockDir, name);
     writeFileSync(lock, typeof payload === "string" ? payload : JSON.stringify(payload));
     const at = Date.now() / 1000 - ageSeconds;
     utimesSync(lock, at, at);
@@ -619,9 +619,55 @@ describe("clear_unverifiable_gateway_lock", () => {
     expect(out).toContain(lock);
   });
 
-  it("keeps a legacy lock renewed within the last 90 seconds", () => {
-    // OpenClaw's own staleness window (GATEWAY_OWNER_HEARTBEAT_STALE_MS). The
-    // watchdog loop retries, so a lock this fresh is cleared on a later pass.
+  it("also removes the config lock 2026.9 wrote beside it", () => {
+    // 2026.9 takes gateway.state.lock and gateway.<hash of the config path>.lock;
+    // 2026.12 checks both and refuses on either. Their SQLite siblings carry no
+    // owner and stay.
+    const stateLock = writeLock(LEGACY_LOCK, 15 * 3600);
+    const configLock = writeLock(LEGACY_LOCK, 15 * 3600, "gateway.a504a3cd.lock");
+    const sqlite = writeLock("", 15 * 3600, "gateway.a504a3cd.lock.sqlite");
+
+    const out = runClear();
+
+    expect(existsSync(stateLock)).toBe(false);
+    expect(existsSync(configLock)).toBe(false);
+    expect(existsSync(sqlite)).toBe(true);
+    expect(out).toContain(configLock);
+  });
+
+  it("keeps going, and says so, when the check itself fails", () => {
+    // A failing node must not take PID 1 down under set -e.
+    writeLock(LEGACY_LOCK, 15 * 3600);
+    const fakeBin = join(root, "failing-bin");
+    mkdirSync(fakeBin, { recursive: true });
+    writeFileSync(join(fakeBin, "node"), "#!/bin/sh\nexit 1\n");
+    chmodSync(join(fakeBin, "node"), 0o755);
+
+    const out = execFileSync(
+      "bash",
+      [
+        "-c",
+        `set -e; source '${SCRIPT}'; clear_unverifiable_gateway_lock 2>&1; echo CALLER-CONTINUED`,
+      ],
+      {
+        env: {
+          ...process.env,
+          PATH: `${fakeBin}${delimiter}${process.env.PATH ?? ""}`,
+          OPENCLAW_STATE_DIR: stateDir,
+        },
+        stdio: ["ignore", "pipe", "pipe"],
+        encoding: "utf8",
+      }
+    );
+
+    expect(out).toContain("WARNING");
+    expect(out).toContain("CALLER-CONTINUED");
+  });
+
+  it("keeps a legacy lock written within the last 90 seconds", () => {
+    // OpenClaw's own staleness window (GATEWAY_OWNER_HEARTBEAT_STALE_MS). 2026.9
+    // never renews its lock, so this is only a lock written that recently; the
+    // watchdog loop retries and clears it on a later pass.
     const lock = writeLock(LEGACY_LOCK, 30);
 
     runClear();
