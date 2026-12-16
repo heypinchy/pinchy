@@ -307,8 +307,8 @@ const NOT_CONNECTED_RETRY_DELAY_MS = 2_000;
 // written either way, and the reload that runs on it is OpenClaw's own — so a
 // retry of the same content cannot deliver anything while the runtime already
 // holds it, and hangs again. Only "(superseded)": the same text carries the
-// reload's other outcomes, and "(failed)" or "(stopped)" mean the runtime did not take the file — a retry
-// re-runs that reload. A timeout counts only once config.get says the runtime
+// reload's other outcomes, and "(failed)" or "(stopped)" mean the runtime did
+// not take the file — a retry re-runs that reload. A timeout counts only once config.get says the runtime
 // holds the file (runtimeHoldsFile): a reload that outlasts it can still fail.
 const UNANSWERED_APPLY_ERROR_FRAGMENTS = [
   "Request config.apply timed out",
@@ -490,6 +490,7 @@ async function runtimeHoldsFile(
     }
     if (Date.now() >= deadline) return answered ? "behind" : "unknown";
     await new Promise((resolve) => setTimeout(resolve, APPLIED_POLL_MS));
+    if (Date.now() >= deadline) return answered ? "behind" : "unknown";
   }
 }
 

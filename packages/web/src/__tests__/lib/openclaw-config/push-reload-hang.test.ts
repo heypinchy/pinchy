@@ -22,12 +22,12 @@ vi.mock("@/server/openclaw-client", () => ({
   getOpenClawClient: () => mockGetClient(),
 }));
 
-// Every agent these pushes drop is deleted in Pinchy's database.
 const mockRegenerate = vi.fn(async () => {});
 vi.mock("@/lib/openclaw-config/build", () => ({
   regenerateOpenClawConfig: () => mockRegenerate(),
 }));
 
+// Every agent these pushes drop is deleted in Pinchy's database.
 vi.mock("@/lib/openclaw-config/live-agents", () => ({
   liveAgentIds: async () => new Set<string>(),
 }));
@@ -770,9 +770,13 @@ describe("pushConfigInBackground: OpenClaw 2026.9's hanging config.apply", () =>
     });
     mockGetClient.mockReturnValue(oc.client);
 
-    pushConfigInBackground(serialize(config));
+    const onChangeApplied = vi.fn();
+    pushConfigInBackground(serialize(config), { onChangeApplied });
     const took = await settle();
 
+    // An OpenClaw that cannot say is taken at its word: delivered.
+    expect(onChangeApplied).toHaveBeenCalledTimes(1);
+    expect(fileOnlyDeliveryPending()).toBe(false);
     // 30 s request timeout + the 15 s cap, and no further ask.
     expect(took).toBeLessThanOrEqual(46_000);
   });
@@ -797,6 +801,8 @@ describe("pushConfigInBackground: OpenClaw 2026.9's hanging config.apply", () =>
     expect(oc.applies).toHaveLength(1);
     pushConfigInBackground(serialize(config));
     await settle();
+    // The newer push took the file for the runtime and sent nothing.
+    expect(oc.applies).toHaveLength(1);
     expect(fileOnlyDeliveryPending()).toBe(true);
     expect(mockRegenerate).not.toHaveBeenCalled();
 
