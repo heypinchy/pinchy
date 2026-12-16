@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { requireAdmin } from "@/lib/api-auth";
 import { appendAuditLog, redactEmail } from "@/lib/audit";
+import { deferAuditLog } from "@/lib/audit-deferred";
 import { parseRequestBody } from "@/lib/api-validation";
 import {
   systemMailConfigSchema,
@@ -148,8 +149,11 @@ export async function PUT(request: NextRequest) {
     return NextResponse.json({ error: message }, { status: 400 });
   }
 
+  // The success rows below diff state that is already saved, so they are
+  // deferred: an audit failure must not turn a saved change into a 500, and a
+  // retry would not write the same row.
   await saveSystemMailConfig(next);
-  await appendAuditLog({
+  deferAuditLog({
     actorType: "user",
     actorId: session.user.id,
     eventType: "settings.updated",
@@ -174,7 +178,7 @@ export async function DELETE() {
   }
 
   await deleteSystemMailConfig();
-  await appendAuditLog({
+  deferAuditLog({
     actorType: "user",
     actorId: session.user.id,
     eventType: "settings.updated",

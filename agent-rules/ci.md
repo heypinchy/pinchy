@@ -19,7 +19,7 @@ docker/setup-buildx-action@v5 + `config-inline:`  ->  exit 0, silent
 
 `config-inline` is the exact bug the lint was added for, so its protection would expire at the next major bump of the very action it protects — and `.github/dependabot.yml` proposes those weekly, grouped under `patterns: ["*"]`. A major bump is also precisely when an input gets renamed.
 
-So `scripts/check-actionlint-coverage.mjs` measures it: one throwaway workflow per action, each carrying an input that cannot exist, fed to the binary CI just verified (`ACTIONLINT_BIN`). Today 12 of 19 refs are validated. The other 7 need an `ACCEPTED_UNCHECKED` entry in `scripts/lib/actionlint-coverage.mjs` **with a written reason**, and it fails in both directions — an entry for an action actionlint now checks, or one naming a ref no workflow uses, fails like any other drift. Pure logic is unit-tested in `scripts/lib/actionlint-coverage.test.mjs` (`pnpm test:scripts`); the probe itself is not, because it needs the binary.
+So `scripts/check-actionlint-coverage.mjs` measures it: one throwaway workflow per action, each carrying an input that cannot exist, fed to the binary CI just verified (`ACTIONLINT_BIN`). Today 10 of 19 refs are validated. The other 9 need an `ACCEPTED_UNCHECKED` entry in `scripts/lib/actionlint-coverage.mjs` **with a written reason**, and it fails in both directions — an entry for an action actionlint now checks, or one naming a ref no workflow uses, fails like any other drift. Pure logic is unit-tested in `scripts/lib/actionlint-coverage.test.mjs` (`pnpm test:scripts`); the probe itself is not, because it needs the binary.
 
 Three things to know before editing it:
 

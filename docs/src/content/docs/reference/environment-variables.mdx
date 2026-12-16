@@ -150,7 +150,7 @@ A change takes effect when the container is recreated. `docker compose up -d` do
 
 ## Resource limits
 
-Every container carries a memory and CPU cap so one runaway agent cannot take the host down with it. The defaults add up to about 5 GB; on a smaller host, lower them as [Sizing your host](/guides/customizing-deployment/#sizing-your-host) describes.
+Every container carries a memory and CPU cap so one runaway agent cannot take the host down with it. The defaults add up to about 6 GB; on a smaller host, lower them as [Sizing your host](/guides/customizing-deployment/#sizing-your-host) describes.
 
 | Variable                     | Default | What it does                                                                                |
 | ---------------------------- | ------- | ------------------------------------------------------------------------------------------- |
@@ -158,14 +158,14 @@ Every container carries a memory and CPU cap so one runaway agent cannot take th
 | `PINCHY_CPUS`                | `1.5`   | CPU cores for `pinchy`                                                                      |
 | `OFFICE_CONVERTER_MEM_LIMIT` | `1g`    | Memory for the `office-converter` container (Word and PowerPoint to PDF, `.xls` to `.xlsx`) |
 | `OFFICE_CONVERTER_CPUS`      | `1`     | CPU cores for `office-converter`                                                            |
-| `OPENCLAW_MEM_LIMIT`         | `2g`    | Memory for the `openclaw` container (agent runtime, model calls)                            |
+| `OPENCLAW_MEM_LIMIT`         | `3g`    | Memory for the `openclaw` container (agent runtime, model calls)                            |
 | `OPENCLAW_CPUS`              | `2`     | CPU cores for `openclaw`                                                                    |
 | `DB_MEM_LIMIT`               | `1g`    | Memory for the `db` container (PostgreSQL 17 + pgvector)                                    |
 | `DB_CPUS`                    | `1`     | CPU cores for `db`                                                                          |
 
 `PINCHY_CPUS` also decides how many threads the knowledge base's embedding model gets; [CPU when the knowledge base embeds](/guides/customizing-deployment/#cpu-when-the-knowledge-base-embeds) explains how, and how to set `KB_EMBEDDING_THREADS` through an override file when your host hides its CPU limit from the container.
 
-Lowering `OPENCLAW_MEM_LIMIT` too far gets the gateway OOM-killed mid-conversation, which looks like a dropped chat rather than an out-of-memory error. [Customizing Your Deployment](/guides/customizing-deployment/) has sizing tables, including what the knowledge base needs while it indexes Office documents.
+Lowering `OPENCLAW_MEM_LIMIT` too far gets the gateway OOM-killed mid-conversation, which looks like a dropped chat rather than an out-of-memory error. Below about 2.1 GB it does not even get that far: the gateway runs in constant memory pressure and every agent change takes tens of seconds. [Customizing Your Deployment](/guides/customizing-deployment/) has sizing tables, including what the knowledge base needs while it indexes Office documents.
 
 ## Anything else
 

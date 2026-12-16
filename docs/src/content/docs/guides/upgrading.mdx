@@ -232,7 +232,63 @@ If you need to roll back after an upgrade:
 
 The database backup doesn't hold the PDFs Pinchy converted Word and PowerPoint files to; those live on the `pinchy-kb-artifacts` volume. When the version you upgraded to converts those files differently, it keeps the older PDFs until it has converted again every file a knowledge-base agent can search, and only then deletes them. Roll back before that and nothing is lost. Roll back after it, and the older version still finds every such file in the search, but a citation of one that hasn't changed since won't open its preview, because the PDF it looks for is gone; the original file downloads as usual. The older version doesn't convert it again either, until the file itself changes. If you want previews to survive a rollback, archive that volume in [step 1](#standard-upgrade) and restore it with the database.
 
-## Upgrading from v0.10.3 to %%PINCHY_VERSION%%
+## Upgrading from v0.11.0 to %%PINCHY_VERSION%%
+
+### Breaking changes
+
+None so far.
+
+### Upgrade notes
+
+This release changes a default in `docker-compose.yml` — the [OpenClaw container's memory limit](#the-openclaw-container-now-defaults-to-3-gb-of-memory) — so fetch the new file along with the version bump. Fetching the file replaces it: if you edited `docker-compose.yml` itself, move those changes into a `docker-compose.override.yml` first — see [Customizing your deployment](/guides/customizing-deployment/).
+
+```bash
+cd /opt/pinchy
+curl -fsSL https://raw.githubusercontent.com/heypinchy/pinchy/%%PINCHY_VERSION%%/docker-compose.yml -o docker-compose.yml
+sed -i 's/^PINCHY_VERSION=.*/PINCHY_VERSION=%%PINCHY_VERSION%%/' .env
+docker compose pull && docker compose up -d && docker image prune -f
+```
+
+If you keep local changes in a `docker-compose.override.yml`, they carry over as usual.
+
+#### The OpenClaw container now defaults to 3 GB of memory
+
+The OpenClaw runtime in this release needs about 1.8 GB for itself. At the old `2g` default it ran in constant memory pressure: agent changes and the first message after one took tens of seconds, and a busy gateway could time out. The new `docker-compose.yml` defaults `OPENCLAW_MEM_LIMIT` to `3g`, so the defaults add up to about 6 GB. If your `.env` sets `OPENCLAW_MEM_LIMIT` lower than `2.25g`, raise it. [Sizing your host](/guides/customizing-deployment/#sizing-your-host) has a layout for smaller servers.
+
+#### The agent runtime is OpenClaw 2026.12.1
+
+This release moves the OpenClaw runtime from 2026.9.2 to 2026.12.1. Pinchy moves the settings OpenClaw renamed or retired on its first start, before OpenClaw boots, so there is nothing to edit by hand. The chat history and workspace state that v0.11.0 moved into OpenClaw's database stay where they are.
+
+We also switch off tool search, code mode, external command-line agents and notifications for newly created sessions, so the update doesn't change what your agents may do. See [Agent Permissions](/concepts/agent-permissions/#how-permissions-reach-openclaw).
+
+#### A failed chat-history migration is run with a different command
+
+If the first start of the `openclaw` container after the v0.11.0 upgrade ended with `[state-migration] FAILED` and you run the migration by hand, use this command instead of the `openclaw doctor --fix --non-interactive` one the v0.11.0 notes show:
+
+```bash
+docker compose stop openclaw
+docker compose run --rm --no-deps --entrypoint bash openclaw -c 'source /migrate-openclaw-state.sh && migrate_legacy_openclaw_state'
+docker compose restart pinchy && docker compose up -d
+```
+
+Use these commands rather than `openclaw doctor --fix` on its own, which would switch on a background check for your agents that calls the model every 30 minutes.
+
+#### A rate-limited model is reported after three retries
+
+OpenClaw 2026.12 retries a model call that the provider turned down up to 15 times, with pauses of up to a minute in between. In a chat that looks like about nine minutes of an agent that doesn't answer. Pinchy sets the number to three for every agent, so the chat says what happened within seconds, and a configured fallback model takes over that much sooner. The setting lives in `agents/<agent-id>/agent/settings.json` on the OpenClaw volume, and Pinchy writes it again whenever it regenerates the configuration.
+
+#### Deleting the agent with the last Telegram bot unlinks everyone
+
+Disconnecting the last Telegram bot already unlinks all users. Deleting the agent that has it, or deactivating the user whose personal agent has it, now does the same. Connect a bot afterwards and everyone links their account again. The audit entry says how many accounts were unlinked (`channelLinksCleared`). Nothing to configure. [Unlinking and Removing](/guides/telegram-setup/#unlinking-and-removing) has the details.
+
+### Database migrations
+
+The migrations `0084`–`0085` run automatically on startup — no manual steps.
+
+- `0084` — `mcp` as an allowed `type` on `integration_connections`, for [MCP integrations](/guides/connect-mcp/). Additive.
+- `0085` — no schema change. It removes the integration permissions and Telegram bot settings, bot token included, that deleted agents left behind before this version. That includes the personal agents of users you deactivated. The agents' history and audit entries stay. This can't be undone without a database backup.
+
+## Upgrading from v0.10.3 to v0.11.0
 
 ### Breaking changes
 
@@ -252,12 +308,16 @@ This release adds a service to `docker-compose.yml` — the [Office converter](#
 
 ```bash
 cd /opt/pinchy
-curl -fsSL https://raw.githubusercontent.com/heypinchy/pinchy/%%PINCHY_VERSION%%/docker-compose.yml -o docker-compose.yml
-sed -i 's/^PINCHY_VERSION=.*/PINCHY_VERSION=%%PINCHY_VERSION%%/' .env
+curl -fsSL https://raw.githubusercontent.com/heypinchy/pinchy/v0.11.0/docker-compose.yml -o docker-compose.yml
+sed -i 's/^PINCHY_VERSION=.*/PINCHY_VERSION=v0.11.0/' .env
 docker compose pull && docker compose up -d && docker image prune -f
 ```
 
 If you keep local changes in a `docker-compose.override.yml`, they carry over as usual.
+
+#### Invite and reset links use your locked domain
+
+The invite and password-reset links an admin copies in **Settings → Users** used to be built from the address the admin's browser showed. Behind a remote desktop such as Citrix, or on an internal hostname, that was an address the invitee couldn't open. With [Domain Lock](/guides/domain-lock/) on, the links now always point at the locked domain — the same address the invitation email already used. Without a lock, the links still use the address your browser shows (or the one your reverse proxy forwards), as before. No action needed.
 
 #### The first start moves chat history into OpenClaw's new storage
 
@@ -429,10 +489,6 @@ OpenClaw 2026.9 no longer loads an agent's `TOOLS.md`, where Pinchy wrote which 
 
 OpenClaw 2026.9 keeps pending pairing codes and the list of who may message each bot in its own database instead of files under `credentials/`. It imports the old files on its first start, and Pinchy rewrites every bot's list from its own records as soon as it connects, so linked accounts keep working and nobody has to pair again. While OpenClaw is unreachable, entering a pairing code in Pinchy answers "try again in a moment" instead of "invalid code".
 
-#### Deleting the agent with the last Telegram bot unlinks everyone
-
-Disconnecting the last Telegram bot already unlinks all users. Deleting the agent that has it, or deactivating the user whose personal agent has it, now does the same. Connect a bot afterwards and everyone links their account again. The audit entry says how many accounts were unlinked (`channelLinksCleared`). Nothing to configure. [Unlinking and Removing](/guides/telegram-setup/#unlinking-and-removing) has the details.
-
 #### Group chats really don't see a shared agent's memory now
 
 The v0.9.0 notes say a shared agent's `MEMORY.md` stays out of Telegram group chats. It didn't: the filter we shipped for that was never loaded by OpenClaw, so a group chat could still receive what the agent had learned in one-to-one conversations. OpenClaw 2026.9 filters it out itself — for group chats, channels, and background runs alike — and we removed our filter. Shared agents may now appear to "know less" in groups; that is the privacy fix working.
@@ -451,12 +507,10 @@ An existing agent on one of these models keeps that setting. While the Ollama Cl
 
 ### Database migrations
 
-The migrations `0082`–`0085` run automatically on startup — no manual steps.
+The migrations `0082`–`0083` run automatically on startup — no manual steps.
 
 - `0082` — `initial` as a fourth `trigger` on `kb_index_jobs`, for the first index Pinchy starts when an agent is granted a folder nothing has indexed yet. Additive.
 - `0083` — no schema change. It marks every `.docx` the knowledge base had stopped trying to convert to be read once more, so the next index run can read its text.
-- `0084` — `mcp` as an allowed `type` on `integration_connections`, for [MCP integrations](/guides/connect-mcp/). Additive.
-- `0085` — no schema change. It removes the integration permissions and Telegram bot settings, bot token included, that deleted agents left behind before this version. That includes the personal agents of users you deactivated. The agents' history and audit entries stay. This can't be undone without a database backup.
 
 ## Upgrading from v0.10.2 to v0.10.3
 

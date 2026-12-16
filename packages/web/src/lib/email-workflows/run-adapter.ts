@@ -76,8 +76,10 @@ export function createOpenClawRunAgent(deps: OpenClawRunAgentDeps): RunAgent {
     }
     if (!(await deps.waitForAgentReady(workflow.agentId))) {
       // Transient: the agent hasn't landed in the runtime yet (a config reload
-      // lagging a restart). Defer, don't fail — the sweep retries `processing`.
-      throw new RunDeferredError(`agent ${workflow.agentId} is not in the OpenClaw runtime yet`);
+      // lagging a restart). Defer, don't fail, and let the next pass retry.
+      throw new RunDeferredError(`agent ${workflow.agentId} is not in the OpenClaw runtime yet`, {
+        retryNextPass: true,
+      });
     }
     if (await budgetBlocks(deps, workflow.agentId)) {
       throw budgetDeferral(workflow.agentId);

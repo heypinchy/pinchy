@@ -50,6 +50,7 @@ import {
 import { getSkillBody, isKnownSkill, parseSkillFrontmatter, type SkillId } from "@/lib/skills";
 import { mcpSkillId, buildMcpSkillBody } from "@/lib/skills/mcp-skill";
 import { resolveBootstrapCaps } from "./bootstrap-caps";
+import { writeAgentSettings } from "./agent-settings";
 import {
   CONFIG_PATH,
   LLAMA_CPP_PROVIDER_ID,
@@ -460,6 +461,22 @@ async function regenerateOpenClawConfigOnce(options: RegenerateOptions): Promise
     }
   }
 
+  // Per-agent settings OpenClaw takes from no other place (agent-settings.ts).
+  // Per-agent and non-fatal like the loop above: OpenClaw creates these
+  // directories as root, and until fix-config-permissions.sh has handed a new
+  // one back, the write is denied. The next regeneration makes it up.
+  for (const agent of liveAgents) {
+    try {
+      writeAgentSettings(agent.id);
+    } catch (err) {
+      console.warn(
+        `[openclaw-config] Could not write settings for agent ${agent.id}: ${
+          err instanceof Error ? err.message : String(err)
+        }`
+      );
+    }
+  }
+
   // Integration permissions joined with their connections, shared by the
   // Odoo and email config sections below. Queried BEFORE the agents list is
   // built because the email aggregation writes each email agent's mailbox
@@ -662,10 +679,6 @@ async function regenerateOpenClawConfigOnce(options: RegenerateOptions): Promise
       name: agent.name,
       model: fallbacks.length > 0 ? { primary: agent.model, fallbacks } : agent.model,
       workspace: getOpenClawWorkspacePath(agent.id),
-      // Disable heartbeat by default: it fires LLM calls in the background
-      // and racks up tokens even for idle agents. Set per-agent (NOT in
-      // agents.defaults) to avoid hot-reload races with Telegram (openclaw#47458).
-      heartbeat: { every: "0m" },
     };
 
     // Issue #373: size the per-agent bootstrap caps to the agent's on-disk
@@ -1018,6 +1031,10 @@ async function regenerateOpenClawConfigOnce(options: RegenerateOptions): Promise
     session: {
       ...existingSessionPurged,
       reset: { mode: "idle" as const, idleMinutes: 525600 },
+      // OpenClaw 2026.9 posts a notice with title and creator into the agent's
+      // Home session whenever a session is created. On a shared agent that is
+      // one user's conversation title in a session that is not theirs.
+      notifyOnCreate: false,
     },
     // OpenClaw's internal hooks stay on: every install a Pinchy ≤ v0.10 wrote
     // has run the bundled ones (session-memory, boot-md, command-logger, …)
@@ -1036,19 +1053,15 @@ async function regenerateOpenClawConfigOnce(options: RegenerateOptions): Promise
         ...(Object.keys(hooksInternalLoad).length > 0 ? { load: hooksInternalLoad } : {}),
       },
     },
-    // OpenClaw 2026.8.1 made Skill Workshop's autonomous self-learning `auto`
-    // by default: after a substantial turn a background model run drafts a
-    // skill and applies it without approval. Pinchy agents run an explicit,
-    // admin-chosen skill list, and a skill the runtime writes for itself is a
-    // change no admin approved and the audit trail never sees. Forced off on
-    // every regenerate, like `hooks.internal.enabled` above.
-    skills: { workshop: { autonomous: { mode: "off" as const } } },
     // Every Pinchy agent holds `session_status`, and OpenClaw lets session
     // tools reach any session on the Gateway by default ("all", with
     // cross-agent access on). That would let an agent read another agent's
     // sessions, or another user's session of the same shared agent. "self"
     // keeps each session to itself.
-    tools: { sessions: { visibility: "self" as const } },
+    // Tool Search and Code Mode are on by default since OpenClaw 2026.9. Both
+    // change what the model is handed in place of the per-agent allowlist;
+    // turning either on is its own decision, not a side effect of an upgrade.
+    tools: { sessions: { visibility: "self" as const }, toolSearch: false, codeMode: false },
   };
 
   // Preserve OpenClaw-enriched top-level fields that Pinchy doesn't manage
@@ -1057,6 +1070,17 @@ async function regenerateOpenClawConfigOnce(options: RegenerateOptions): Promise
       config[key] = existing[key];
     }
   }
+  // OpenClaw 2026.11.10+ reads a `skill-workshop` entry only on a file that says
+  // its Workshop policy is migrated. Without the marker it ignores the entry
+  // Pinchy writes below and refuses the next write that touches `plugins`.
+  const meta = (existing.meta as Record<string, unknown> | undefined) ?? {};
+  config.meta = {
+    ...meta,
+    migrations: {
+      ...(meta.migrations as Record<string, unknown> | undefined),
+      skillWorkshopPlugin: true,
+    },
+  };
   // `talk` is OpenClaw's too, but it can name an agent — see preserveTalkBlock.
   const talk = preserveTalkBlock(existing.talk, new Set(Object.keys(agentEntries)));
   if (talk) config.talk = talk;
@@ -1517,35 +1541,38 @@ async function regenerateOpenClawConfigOnce(options: RegenerateOptions): Promise
     }
   }
 
-  // Clean up stale `mcp-*` skill directories (D2: "connection gone → skill
-  // gone"). Runs for every live agent regardless of whether isMcpEnabled()
-  // or any connection currently has grants — liveMcpSkillIdsByAgent is empty
-  // in both of those cases, so this naturally also cleans up left-over
-  // skill directories if the feature flag is toggled off after having been
-  // on. Verified against OpenClaw's own skill loader
-  // (node_modules/openclaw/dist/workspace-CD16JXyF.js: filterSkillEntries
-  // already excludes any skill whose frontmatter `name` is absent from
-  // agents.list[].skills, for EVERY skill source including
-  // "openclaw-workspace" — so a stale file is invisible to the model even
-  // before this runs) — this pass is defense-in-depth against workspace
-  // litter and a future regression that stops emitting the allowlist
-  // explicitly, not the sole correctness mechanism. Scoped to the `mcp-`
-  // namespace ONLY: web-search/email and anything else on disk is never
-  // touched.
+  // Remove skill directories the agent no longer holds. Two cases share one
+  // pass: a static skill that left agent.skills (a DB edit, a migration, or
+  // the skill editing planned in #543 — agent settings cannot change it
+  // today), and an `mcp-*` skill whose connection or grant is gone (D2:
+  // "connection gone → skill gone").
+  //
+  // This is not litter collection. pinchy-files grants <workspace>/skills
+  // read-only, so a SKILL.md left on disk stays readable through pinchy_read
+  // after the skill is dropped: the agent drops out of the index but can still open the
+  // revoked skill's instructions. Tools stay gated by allowedTools and plugin
+  // permissions, so what leaks is guidance, never a permission — but the
+  // revoke should still take the guidance with it.
+  //
+  // Runs for every live agent regardless of whether isMcpEnabled() or any
+  // connection currently has grants — liveMcpSkillIdsByAgent is empty in both
+  // of those cases, so a flag toggled off also clears the dynamic skills.
+  // Keep set = the agent's current static skills + its live MCP skills; the
+  // rest of <workspace>/skills/ goes. removeWorkspaceSkill validates the id,
+  // so a name that is not a plain skill id can never reach outside skills/.
   for (const agent of liveAgents) {
-    if (agent.deletedAt) continue;
-    const liveIds = liveMcpSkillIdsByAgent.get(agent.id) ?? new Set<string>();
+    const keep = new Set<string>(liveMcpSkillIdsByAgent.get(agent.id) ?? []);
+    for (const id of (agent.skills as string[] | null) ?? []) keep.add(id);
     for (const onDiskId of listWorkspaceSkillIds(agent.id)) {
-      if (!onDiskId.startsWith("mcp-")) continue;
-      if (liveIds.has(onDiskId)) continue;
+      if (keep.has(onDiskId)) continue;
       try {
         removeWorkspaceSkill(agent.id, onDiskId);
       } catch (err) {
         // Defensive: a directory name that somehow doesn't satisfy
         // assertValidSkillId (e.g. external tampering) must not crash the
-        // whole config regenerate over one piece of litter.
+        // whole config regenerate over one stray entry.
         console.warn(
-          `[openclaw-config] Failed to remove stale MCP skill directory "${onDiskId}" for agent ${agent.id}: ${String(err)}`
+          `[openclaw-config] Failed to remove stale skill directory "${onDiskId}" for agent ${agent.id}: ${String(err)}`
         );
       }
     }
@@ -1629,9 +1656,19 @@ async function regenerateOpenClawConfigOnce(options: RegenerateOptions): Promise
   //     the key-less, offline GGUF backend we pin in memory.search above. Installed + bundled in Dockerfile.openclaw; without it in
   //     plugins.allow the `local` provider never loads and memory_search resolves
   //     to nothing (the same silent-recall failure, one layer down).
+  //   - memory-core: owner of the memory slot, so the gateway loads it anyway,
+  //     but OpenClaw 2026.12 refuses its `openclaw memory` CLI without this.
+  //     An upgraded install gets it here, from the regenerate Pinchy runs at
+  //     boot before OpenClaw starts.
   // (REQUIRED_BUNDLED_PLUGINS lives in paths.ts: the boot seed writes it too.)
 
-  const DISABLED_OPENCLAW_PLUGINS = new Set(["acpx", "bonjour", "device-pair", "phone-control"]);
+  const DISABLED_OPENCLAW_PLUGINS = new Set([
+    "acpx",
+    "bonjour",
+    "device-pair",
+    "phone-control",
+    "skill-workshop",
+  ]);
   const isWanted = (p: string) =>
     !DISABLED_OPENCLAW_PLUGINS.has(p) && (!isPinchyPlugin(p) || ourPlugins.has(p));
   // Keep existing entries (in their current positions) that we still want.
@@ -1693,6 +1730,26 @@ async function regenerateOpenClawConfigOnce(options: RegenerateOptions): Promise
       dreaming: {
         ...((memoryCoreConfig.dreaming as Record<string, unknown> | undefined) ?? {}),
         enabled: false,
+      },
+    },
+  };
+
+  // Skill Workshop's autonomous self-learning is `auto` by default: after a
+  // substantial turn a background model run drafts a skill and applies it
+  // without approval. Pinchy agents run an explicit, admin-chosen skill list,
+  // and a skill the runtime writes for itself is a change no admin approved and
+  // the audit trail never sees. OpenClaw 2026.11.10 made the Workshop a bundled
+  // plugin: it is kept off the allow-list, and its mode is forced off as well so
+  // that enabling the plugin elsewhere does not start the learning.
+  const workshopEntry = (entries["skill-workshop"] as Record<string, unknown> | undefined) ?? {};
+  const workshopConfig = (workshopEntry.config as Record<string, unknown> | undefined) ?? {};
+  entries["skill-workshop"] = {
+    ...workshopEntry,
+    config: {
+      ...workshopConfig,
+      autonomous: {
+        ...((workshopConfig.autonomous as Record<string, unknown> | undefined) ?? {}),
+        mode: "off",
       },
     },
   };

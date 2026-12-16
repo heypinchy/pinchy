@@ -144,16 +144,18 @@ describe("detectQuestionLanguage", () => {
     // dist. packages/web is the workspace package that depends on openclaw.
     const dist = join(__dirname, "../../web/node_modules/openclaw/dist");
     const sources = readdirSync(dist)
-      .filter((f) => f.endsWith(".js"))
+      .filter((f) => f.endsWith(".mjs"))
       .map((f) => readFileSync(join(dist, f), "utf8"));
+    // The dist is minified, so the interpolated names are whatever the bundler
+    // chose; the literal text around them is OpenClaw's.
     for (const marker of [
-      '"[media attached: "',
-      "`[media attached ${params.index}/${params.total}: `",
-      "`[media attached: ${count} files]`",
+      /`\[media attached: `/,
+      /`\[media attached \$\{[\w$]+\}\/\$\{[\w$]+\}: `/,
+      /`\[media attached: \$\{[\w$]+\} files\]`/,
     ]) {
       expect(
-        sources.some((source) => source.includes(marker)),
-        marker
+        sources.some((source) => marker.test(source)),
+        String(marker)
       ).toBe(true);
     }
     // Over 5000 files: past vitest's default timeout on a busy machine.

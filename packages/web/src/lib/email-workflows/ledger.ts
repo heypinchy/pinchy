@@ -118,6 +118,17 @@ export async function finalizeEmail(input: FinalizeInput): Promise<void> {
   }
 }
 
+/**
+ * Give a claim back because its run never started, so the next sweep can take
+ * the email again. Pinned to the row id and to `processing`, like
+ * {@link finalizeEmail}: a superseded claim or a terminal row stays untouched.
+ */
+export async function releaseClaim(id: string): Promise<void> {
+  await db
+    .delete(processedEmails)
+    .where(and(eq(processedEmails.id, id), eq(processedEmails.status, "processing")));
+}
+
 /** The claim tuple of a reset row, enough for the sweep to re-list and audit it. */
 export interface StuckClaimKey {
   workflowId: string;
@@ -127,8 +138,8 @@ export interface StuckClaimKey {
 
 /**
  * Un-stick claims that never reached a terminal status. A row is stuck in
- * `processing` when its run deferred (a transient not-ready gap — #717's
- * {@link RunDeferredError}) or the dispatch crashed after the claim but before
+ * `processing` when its run deferred without releasing the claim (#717's
+ * {@link RunDeferredError}, e.g. a used-up budget) or the dispatch crashed after the claim but before
  * finalize. Left alone, such a row is a permanent gap: the ledger's unique claim
  * key blocks any re-claim, so the email is never retried.
  *

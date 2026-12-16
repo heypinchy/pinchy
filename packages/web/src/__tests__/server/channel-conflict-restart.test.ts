@@ -96,6 +96,17 @@ describe("createConflictRestartHandler", () => {
     expect(e.detail.error).toContain("unknown account");
   });
 
+  it("audits the gateway's reason when it refuses channels.start", async () => {
+    // What openclaw-node does with an error response: reject with its message.
+    request.mockResolvedValueOnce({ ok: true }).mockRejectedValueOnce(new Error("unknown account"));
+
+    await handler()("telegram", ACCOUNT, CONFLICT, 1);
+
+    const e = auditEntries()[0];
+    expect(e.outcome).toBe("failure");
+    expect(e.detail.error).toContain("unknown account");
+  });
+
   it("audits outcome failure and does not throw when the RPC itself rejects (timeout/disconnect)", async () => {
     request.mockRejectedValue(new Error("Request channels.stop timed out"));
     await expect(handler()("telegram", ACCOUNT, CONFLICT, 1)).resolves.toBeUndefined();

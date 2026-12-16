@@ -558,7 +558,7 @@ jobs:
         run: pnpm test:plugins
 
       - name: Cache Next.js build
-        uses: actions/cache@v5
+        uses: actions/cache@v6
         with:
           path: |
             packages/web/.next/cache
@@ -579,7 +579,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
-      - uses: actions/setup-node@v6
+      - uses: actions/setup-node@v7
         with:
           node-version-file: .nvmrc
 
@@ -587,18 +587,28 @@ jobs:
         env:
           PINCHY_LICENSE_PRIVATE_KEY: ${{ secrets.PINCHY_LICENSE_PRIVATE_KEY }}
           # "true" on a fork PR, "false" on a same-repo PR, empty on push and
-          # merge_group. Only the first case legitimately has no secrets.
+          # merge_group. Fork PRs and Dependabot runs (below) legitimately have
+          # no secrets.
           FORK_PR: ${{ github.event.pull_request.head.repo.fork }}
+          # A run Dependabot triggers gets the Dependabot secret store, not the
+          # Actions one, so the private key is absent there by design too. A
+          # human push to the same branch runs with the Actions store and is
+          # verified as usual.
+          DEPENDABOT_RUN: ${{ github.event_name == 'pull_request' && github.actor == 'dependabot[bot]' }}
         run: |
           # A fork PR carries no secrets by design, so "cannot verify here" must
-          # not read as a red check on every outside contribution. Anywhere else
-          # the secret is supposed to be present, and its absence means this
-          # check has been silently switched off — which is the one outcome a
-          # security check may never report as green. Skip on a fork, fail
-          # otherwise.
+          # not read as a red check on every outside contribution. The same
+          # holds for a run Dependabot triggered. Anywhere else the secret is
+          # supposed to be present, and its absence means this check has been
+          # silently switched off — which is the one outcome a security check
+          # may never report as green. Skip on those two, fail otherwise.
           if [ -z "$PINCHY_LICENSE_PRIVATE_KEY" ]; then
             if [ "$FORK_PR" = "true" ]; then
               echo "::notice::Fork PR carries no secrets — keypair verification cannot run here."
+              exit 0
+            fi
+            if [ "$DEPENDABOT_RUN" = "true" ]; then
+              echo "::notice::Dependabot runs get the Dependabot secret store — keypair verification cannot run here."
               exit 0
             fi
             echo "::error::PINCHY_LICENSE_PRIVATE_KEY is unset on a run that should have it (event=${GITHUB_EVENT_NAME}). The keypair check cannot verify anything; restore the repository secret rather than letting this pass."
@@ -832,8 +842,8 @@ jobs:
         run: |
           # Guarantee the full local-embedding chain works in the shipped image:
           # the llama-cpp provider loads from plugins.allow, the bundled
-          # EmbeddingGemma GGUF is present, boot-staging + registry refresh make
-          # it discoverable, `openclaw memory index` builds the vector index, and
+          # EmbeddingGemma GGUF is present, boot-staging makes it
+          # discoverable, `openclaw memory index` builds the vector index, and
           # memory_search semantically recalls a stored fact. `--network none`
           # means a regression that needs a remote model or API key (e.g. a
           # revert to memory-core's `openai` default) fails LOUD here instead of
@@ -894,7 +904,7 @@ jobs:
 
       - name: Verify infrastructure ready (production)
         run: |
-          for i in $(seq 1 15); do
+          for i in $(seq 1 60); do
             BODY=$(curl -sf http://localhost:7777/api/setup/status 2>/dev/null || echo '{}')
             DB=$(echo "$BODY" | jq -r '.infrastructure.database // "unknown"')
             OC=$(echo "$BODY" | jq -r '.infrastructure.openclaw // "unknown"')
@@ -1330,7 +1340,7 @@ jobs:
 
       - name: Verify infrastructure ready (dev)
         run: |
-          for i in $(seq 1 15); do
+          for i in $(seq 1 60); do
             BODY=$(curl -sf http://localhost:7777/api/setup/status 2>/dev/null || echo '{}')
             DB=$(echo "$BODY" | jq -r '.infrastructure.database // "unknown"')
             OC=$(echo "$BODY" | jq -r '.infrastructure.openclaw // "unknown"')
@@ -1788,8 +1798,11 @@ jobs:
       # start on state written by OpenClaw 2026.7 until `doctor --fix` ran.
       # This step writes real state with the previous release's OpenClaw image
       # (two agents, one chat each), boots this build's image on it, and checks
-      # the gateway starts, both chats read back (one agent deleted from the
-      # config in between) and openclaw.json is untouched.
+      # the gateway starts, the chats read back, openclaw.json is untouched and
+      # no background job that calls the model is switched on. One agent is
+      # deleted from the config in between: its chat is checked after it is
+      # configured again, because OpenClaw serves no sessions of an agent it
+      # has no config for.
       - name: OpenClaw state from the previous release starts and stays readable
         if: steps.prev.outputs.skip == 'false' && steps.pull-prev.outputs.skip == 'false'
         env:
@@ -3322,7 +3335,7 @@ jobs:
     name: Security audit
     needs: changes
     if: needs.changes.outputs.code == 'true'
-    uses: "google/osv-scanner-action/.github/workflows/osv-scanner-reusable.yml@v2.3.8"
+    uses: "google/osv-scanner-action/.github/workflows/osv-scanner-reusable.yml@v2.7.1"
     with:
       scan-args: |-
         --config=./osv-scanner.toml

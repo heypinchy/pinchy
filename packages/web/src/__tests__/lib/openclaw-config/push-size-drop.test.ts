@@ -16,6 +16,7 @@
 // against a secrets file that no longer holds the deleted provider's key.
 // integration/openclaw-config-size-drop-against-oc.test.ts runs the same
 // stepping against the real OpenClaw writer.
+import { OPENCLAW_SAFETY_REJECTION } from "@/test-helpers/openclaw-write-refusal";
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 
 const mockGetClient = vi.fn();
@@ -24,12 +25,15 @@ vi.mock("@/server/openclaw-client", () => ({
 }));
 
 const mockWriteFileSync = vi.fn();
+const installed: { oc?: { file: string } } = {};
 vi.mock("fs", () => ({
   existsSync: () => true,
   mkdirSync: vi.fn(),
   renameSync: vi.fn(),
   writeFileSync: (...args: unknown[]) => mockWriteFileSync(...args),
-  readFileSync: () => {
+  readFileSync: (path: unknown) => {
+    // Pinchy and OpenClaw share openclaw.json: Pinchy reads what the fake holds.
+    if (String(path).endsWith("openclaw.json") && installed.oc) return installed.oc.file;
     const err = new Error("ENOENT: no such file or directory") as NodeJS.ErrnoException;
     err.code = "ENOENT";
     throw err;
@@ -107,6 +111,7 @@ class FakeOpenClaw {
     private readonly rateLimitEvery = 0
   ) {
     this.file = this.stamp(initial);
+    installed.oc = this;
   }
   private stamp(config: Json): string {
     this.writes++;
@@ -141,7 +146,7 @@ class FakeOpenClaw {
         const next = this.stamp(parsed);
         const base = bytes(this.file);
         if (base >= 512 && bytes(next) < Math.floor(base * 0.5)) {
-          const message = `Config write rejected: /root/.openclaw/openclaw.json (size-drop:${base}->${bytes(next)}). Rejected payload saved to /root/.openclaw/openclaw.json.rejected.x.`;
+          const message = OPENCLAW_SAFETY_REJECTION;
           this.rejections.push(message);
           throw new Error(message);
         }
@@ -181,6 +186,7 @@ async function drainWithFakeTimers() {
 
 describe("pushConfigInBackground: a shrink OpenClaw refuses as size-drop", () => {
   beforeEach(() => {
+    installed.oc = undefined;
     vi.clearAllMocks();
     _supersedePendingPushes();
     _resetConfigPushState();

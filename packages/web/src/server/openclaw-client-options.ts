@@ -9,8 +9,8 @@ type OpenClawClientOptions = ConstructorParameters<typeof OpenClawClient>[0];
  * only to a client that announced it can take one (`canDeliverApprovals`); an
  * admin scope alone no longer counts. Without it, every tool call that
  * pinchy-approvals gates ended "Plugin approval unavailable (no approval
- * route)" before Pinchy ever saw the request. openclaw-node 0.14.0 always sent
- * `caps: []`; patches/openclaw-node@0.14.0.patch lets the option through.
+ * route)" before Pinchy ever saw the request. openclaw-node up to 0.14.0 always sent
+ * `caps: []`; from 0.15.0 the option reaches the handshake.
  */
 export function openClawClientOptions(params: {
   url: string;

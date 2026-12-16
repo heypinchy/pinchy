@@ -320,10 +320,10 @@ export function removeWorkspaceSkill(agentId: string, skillId: string): void {
 
 // Lists the skill ids currently materialized on disk for an agent — the
 // directory names under <workspace>/skills/, NOT the config-side allowlist.
-// build.ts's dynamic MCP skill cleanup (T7, see mcp-skill.ts) uses this to
-// find `mcp-*` directories left behind by a connection or grant that no
-// longer exists, so a regenerate can removeWorkspaceSkill() them instead of
-// letting them accumulate as workspace litter. No existsSync pre-check (same
+// build.ts's skill cleanup uses this to find directories the agent no longer
+// holds — a dropped static skill, or an `mcp-*` skill (T7, see mcp-skill.ts)
+// whose connection or grant is gone — so a regenerate can removeWorkspaceSkill()
+// them instead of leaving them readable under the granted skills/ path. No existsSync pre-check (same
 // check-then-use race avoidance as getAgentBootstrapSizes above): a missing
 // skills/ directory just throws ENOENT, which we catch and treat as "no
 // skills materialized yet".

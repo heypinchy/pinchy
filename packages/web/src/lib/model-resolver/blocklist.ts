@@ -72,39 +72,21 @@ const RULES: BlockRule[] = [
     reason:
       "Claude Opus 5, Opus 5.5, Sonnet 5.5 and Fable 5.1 need a newer agent runtime than this Pinchy release ships — their requests are rejected. Claude Sonnet 5 works today.",
   },
-  // Claude Haiku 5.5 is the one model of that family the pinned runtime can
-  // drive, and only because of how Pinchy declares it. OpenClaw 2026.7.1
-  // reaches a thinking setting for it in exactly one way: a catalog entry with
-  // `reasoning: true`. Then the default thinking level resolves to "medium"
-  // (thinking-*.js `resolveThinkingDefaultForModel`) and the transport sends
-  // `{type: "enabled", budget_tokens}` (provider-stream-*.js), which Haiku 5.5
-  // rejects with HTTP 400. With `reasoning: false` the transport skips the
-  // whole thinking block — no budget, no `disabled` — so the model runs on
-  // Anthropic's default, adaptive thinking at effort `medium`. Its thinking
-  // blocks are replayed only for the tool round in progress
-  // (`findActiveAnthropicToolTurnAssistantIndex`); earlier ones are dropped
-  // from the front of the history, which the preserved-thinking check allows.
-  // Pinchy v0.9.x ran Haiku 5.5 with tools on this same runtime (2026-10-27),
-  // in exactly this shape — v0.9.x did not declare it, and OpenClaw resolves an
-  // undeclared model as `reasoning: false`.
+  // Claude Haiku 5.5 is the one model of that family left selectable, because of
+  // how Pinchy declares it: `reasoning: false`. Captured requests from the
+  // pinned runtime (2026-12-03, identical on 2026.9.2 and 2026.12.1):
   //
-  // What this does NOT cover: preserved thinking still applies to the blocks
-  // the model produces. If the runtime compacts in the middle of a tool round
-  // (its mid-turn context guard, near the context ceiling), the replayed block's
-  // prefix changes, and on an Anthropic account created on or after 2026-08-31
-  // that request is a 400. The same held on v0.9.x; it goes away with the
-  // runtime update in #1225, not here.
+  //   reasoning: false  ->  thinking {type: "disabled"}
+  //   reasoning: true   ->  thinking {type: "adaptive"}, effort "medium"
   //
-  // Nor does it cover sampling. Haiku 5.5 answers a non-default temperature,
-  // top_p or top_k with a 400, and the runtime's default-sampling guard
-  // (`requiresClaudeDefaultSampling`) doesn't know the model, so a temperature
-  // a caller passes goes out whenever thinking is off. Pinchy sets none (pinned
-  // in openclaw-config.test.ts), so agent turns are unaffected. The runtime's
-  // own internal callers do pass one: the Telegram DM-topic auto-label
-  // (temperature 0.3, via the agent's model when no utilityModel is set) fails
-  // and the topic keeps its default name — the error is caught and logged; the
-  // exec auto-reviewer (temperature 0) never runs, because no Pinchy agent is
-  // granted `exec`; `openclaw models scan` is a CLI command Pinchy doesn't run.
+  // So Haiku 5.5 agents run WITHOUT thinking. Neither shape carries the
+  // `budget_tokens` that 2026.7.1 sent and Haiku 5.5 answers with a 400, which
+  // was the reason this rule watches the flag. Declaring `reasoning: true`
+  // turns thinking on and has to change this rule in the same step; so far no
+  // request of either shape has been checked against Anthropic from here.
+  //
+  // Haiku 5.5 also answers a non-default temperature, top_p or top_k with a
+  // 400. Pinchy sets none (pinned in openclaw-config.test.ts).
   //
   // The rule therefore reads the catalog instead of trusting a comment: flip
   // that entry to `reasoning: true`, or drop it, and Haiku 5.5 is blocked again.

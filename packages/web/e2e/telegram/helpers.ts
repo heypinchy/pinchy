@@ -130,6 +130,19 @@ export async function deleteCapturedTelegramMessages(peerId: string): Promise<vo
   await sql.end();
 }
 
+/** How many messages Pinchy's own store holds for a Telegram peer. */
+export async function countCapturedTelegramMessages(peerId: string): Promise<number> {
+  const dbUrl = process.env.DATABASE_URL || stackDbUrl(5434);
+  const { default: postgres } = await import("postgres");
+  const sql = postgres(dbUrl);
+  const [row] = await sql<{ count: number }[]>`
+    SELECT count(*)::int AS count FROM channel_messages
+    WHERE channel = 'telegram' AND peer_id = ${peerId.toLowerCase()}
+  `;
+  await sql.end();
+  return row.count;
+}
+
 // ── Bot setup helpers ──────────────────────────────────────────────────
 
 export async function connectBot(
