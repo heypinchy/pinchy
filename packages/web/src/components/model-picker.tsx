@@ -12,14 +12,14 @@ import {
 } from "@/components/ui/select";
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip";
 import type { ModelCapability } from "@/lib/model-resolver/types";
-import type { ModelCapabilities } from "@/lib/model-capabilities/types";
+import type { ReportedModelCapabilities } from "@/lib/model-capabilities/types";
 
 type ModelEntry = {
   id: string;
   name: string;
   compatible?: boolean;
   incompatibleReason?: string;
-  capabilities?: ModelCapabilities;
+  capabilities?: ReportedModelCapabilities;
 };
 
 type ProviderGroup = {
@@ -46,12 +46,12 @@ type ModelPickerProps = {
 
 const CAPABILITY_ICONS = [{ key: "vision" as const, Icon: Image, label: "Supports image input" }];
 
-// Only capabilities that map to a boolean on ModelCapabilities can be
+// Only capabilities that map to a boolean on ReportedModelCapabilities can be
 // checked per-model; long-context/tools are picker-irrelevant traits here.
 type CheckableCapability = "vision";
 const CHECKABLE_CAPABILITIES = new Set<string>(["vision"]);
 
-function CapabilityBadges({ caps }: { caps: ModelCapabilities }) {
+function CapabilityBadges({ caps }: { caps: ReportedModelCapabilities }) {
   return (
     <span className="ml-2 inline-flex items-center gap-1">
       {CAPABILITY_ICONS.filter((c) => caps[c.key]).map(({ key, Icon, label }) => (
@@ -69,7 +69,7 @@ function CapabilityBadges({ caps }: { caps: ModelCapabilities }) {
 }
 
 function getMissingCapabilities(
-  caps: ModelCapabilities | undefined,
+  caps: ReportedModelCapabilities | undefined,
   required: ModelCapability[]
 ): CheckableCapability[] {
   return required.filter(

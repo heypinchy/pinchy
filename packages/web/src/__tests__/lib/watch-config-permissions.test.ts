@@ -195,7 +195,7 @@ beforeEach(() => {
     mkdirSync(d, { recursive: true });
   }
   writeFileSync(join(stateDir, "openclaw.json"), "{}\n");
-  chmodSync(join(stateDir, "openclaw.json"), 0o666);
+  chmodSync(join(stateDir, "openclaw.json"), 0o600);
   writeFileSync(eventsFile, "");
   installFakeInotifywait();
 });
@@ -289,27 +289,30 @@ describe("watch_config_permissions — no hot loop", () => {
 });
 
 describe("watch_config_permissions — repairs on events", () => {
-  it("makes openclaw.json writable again as soon as OpenClaw rewrites it root-only", async () => {
+  it("hands openclaw.json back to Pinchy as soon as OpenClaw rewrites it root-only", async () => {
     const config = join(stateDir, "openclaw.json");
-    startWatcher();
+    const chownLog = installFakeChown();
+    startWatcher({ PINCHY_UID: "4242", PINCHY_GID: "4242" });
     await waitForWatch(1);
 
-    chmodSync(config, 0o600);
+    // The fake chown changes nothing, so the file still "needs" the repair:
+    // clear what the first pass logged and let only the event's pass speak.
+    writeFileSync(chownLog, "");
     emit("MOVED_TO", stateDir, "openclaw.json");
 
     // Pinchy's readExistingConfig budget (5 × 100 ms) is the guarantee here.
-    await waitFor(() => mode(config) === 0o666, 500);
+    await waitFor(() => lines(chownLog).includes(`4242:4242 ${config}`), 500);
   });
 
-  it("repairs an in-place chmod of openclaw.json (attribute event)", async () => {
+  it("closes openclaw.json again after an in-place chmod opens it (attribute event)", async () => {
     const config = join(stateDir, "openclaw.json");
     startWatcher();
     await waitForWatch(1);
 
-    chmodSync(config, 0o600);
+    chmodSync(config, 0o666);
     emit("ATTRIB", stateDir, "openclaw.json");
 
-    await waitFor(() => mode(config) === 0o666, 500);
+    await waitFor(() => mode(config) === 0o600, 500);
   });
 
   it("tightens secrets.json and calls the secrets hook on a write", async () => {
@@ -594,10 +597,10 @@ exit 1
 `
     );
     const config = join(stateDir, "openclaw.json");
-    chmodSync(config, 0o600);
+    chmodSync(config, 0o666);
     startWatcher();
 
-    await waitFor(() => mode(config) === 0o666, 2000);
+    await waitFor(() => mode(config) === 0o600, 2000);
     await waitFor(() => lines(invocationsFile).length >= 2, 3000);
     // Retries are paced, not a tight loop. Checking right after the second
     // invocation proves nothing — an unpaced retry takes ~30 ms, so it too

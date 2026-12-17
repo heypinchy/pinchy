@@ -118,6 +118,12 @@ export interface KnowledgeSearchResult {
   citationPath: string;
   locator: ChunkLocator | null;
   docName: string;
+  /**
+   * The document's status, not a reading of its path: a current file can sit
+   * under a folder that looks like an archive above the grant (#1420). Absent
+   * from a route that predates the field, which prints no marker.
+   */
+  archived?: boolean;
 }
 
 export interface DocumentRef {
@@ -169,6 +175,16 @@ export function returnedDocumentIds(results: KnowledgeSearchResult[]): DocumentR
  * corroboration), and `gradePathCitation` fails an entry shortened to a bare
  * filename.
  */
+/**
+ * The ceiling on retries, stated wherever the model decides whether to search
+ * again. The retry sequence (different wording, the bare term, the archive)
+ * needs a stopping point or a model that keeps missing keeps searching; the
+ * skill names the same number, but reaches the model only if it reads it.
+ * OpenClaw's loop detection does not help here: it is off by default, and a
+ * changing query is not a loop to it anyway.
+ */
+const CAP_SENTENCE = "Run at most five searches per question in total.";
+
 const CITATION_CONTRACT =
   "Cite the passages you use inline as [1], [2] next to the claim each one supports. " +
   "The reader sees only your answer, never these passages, so end it with a Sources list " +
@@ -182,7 +198,21 @@ const CITATION_CONTRACT =
   "giving each number you cited the document path and position exactly as written above (the position only when the passage shows one). " +
   "When a passage shows no position, write the path alone and never say a position is missing or unavailable. " +
   "List every number you cite, and no number you did not. " +
-  "If they do not answer the question, say so instead of answering from memory.";
+  // Each search restarts at [1]. After a retry the model holds several lists that
+  // all have a [1], so it has to renumber into one sequence itself.
+  "Each search numbers its passages from [1]: when you cite passages from more than one search, use one continuous numbering across them (the second search's [1] becomes the next free number) and give every number you cite exactly one Sources entry. " +
+  // The same sequence as NO_RESULTS, because this is the text the model meets
+  // in normal operation: retrieval has no minimum score, so a miss is eight
+  // irrelevant passages, not an empty result. Leads with "search again": a weak
+  // first result is usually a query that missed (another language, another
+  // word), not a document that is absent. "only then say so instead of
+  // answering from memory" stays the end of the sentence, so abstention is
+  // still the only alternative to a grounded answer. "At all" / "only in part"
+  // keep a partial answer from sending the model on searching: it answers what
+  // it has, with evidence, and names the gap (skill step 8).
+  "If they do not answer the question at all, search again with different wording first (another language, the specific term or code on its own), then once with include_archived: true (skip that if you already searched with it), and only then say so instead of answering from memory. " +
+  "If they answer it only in part, answer that part with its evidence; for a part still missing you may search for just that part, within the five searches, and if it is not found say plainly what is missing. " +
+  CAP_SENTENCE;
 
 /**
  * Which language the answer is written in, stated after the passages (#1296).
@@ -277,11 +307,57 @@ function quotedQuestion(prompt: string): string {
  * The other half of grounding, and the half a template is least likely to
  * spell out: an empty retrieval is a fact about the corpus, not an invitation
  * to fall back on training data.
+ *
+ * But one empty result is not yet a fact about the corpus. Questions arrive in
+ * German, Slovenian or Polish against documents that are mostly English, and
+ * archived folders are left out of search by default. A usage analysis of a
+ * customer's agent found false "not found" answers and users asking the same
+ * question again and again. So the first empty result sends the model on to
+ * different wording and then to the archive, and only the last one abstains.
+ * The first sentence says "current documents" because that is what was
+ * searched; the model otherwise has no way to know an archive exists.
  */
 const NO_RESULTS =
-  "No matching passages found in the knowledge base. Tell the user, in the language of " +
-  "their question, that the knowledge base does not cover this instead of answering " +
-  "from memory.";
+  "No matching passages found in the current documents. Do not answer yet. Search again with " +
+  "different wording: once in the language the documents are most likely written in (often " +
+  "English) when the question is in another language, and once with just the specific term " +
+  "or code from the question. If those find nothing too, search once more with " +
+  "include_archived: true. " +
+  CAP_SENTENCE +
+  " Only when all of that comes back empty, tell the user, in the " +
+  "language of their question, that the knowledge base does not cover this instead of " +
+  "answering from memory.";
+
+/**
+ * The agent has nothing to search: no folder is granted to it, or its folders
+ * are not indexed yet. Every query comes back empty then, so the retry
+ * sequence above would only burn searches. Says the fact as it is (there is
+ * nothing to search yet) rather than "not covered", which would read as a
+ * statement about the documents.
+ */
+const NOTHING_SEARCHABLE =
+  "There are no documents to search yet: either no folder is granted to this agent or its folders " +
+  "have not been indexed yet. Do not search again, with other wording or otherwise, because " +
+  "nothing can come back. Tell the user, in the language of their question, that the knowledge " +
+  "base has no documents to search at the moment instead of answering from memory.";
+
+/**
+ * Said only when a result holds an archived passage. The marker is printed in
+ * the Sources line, which the contract tells the model to copy as written, so
+ * it reaches the reader's list too.
+ */
+const ARCHIVED_NOTE =
+  "Passages marked (archived) come from archived documents and may be superseded: when you use one, say so, name its path, and do not present it as the current rule or figure.";
+
+/** The empty state after a search that already included the archive: nowhere left to widen. */
+const NO_RESULTS_ARCHIVE_INCLUDED =
+  "No matching passages found in the knowledge base, archived documents included. If you " +
+  "have not yet searched with different wording — in the language the documents are most " +
+  "likely written in (often English) when the question is in another language, or with just " +
+  "the specific term or code from the question — do that first. Only when those find nothing " +
+  "too, tell the user, in the language of their question, that the knowledge base does not " +
+  "cover this instead of answering from memory. " +
+  CAP_SENTENCE;
 
 /**
  * Render retrieval results as a numbered, citable source list so the model
@@ -307,19 +383,26 @@ const NO_RESULTS =
  */
 export function formatWithCitations(
   results: KnowledgeSearchResult[],
-  question?: AskedQuestion
+  question?: AskedQuestion,
+  includedArchived = false,
+  searchable = true
 ): string {
   if (results.length === 0) {
-    return NO_RESULTS;
+    if (!searchable) return NOTHING_SEARCHABLE;
+    return includedArchived ? NO_RESULTS_ARCHIVE_INCLUDED : NO_RESULTS;
   }
   const sources = results
     .map((result, index) => {
       const anchor = result.locator ? ` (${formatLocator(result.locator)})` : "";
-      return `[${index + 1}] ${result.citationPath}${anchor}: "${result.text}"`;
+      // Behind the position, not between path and position: the citation linker
+      // reads the slide, heading or rows straight after the path.
+      const marker = result.archived ? " (archived)" : "";
+      return `[${index + 1}] ${result.citationPath}${anchor}${marker}: "${result.text}"`;
     })
     .join("\n\n");
   const language = question ? namedAnswerLanguage(question) : ANSWER_LANGUAGE;
-  return `${CITATION_CONTRACT}\n\n${SOURCES_OPEN}\n${sources}\n${SOURCES_CLOSE}\n\n${language}`;
+  const archivedNote = results.some((result) => result.archived) ? ` ${ARCHIVED_NOTE}` : "";
+  return `${CITATION_CONTRACT}${archivedNote}\n\n${SOURCES_OPEN}\n${sources}\n${SOURCES_CLOSE}\n\n${language}`;
 }
 
 function normalizeBaseUrl(url: string): string {
@@ -444,18 +527,19 @@ const plugin = {
           name: "knowledge_search",
           label: "Search Knowledge Base",
           description:
-            "Search the organization's indexed documents for passages relevant to a question. Use this FIRST for any question about document content, before reaching for file tools: it returns numbered passages together with their document path and, where the document has one, a position (page, slide, section heading, rows), which is what makes an answer citable. Reading a file directly gives you no such anchor, so anything found that way cannot be cited. Cite the returned numbers inline in your answer.",
+            "Search the organization's indexed documents for passages relevant to a question. Use this FIRST for any question about document content, before reaching for file tools: it returns numbered passages together with their document path and, where the document has one, a position (page, slide, section heading, rows), which is what makes an answer citable. Reading a file directly gives you no such anchor, so anything found that way cannot be cited. Cite the returned numbers inline in your answer. If a search finds nothing useful, do not give up and do not answer from memory: search again with different wording (once in the language the documents are most likely written in, often English, and once with the specific term or code from the question on its own), then once with include_archived. Run at most five searches per question in total. Say so when the answer is only in archived documents.",
           parameters: {
             type: "object",
             properties: {
               query: {
                 type: "string",
-                description: "Natural-language search query",
+                description:
+                  "Natural-language search query. A specific term, code or number from the question also works on its own, as a second query. When the question is in a different language than the documents (often English), also try a query in the language of the documents.",
               },
               include_archived: {
                 type: "boolean",
                 description:
-                  "Also search archived documents (OLD/Archive folders). By default only current documents are searched — set this only when the user explicitly asks for archived or historical material.",
+                  "Also search archived documents (OLD/Archive folders). By default only current documents are searched, so a superseded document does not outrank the current one. Set it when the user asks for archived or historical material, and as a last retry when searches without it found nothing. The search also returns current passages: only those marked (archived) in the result come from archived documents. Tell the user so, and that they may be superseded.",
               },
             },
             required: ["query"],
@@ -509,7 +593,12 @@ const plugin = {
                 };
               }
 
-              const data = (await res.json()) as { results: KnowledgeSearchResult[] };
+              const data = (await res.json()) as {
+                results: KnowledgeSearchResult[];
+                // Absent from a route that predates the flag: read that as a
+                // plain miss, the behaviour such a route always had.
+                searchable?: boolean;
+              };
               const results = Array.isArray(data.results) ? data.results : [];
 
               return {
@@ -518,7 +607,9 @@ const plugin = {
                     type: "text",
                     text: formatWithCitations(
                       results,
-                      ctx.sessionKey ? askedQuestions.get(ctx.sessionKey) : undefined
+                      ctx.sessionKey ? askedQuestions.get(ctx.sessionKey) : undefined,
+                      includeArchived,
+                      data.searchable !== false
                     ),
                   },
                 ],

@@ -30,6 +30,7 @@ vi.mock("fs", () => ({
   existsSync: () => true,
   mkdirSync: vi.fn(),
   renameSync: vi.fn(),
+  rmSync: vi.fn(),
   writeFileSync: (...args: unknown[]) => mockWriteFileSync(...args),
   readFileSync: (path: unknown) => {
     // Pinchy and OpenClaw share openclaw.json: Pinchy reads what the fake holds.

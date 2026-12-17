@@ -11,6 +11,8 @@ import { getUsableDefaultProvider } from "@/lib/model-resolver/usable-default-pr
 import { type ProviderName } from "@/lib/providers";
 import { TemplateCapabilityUnavailableError } from "@/lib/model-resolver";
 import { resolveAvailableModelForTemplate } from "@/lib/model-resolver/resolve-available";
+import { resolveOrgDefaultModel } from "@/lib/model-resolver/org-default-model";
+import type { ModelCapability } from "@/lib/model-resolver/types";
 import { EMAIL_CONNECTION_TYPES } from "@/lib/integrations/oauth-providers";
 import { isMcpEnabled } from "@/lib/feature-flags";
 
@@ -46,6 +48,19 @@ export const GET = withAuth(async () => {
 
   // Determine active provider for capability-based template filtering
   const defaultProvider = (await getUsableDefaultProvider()) as ProviderName | null;
+
+  // One org-default check per capability set, not per template: most templates
+  // share a handful of sets, and each check reads the setting and validates it.
+  const orgDefaultChecks = new Map<string, Promise<boolean>>();
+  const orgDefaultServes = (capabilities: ModelCapability[]) => {
+    const key = [...capabilities].sort().join(",");
+    let check = orgDefaultChecks.get(key);
+    if (!check) {
+      check = resolveOrgDefaultModel(capabilities).then((r) => r.kind === "use");
+      orgDefaultChecks.set(key, check);
+    }
+    return check;
+  };
 
   // MCP templates are gated on the feature flag AND on a per-preset
   // connection check. When the flag is off, the entire MCP surface must be
@@ -91,7 +106,13 @@ export const GET = withAuth(async () => {
       let disabled = false;
       let disabledReason: string | undefined;
 
-      if (template.modelHint && defaultProvider) {
+      // createAgent tries the admin's org default first; a template that
+      // default can serve is creatable whatever the default provider holds.
+      if (
+        template.modelHint &&
+        defaultProvider &&
+        !(await orgDefaultServes(template.modelHint.capabilities ?? []))
+      ) {
         try {
           await resolveAvailableModelForTemplate({
             hint: template.modelHint,

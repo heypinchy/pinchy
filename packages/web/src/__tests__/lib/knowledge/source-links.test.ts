@@ -18,6 +18,7 @@
  * place that converts between the two, in both directions.
  */
 import { describe, it, expect } from "vitest";
+import { formatWithCitations } from "../../../../../plugins/pinchy-knowledge/index";
 
 import {
   remarkSourceLinks,
@@ -930,6 +931,41 @@ describe("the section an Office citation names", () => {
       expect(link.slide, text).toBe("4");
       expect(link.heading, text).toBeUndefined();
     }
+  });
+
+  it("still reads the position of an archived passage, as the tool prints it", () => {
+    // knowledge_search marks archived passages in the Sources line it hands the
+    // model, and the model copies that line into its answer. The marker has to
+    // sit behind the position, or the linker reads "(archived)" where it looks
+    // for "(slide 4)" and the jump to the cited slide is lost.
+    const cite = (path: string, locator: unknown) =>
+      formatWithCitations([
+        {
+          chunkId: "c1",
+          text: "Old.",
+          sourcePath: `/data/${path}`,
+          citationPath: path,
+          locator: locator as never,
+          docName: path,
+          archived: true,
+        },
+      ])
+        .split("\n")
+        .find((line) => line.startsWith("[1] "))!;
+
+    const slide = sections(
+      run(paragraph(`- ${cite("sales/Pitch.pptx", { kind: "slide", slide: 4 })}`))
+    );
+    expect(slide[0].slide).toBe("4");
+
+    const heading = sections(
+      run(
+        paragraph(
+          `- ${cite("quality/Handbook.docx", { kind: "heading", headings: ["Quality", "Incoming goods"] })}`
+        )
+      )
+    );
+    expect(heading[0].heading).toBe("Quality > Incoming goods");
   });
 
   it("reads the heading path a Word citation names", () => {

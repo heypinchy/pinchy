@@ -350,14 +350,14 @@ async function regenerateOpenClawConfigOnce(options: RegenerateOptions): Promise
   // `readExistingConfig` distinguishes two recoverable failure modes:
   //   - ENOENT / parse error → returns {} (cold start; we build the first config from scratch).
   //   - Persistent EACCES → throws (file exists but unreadable; race with OC's
-  //     SIGUSR1-driven 0600 rewrite and the permission watcher's 0666). We MUST NOT proceed with an
+  //     SIGUSR1-driven 0600 rewrite and the permission watcher handing it back to Pinchy). We MUST NOT proceed with an
   //     empty `existing` in that case: every `...existing.<field>` spread
   //     collapses, OC enrichments (meta, gateway.controlUi.*, non-pinchy
   //     plugins.entries, channels.telegram OC fields) get stripped, and the
   //     resulting thin payload triggers the inotify cascade documented in #314.
   //   On EACCES, give the permission watcher 300 ms and try once more; if still
   //   unreadable, skip the regenerate entirely — the next API-triggered
-  //   regenerate (or boot-inits) will heal once 0666 is restored.
+  //   regenerate (or boot-inits) will heal once Pinchy can read the file again.
   let existing: Record<string, unknown>;
   try {
     existing = readExistingConfig();
@@ -372,7 +372,7 @@ async function regenerateOpenClawConfigOnce(options: RegenerateOptions): Promise
         "[openclaw-config] regenerate skipped: openclaw.json is persistently " +
           "unreadable (EACCES) after one retry. This is the " +
           "OC-restart race documented in #314 — the next regenerate (or " +
-          "boot-inits) will heal once 0666 is restored. No write performed."
+          "boot-inits) will heal once Pinchy can read the file again. No write performed."
       );
       // Silent return: callers (POST /api/agents, POST /api/settings/*) treat this
       // as success because the file on disk is intentionally left untouched and

@@ -90,6 +90,15 @@ vi.mock("@/lib/model-resolver/resolve-available", () => ({
   resolveAvailableModelForTemplate: mockResolveAvailableModelForTemplate,
 }));
 
+const { mockResolveOrgDefaultModel } = vi.hoisted(() => ({
+  mockResolveOrgDefaultModel: vi.fn(),
+}));
+// The org-wide default model (an admin setting). Its own policy is unit-tested
+// in model-resolver/__tests__/org-default-model.test.ts; here only the wiring.
+vi.mock("@/lib/model-resolver/org-default-model", () => ({
+  resolveOrgDefaultModel: mockResolveOrgDefaultModel,
+}));
+
 vi.mock("@/lib/personality-presets", () => ({
   getPersonalityPreset: vi.fn(() => ({ greetingMessage: null, soulMd: "# SOUL.md" })),
   resolveGreetingMessage: (greeting: string | null, name: string) =>
@@ -135,6 +144,79 @@ describe("createAgent() service", () => {
       model: "anthropic/claude-haiku-4-5-20251001",
       reason: "template-hint (balanced)",
     });
+    mockResolveOrgDefaultModel.mockResolvedValue({ kind: "unset" });
+  });
+
+  // ── The org-wide default model ──────────────────────────────────────────
+
+  it("starts a new agent on the org default model when an admin chose one", async () => {
+    mockResolveOrgDefaultModel.mockResolvedValue({
+      kind: "use",
+      model: "anthropic/claude-haiku-5-5",
+    });
+
+    const result = await createAgent(
+      {
+        name: "Lab KB",
+        templateId: "knowledge-base",
+        pluginConfig: { "pinchy-files": { allowed_paths: ["/data/lab/"] } },
+      },
+      "user-1"
+    );
+
+    expect(result.ok).toBe(true);
+    if (!result.ok) throw new Error("expected success");
+    expect(insertValuesMock).toHaveBeenCalledWith(
+      expect.objectContaining({ model: "anthropic/claude-haiku-5-5" })
+    );
+    // The template's capabilities are requirements the default must meet; its
+    // tier is a preference the admin's choice overrides.
+    expect(mockResolveOrgDefaultModel).toHaveBeenCalledWith(["tools", "vision"]);
+    expect(mockResolveAvailableModelForTemplate).not.toHaveBeenCalled();
+    expect(result.audit.modelSelection).toEqual({
+      source: "org-default",
+      hint: { tier: "balanced", capabilities: ["tools", "vision"] },
+      reason: "org default anthropic/claude-haiku-5-5",
+    });
+  });
+
+  it("asks a template without a model hint for no extra capabilities", async () => {
+    mockResolveOrgDefaultModel.mockResolvedValue({ kind: "use", model: "openai/gpt-5.5-mini" });
+
+    const result = await createAgent({ name: "Plain", templateId: "custom" }, "user-1");
+
+    expect(result.ok).toBe(true);
+    expect(mockResolveOrgDefaultModel).toHaveBeenCalledWith([]);
+    expect(insertValuesMock).toHaveBeenCalledWith(
+      expect.objectContaining({ model: "openai/gpt-5.5-mini" })
+    );
+  });
+
+  it("falls back to the template pick and records why when the org default cannot serve this agent", async () => {
+    mockResolveOrgDefaultModel.mockResolvedValue({
+      kind: "skipped",
+      model: "ollama-cloud/kimi-k2.6",
+      reason: "ollama-cloud/kimi-k2.6 lacks vision, which this agent needs",
+    });
+
+    const result = await createAgent(
+      {
+        name: "Lab KB",
+        templateId: "knowledge-base",
+        pluginConfig: { "pinchy-files": { allowed_paths: ["/data/lab/"] } },
+      },
+      "user-1"
+    );
+
+    expect(result.ok).toBe(true);
+    if (!result.ok) throw new Error("expected success");
+    expect(insertValuesMock).toHaveBeenCalledWith(
+      expect.objectContaining({ model: "anthropic/claude-haiku-4-5-20251001" })
+    );
+    expect(result.audit.modelSelection.source).toBe("template-hint");
+    expect(result.audit.modelSelection.reason).toBe(
+      "template-hint (balanced); org default ollama-cloud/kimi-k2.6 skipped: ollama-cloud/kimi-k2.6 lacks vision, which this agent needs"
+    );
   });
 
   // ── The onCreated timing contract ───────────────────────────────────────

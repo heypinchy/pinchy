@@ -983,28 +983,31 @@ jobs:
             exit 1
           fi
 
-      - name: Verify OpenClaw config writable by Pinchy
+      - name: Verify OpenClaw config is Pinchy's and private
         run: |
           # OpenClaw creates openclaw.json with root-only permissions (600).
-          # Pinchy runs as non-root and needs write access for provider/agent config.
-          # start-openclaw.sh's permission watcher chmods the file to 666 on the
-          # inotify event of every OpenClaw write, including the SIGUSR1-driven internal
-          # restarts triggered when setup writes the Smithers config.
+          # Pinchy runs as uid 999 and needs write access for provider/agent config.
+          # start-openclaw.sh's permission watcher hands the file to uid 999 (mode
+          # 600) on the inotify event of every OpenClaw write, including the
+          # SIGUSR1-driven internal restarts triggered when setup writes the
+          # Smithers config. Root ignores mode bits, so that serves both sides.
+          # The file holds the gateway token: it must never be world-writable or
+          # world-readable again (it was 666 up to v0.11).
           #
-          # The state we're asserting is "eventually 666" — OpenClaw can write
-          # 600 again at any moment of an internal reload. Poll for up to 10s
-          # to ride out any restart-then-chmod cycle before declaring failure.
+          # The state we're asserting is "eventually 999 600" — OpenClaw can write
+          # root:600 again at any moment of an internal reload. Poll for up to 10s
+          # to ride out any restart-then-chown cycle before declaring failure.
           ATTEMPTS=20
-          PERMS="000"
+          STATE="unknown"
           for i in $(seq 1 $ATTEMPTS); do
-            PERMS=$(docker compose exec -T pinchy stat -c '%a' /openclaw-config/openclaw.json 2>/dev/null || echo "000")
-            if [ "$PERMS" = "666" ]; then
-              echo "Config file permissions verified ($PERMS, attempt $i)"
+            STATE=$(docker compose exec -T pinchy stat -c '%u %a' /openclaw-config/openclaw.json 2>/dev/null || echo "unknown")
+            if [ "$STATE" = "999 600" ]; then
+              echo "Config file owner and mode verified ($STATE, attempt $i)"
               exit 0
             fi
             sleep 0.5
           done
-          echo "::error::openclaw.json has permissions $PERMS (expected 666 after $ATTEMPTS attempts). Pinchy cannot write config."
+          echo "::error::openclaw.json is '$STATE' (uid mode; expected '999 600' after $ATTEMPTS attempts)."
           docker compose exec -T openclaw ls -la /root/.openclaw/openclaw.json
           exit 1
 

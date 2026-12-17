@@ -39,6 +39,8 @@ import {
   getAllSettings,
   getSettingsByPrefix,
   getSettingsByKeys,
+  getSettingIfDecryptable,
+  encryptSettingAtRest,
 } from "@/lib/settings";
 
 describe("getSetting", () => {
@@ -68,6 +70,97 @@ describe("getSetting", () => {
     const result = await getSetting("anthropic_api_key");
     expect(decrypt).toHaveBeenCalledWith("encrypted:sk-ant-secret");
     expect(result).toBe("sk-ant-secret");
+  });
+});
+
+describe("getSettingIfDecryptable", () => {
+  beforeEach(() => vi.clearAllMocks());
+
+  it("returns the decrypted value", async () => {
+    vi.mocked(db.query.settings.findFirst).mockResolvedValueOnce({
+      key: "openclaw_gateway_token",
+      value: "encrypted:tok",
+      encrypted: true,
+    });
+    expect(await getSettingIfDecryptable("openclaw_gateway_token")).toEqual({ value: "tok" });
+  });
+
+  it("returns a null value when the row is missing", async () => {
+    vi.mocked(db.query.settings.findFirst).mockResolvedValueOnce(undefined);
+    expect(await getSettingIfDecryptable("openclaw_gateway_token")).toEqual({ value: null });
+  });
+
+  it("reports a row it cannot decrypt instead of throwing", async () => {
+    const error = new Error("Unsupported state or unable to authenticate data");
+    vi.mocked(db.query.settings.findFirst).mockResolvedValueOnce({
+      key: "openclaw_gateway_token",
+      value: "iv:tag:ct",
+      encrypted: true,
+    });
+    vi.mocked(decrypt).mockImplementationOnce(() => {
+      throw error;
+    });
+    expect(await getSettingIfDecryptable("openclaw_gateway_token")).toEqual({
+      undecryptable: error,
+    });
+  });
+
+  // A pool timeout or a dropped connection says nothing about the stored
+  // value. Treating it as undecryptable would let a caller replace the value.
+  it("lets a database error through", async () => {
+    vi.mocked(db.query.settings.findFirst).mockRejectedValueOnce(new Error("ECONNRESET"));
+    await expect(getSettingIfDecryptable("openclaw_gateway_token")).rejects.toThrow("ECONNRESET");
+  });
+});
+
+describe("encryptSettingAtRest", () => {
+  beforeEach(() => vi.clearAllMocks());
+
+  function updateReturning(rows: unknown[]) {
+    const returning = vi.fn().mockResolvedValue(rows);
+    const where = vi.fn().mockReturnValue({ returning });
+    const set = vi.fn().mockReturnValue({ where });
+    vi.mocked(db).update = vi.fn().mockReturnValue({ set }) as never;
+    return { set };
+  }
+
+  it("encrypts a plaintext row and reports it", async () => {
+    vi.mocked(db.query.settings.findFirst).mockResolvedValueOnce({
+      key: "openclaw_gateway_token",
+      value: "plain-token",
+      encrypted: false,
+    });
+    const { set } = updateReturning([{ key: "openclaw_gateway_token" }]);
+
+    expect(await encryptSettingAtRest("openclaw_gateway_token")).toBe(true);
+    expect(set).toHaveBeenCalledWith({ value: "encrypted:plain-token", encrypted: true });
+  });
+
+  it("leaves a missing or already encrypted row alone", async () => {
+    const { set } = updateReturning([]);
+    vi.mocked(db.query.settings.findFirst).mockResolvedValueOnce(undefined);
+    expect(await encryptSettingAtRest("openclaw_gateway_token")).toBe(false);
+
+    vi.mocked(db.query.settings.findFirst).mockResolvedValueOnce({
+      key: "openclaw_gateway_token",
+      value: "encrypted:tok",
+      encrypted: true,
+    });
+    expect(await encryptSettingAtRest("openclaw_gateway_token")).toBe(false);
+    expect(set).not.toHaveBeenCalled();
+  });
+
+  // The update is conditioned on the plaintext it read. A write that landed in
+  // between makes it match no row, and the newer value stays.
+  it("reports false when a concurrent write changed the row first", async () => {
+    vi.mocked(db.query.settings.findFirst).mockResolvedValueOnce({
+      key: "openclaw_gateway_token",
+      value: "plain-token",
+      encrypted: false,
+    });
+    updateReturning([]);
+
+    expect(await encryptSettingAtRest("openclaw_gateway_token")).toBe(false);
   });
 });
 

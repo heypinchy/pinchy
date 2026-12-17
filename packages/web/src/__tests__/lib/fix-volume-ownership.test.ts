@@ -227,6 +227,42 @@ describe("fix-volume-ownership.sh", () => {
     expect(chownedPaths()).toBe("");
   });
 
+  // Before 0.12, openclaw.json was world-writable and OpenClaw's backups beside
+  // it (`.bak*`, `.last-good`, `.clobbered.*`) and a `.tmp` a crash left behind
+  // kept the mode they were created with. Each holds the gateway token.
+  it("closes openclaw.json and its siblings to other users", () => {
+    const files = [
+      "openclaw.json",
+      "openclaw.json.bak",
+      "openclaw.json.bak.1",
+      "openclaw.json.last-good",
+      "openclaw.json.clobbered.1700000000",
+      "openclaw.json.tmp",
+    ];
+    for (const name of files) {
+      writeFileSync(join(configDir, name), "{}\n");
+      chmodSync(join(configDir, name), 0o666);
+    }
+
+    run();
+
+    for (const name of files) {
+      expect({ name, mode: statSync(join(configDir, name)).mode & 0o777 }).toEqual({
+        name,
+        mode: 0o600,
+      });
+    }
+  });
+
+  it("leaves the mode of files outside openclaw.json* alone", () => {
+    writeFileSync(join(configDir, "pinchy-last-good-bound.json"), "{}\n");
+    chmodSync(join(configDir, "pinchy-last-good-bound.json"), 0o644);
+
+    run();
+
+    expect(statSync(join(configDir, "pinchy-last-good-bound.json")).mode & 0o777).toBe(0o644);
+  });
+
   // The Dockerfile's `mkdir -p` creates /openclaw-config as root:0755, but the
   // directory mode is not always 0755 in fresh CI volumes and uid 999 has to be
   // able to stat and enter it.

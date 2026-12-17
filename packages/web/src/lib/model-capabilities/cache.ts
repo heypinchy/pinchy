@@ -12,17 +12,26 @@ export type { ModelCapabilities } from "@/lib/model-capabilities/types";
 const state = () =>
   processWideCache<{
     cache: Map<string, ModelCapabilities> | null;
+    /**
+     * Models whose only row is one Pinchy wrote from local detection
+     * (`source: "detected"`, setOllamaLocalVisionModels). Detection proves
+     * vision and nothing else: the row's `tools` and `longContext` are
+     * placeholders, so they read as unknown, not as unsupported.
+     */
+    visionOnlyRows: Set<string>;
     warnedAboutUnloadedCache: boolean;
   }>(
     "__pinchyModelCapabilityCache",
-    () => ({ cache: null, warnedAboutUnloadedCache: false }),
-    hasFields("cache", "warnedAboutUnloadedCache")
+    () => ({ cache: null, visionOnlyRows: new Set(), warnedAboutUnloadedCache: false }),
+    hasFields("cache", "visionOnlyRows", "warnedAboutUnloadedCache")
   );
 
 export async function loadModelCapabilityCache(): Promise<void> {
   const rows = await db.select().from(models);
   const next = new Map<string, ModelCapabilities>();
+  const visionOnly = new Set<string>();
   for (const r of rows) {
+    if (r.source === "detected") visionOnly.add(`${r.provider}/${r.modelId}`);
     next.set(`${r.provider}/${r.modelId}`, {
       vision: r.vision ?? false,
       longContext: r.longContext ?? false,
@@ -31,6 +40,7 @@ export async function loadModelCapabilityCache(): Promise<void> {
   }
   const s = state();
   s.cache = next;
+  s.visionOnlyRows = visionOnly;
   s.warnedAboutUnloadedCache = false;
 }
 
@@ -80,6 +90,7 @@ export function modelCapabilityStatus(
 ): "supported" | "unsupported" | "unknown" {
   const caps = getModelCapabilities(qualifiedModelId);
   if (!caps) return "unknown";
+  if (cap !== "vision" && state().visionOnlyRows.has(qualifiedModelId)) return "unknown";
   const supported = (() => {
     switch (cap) {
       case "vision":

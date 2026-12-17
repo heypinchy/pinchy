@@ -966,9 +966,10 @@ export type AuditLogEntry =
         queryHash: string;
         resultCount: number;
         returnedDocumentIds: EntityRef[];
-        // Present (as true) only when the caller opted into searching
-        // archived documents — the audit trail must show when an answer drew
-        // on OLD/-style archive material (#858). Absent on default queries.
+        // Present (as true) on every search that included the archive, whether
+        // the user asked for it or the agent retried there: it records what was
+        // searched, not what the answer used, since such a search also returns
+        // current passages (#858). Absent on default queries.
         includeArchived?: true;
         reason?: string;
       };

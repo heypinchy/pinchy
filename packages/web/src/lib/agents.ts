@@ -36,6 +36,7 @@ import { getOpenClawClient } from "@/server/openclaw-client";
 import { type ProviderName } from "@/lib/providers";
 import { BALANCED_ANCHORS } from "@/lib/provider-model-constants";
 import { getDefaultModel } from "@/lib/provider-models";
+import { resolveOrgDefaultModel } from "@/lib/model-resolver/org-default-model";
 import { TemplateCapabilityUnavailableError } from "@/lib/model-resolver";
 import { resolveAvailableModelForTemplate } from "@/lib/model-resolver/resolve-available";
 import type { ModelCapability, ModelHint } from "@/lib/model-resolver/types";
@@ -225,7 +226,7 @@ export interface AutoConfiguredConnection {
 export type CreateAgentAuditInfo = {
   templateSkills: string[];
   modelSelection: {
-    source: "template-hint" | "provider-default";
+    source: "org-default" | "template-hint" | "provider-default";
     hint: ModelHint | null;
     reason: string;
   };
@@ -485,15 +486,22 @@ export async function createAgent(
   // Resolve personality preset from template
   const preset = getPersonalityPreset(template.defaultPersonality);
 
-  // Determine model: use template-aware resolver when modelHint is present,
-  // fall back to provider default for templates without a hint (e.g. "custom").
+  // Determine model. An org default an admin chose wins when it can serve this
+  // template (its capabilities are requirements, its tier only a preference).
+  // Otherwise: the template-aware resolver when modelHint is present, the
+  // provider default for templates without a hint (e.g. "custom").
+  const orgDefault = await resolveOrgDefaultModel(template.modelHint?.capabilities ?? []);
   const defaultProvider = (await getUsableDefaultProvider()) as ProviderName | null;
 
   let model: string;
-  let modelSelectionSource: "template-hint" | "provider-default" = "provider-default";
+  let modelSelectionSource: CreateAgentAuditInfo["modelSelection"]["source"] = "provider-default";
   let modelSelectionReason: string;
 
-  if (template.modelHint && defaultProvider) {
+  if (orgDefault.kind === "use") {
+    model = orgDefault.model;
+    modelSelectionSource = "org-default";
+    modelSelectionReason = `org default ${orgDefault.model}`;
+  } else if (template.modelHint && defaultProvider) {
     try {
       const resolved = await resolveAvailableModelForTemplate({
         hint: template.modelHint,
@@ -528,6 +536,10 @@ export async function createAgent(
   } else {
     model = defaultProvider ? await getDefaultModel(defaultProvider) : BALANCED_ANCHORS.anthropic;
     modelSelectionReason = `provider-default (${defaultProvider ?? "anthropic fallback"})`;
+  }
+
+  if (orgDefault.kind === "skipped") {
+    modelSelectionReason += `; org default ${orgDefault.model} skipped: ${orgDefault.reason}`;
   }
 
   const mergedAllowedTools = [
