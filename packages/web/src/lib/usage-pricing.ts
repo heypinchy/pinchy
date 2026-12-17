@@ -18,7 +18,12 @@ export async function tryModelPricing(model: string): Promise<ModelPricing | nul
   try {
     return await getModelPricing(getOpenClawClient(), model);
   } catch (err) {
-    console.error("[usage] could not price", model, errorLine(err));
+    console.warn(
+      "[usage] no price for",
+      model,
+      "- recording tokens without a cost:",
+      errorLine(err)
+    );
     return null;
   }
 }
