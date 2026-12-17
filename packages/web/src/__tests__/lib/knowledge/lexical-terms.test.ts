@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest";
 import {
   LEXICAL_COMMON_TERM_DF,
   LEXICAL_RELATIVE_CUTOFF,
+  commonTermsFallback,
   planLexicalTerms,
 } from "@/lib/knowledge/lexical-terms";
 
@@ -124,5 +125,37 @@ describe("planLexicalTerms", () => {
     // bring in a chunk of its own either.
     expect(plan.get("2")!.generatesCandidates).toBe(false);
     expect(plan.get("2")!.isCode).toBe(false);
+  });
+});
+
+describe("commonTermsFallback", () => {
+  it("matches every common word of a question when none of its words is rare enough to weigh", () => {
+    expect(
+      commonTermsFallback(
+        [
+          { lexeme: "vacation", df: LEXICAL_COMMON_TERM_DF },
+          { lexeme: "policy", df: LEXICAL_COMMON_TERM_DF + 1 },
+          // A word no chunk contains would make the AND match nothing.
+          { lexeme: "vacaton", df: 0 },
+        ],
+        LEXICAL_COMMON_TERM_DF
+      )
+    ).toEqual(["vacation", "policy"]);
+  });
+
+  it("stays out of the way when a word of the question is rare enough to weigh", () => {
+    expect(
+      commonTermsFallback(
+        [
+          { lexeme: "policy", df: LEXICAL_COMMON_TERM_DF },
+          { lexeme: "sabbatical", df: LEXICAL_COMMON_TERM_DF - 1 },
+        ],
+        LEXICAL_COMMON_TERM_DF
+      )
+    ).toEqual([]);
+  });
+
+  it("finds nothing to match when no chunk contains any word of the question", () => {
+    expect(commonTermsFallback([{ lexeme: "vacaton", df: 0 }], LEXICAL_COMMON_TERM_DF)).toEqual([]);
   });
 });

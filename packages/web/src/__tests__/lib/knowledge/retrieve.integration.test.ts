@@ -811,6 +811,45 @@ describe("the lexical arm", () => {
     expect(byType.map((r) => r.chunkId)).toContain(inspection.chunkId);
   });
 
+  it("finds a short question made only of common words by the chunk that holds all of them", async () => {
+    await seedVectorNeighbours(2);
+    // With the bar for "too common to weigh" set at 3 chunks, both words are
+    // common here, the way "vacation" and "policy" are in a corpus of
+    // thousands of chunks.
+    const halfMatches: string[] = [];
+    for (let i = 0; i < 3; i++) {
+      for (const [word, axis] of [
+        ["Alpha", 300],
+        ["Beta", 310],
+      ] as const) {
+        const { chunkId } = await seedChunk({
+          sourcePath: `/data/${word.toLowerCase()}-${i}.md`,
+          text: `${word} note ${i}.`,
+          embedding: oneHot(axis + i),
+        });
+        halfMatches.push(chunkId);
+      }
+    }
+    const both = await seedChunk({
+      sourcePath: "/data/handbook.md",
+      text: "Alpha and beta, side by side.",
+      embedding: oneHot(200),
+    });
+
+    const { deps } = fakeDeps();
+    const ids = (
+      await retrieve(ORG_ID, ["/data"], "alpha beta", deps, {
+        candidateK: 2,
+        k: 8,
+        commonTermDf: 3,
+      })
+    ).map((r) => r.chunkId);
+
+    expect(ids).toContain(both.chunkId);
+    // All of them, not any: a chunk with one common word is no lexical hit.
+    for (const half of halfMatches) expect(ids).not.toContain(half);
+  });
+
   it("matches a code written without its hyphen to the hyphenated code in the text", async () => {
     await seedVectorNeighbours(2);
     const datasheet = await seedChunk({

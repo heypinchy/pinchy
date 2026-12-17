@@ -30,6 +30,7 @@ import { db } from "@/db";
 import {
   LEXICAL_COMMON_TERM_DF,
   LEXICAL_RELATIVE_CUTOFF,
+  commonTermsFallback,
   planLexicalTerms,
   type PlannedLexicalTerm,
 } from "./lexical-terms";
@@ -61,6 +62,12 @@ export interface RetrieveOptions {
   candidateK?: number;
   /** RRF smoothing constant. */
   rrfK?: number;
+  /**
+   * A query term found in at least this many chunks is too common to weigh
+   * (see LEXICAL_COMMON_TERM_DF, the default). Lowered in tests, so a handful
+   * of chunks can stand in for a corpus where a word is in thousands.
+   */
+  commonTermDf?: number;
   /**
    * Also search `archived` documents (OLD/-style folders, archive-paths.ts).
    * Default retrieval excludes them: an archived quality binder answering an
@@ -197,11 +204,19 @@ export async function retrieve(
     // are found. SET LOCAL scopes the setting to this transaction only.
     await tx.execute(sql`SET LOCAL hnsw.iterative_scan = 'relaxed_order'`);
 
-    const terms = await planQueryTerms(tx, query, orgId, baseFilter);
+    const { terms, commonTerms } = await planQueryTerms(
+      tx,
+      query,
+      orgId,
+      baseFilter,
+      opts.commonTermDf ?? LEXICAL_COMMON_TERM_DF
+    );
     const ftsArm =
-      terms.length === 0
-        ? sql`SELECT NULL::text AS chunk_id, NULL::bigint AS rank WHERE false`
-        : lexicalArm(terms, baseFilter, candidateK, queryVectorLiteral);
+      terms.length > 0
+        ? lexicalArm(terms, baseFilter, candidateK, queryVectorLiteral)
+        : commonTerms.length > 0
+          ? commonTermsArm(commonTerms, baseFilter, candidateK, queryVectorLiteral)
+          : sql`SELECT NULL::text AS chunk_id, NULL::bigint AS rank WHERE false`;
 
     const rows = await tx.execute<RetrieveRow>(sql`
       WITH vector_arm AS (
@@ -295,8 +310,9 @@ async function planQueryTerms(
   tx: Tx,
   query: string,
   orgId: string,
-  baseFilter: SQL
-): Promise<PlannedLexicalTerm[]> {
+  baseFilter: SQL,
+  commonTermDf: number
+): Promise<{ terms: PlannedLexicalTerm[]; commonTerms: string[] }> {
   const rows = await tx.execute<LexicalTermRow>(sql`
     WITH lexemes AS (
       SELECT DISTINCT lex
@@ -315,17 +331,55 @@ async function planQueryTerms(
               FROM kb_chunks c
               JOIN kb_documents d ON d.id = c.document_id
               WHERE ${baseFilter} AND (c.tsv @@ q.tq OR ${CHUNK_PATH_TSVECTOR} @@ q.tq)
-              LIMIT ${LEXICAL_COMMON_TERM_DF}
+              LIMIT ${commonTermDf}
             ) matching)::int AS df,
            (SELECT count(*) FROM kb_chunks WHERE org_id = ${orgId})::int AS n
     FROM lexemes l
     CROSS JOIN LATERAL (SELECT ${lexemeQuery(sql`l.lex`)} AS tq) q
   `);
-  if (rows.length === 0) return [];
-  return planLexicalTerms(
-    rows.map((r) => ({ lexeme: r.lexeme, df: Number(r.df) })),
-    Number(rows[0].n)
-  );
+  if (rows.length === 0) return { terms: [], commonTerms: [] };
+  const frequencies = rows.map((r) => ({ lexeme: r.lexeme, df: Number(r.df) }));
+  return {
+    terms: planLexicalTerms(frequencies, Number(rows[0].n), commonTermDf),
+    commonTerms: commonTermsFallback(frequencies, commonTermDf),
+  };
+}
+
+/**
+ * The lexical arm for a question whose words are all too common to weigh
+ * (commonTermsFallback): the chunks holding every one of them in their text,
+ * ranked by ts_rank, nearest the query vector first on a tie. Only the text
+ * counts here; an AND across text and path has no index to use.
+ *
+ * Words this common can still be in tens of thousands of chunks together,
+ * and every one of them is scored: about 350 ms for 50,000 matches in a
+ * synthetic measurement. It only runs when no word of the question is rare
+ * enough for the weighted arm, and a question that short is rare too.
+ */
+function commonTermsArm(
+  lexemes: string[],
+  baseFilter: SQL,
+  candidateK: number,
+  queryVectorLiteral: string
+): SQL {
+  return sql`
+    WITH all_terms AS (
+      SELECT string_agg('(' || ${lexemeQuery(sql`t.lex`)}::text || ')', ' & ')::tsquery AS tq
+      FROM jsonb_array_elements_text(${JSON.stringify(lexemes)}::jsonb) AS t(lex)
+    ),
+    scored AS (
+      SELECT c.id AS chunk_id, ts_rank(c.tsv, q.tq) AS score,
+             c.embedding <=> ${queryVectorLiteral}::vector AS dist
+      FROM kb_chunks c
+      JOIN kb_documents d ON d.id = c.document_id
+      CROSS JOIN all_terms q
+      WHERE ${baseFilter} AND c.tsv @@ q.tq
+    )
+    SELECT chunk_id, RANK() OVER (ORDER BY score DESC) AS rank
+    FROM scored
+    ORDER BY score DESC, dist, chunk_id
+    LIMIT ${candidateK}
+  `;
 }
 
 /**

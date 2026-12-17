@@ -74,9 +74,13 @@ export interface PlannedLexicalTerm {
  * and terms too common to be useful, are dropped; an empty result means the
  * lexical arm has nothing to contribute and only the vector arm ranks.
  */
-export function planLexicalTerms(terms: LexicalTermFrequency[], n: number): PlannedLexicalTerm[] {
+export function planLexicalTerms(
+  terms: LexicalTermFrequency[],
+  n: number,
+  commonTermDf: number = LEXICAL_COMMON_TERM_DF
+): PlannedLexicalTerm[] {
   const weighted = terms
-    .filter((t) => t.df > 0 && t.df < LEXICAL_COMMON_TERM_DF)
+    .filter((t) => t.df > 0 && t.df < commonTermDf)
     .map((t) => ({
       lexeme: t.lexeme,
       idf: Math.log(1 + (Math.max(n, t.df) - t.df + 0.5) / (t.df + 0.5)),
@@ -101,4 +105,23 @@ export function planLexicalTerms(terms: LexicalTermFrequency[], n: number): Plan
     const generatesCandidates = !tail.has(t.lexeme);
     return { ...t, generatesCandidates, isCode: generatesCandidates && /[0-9]/.test(t.lexeme) };
   });
+}
+
+/**
+ * The words to match all together when every word of the question is too
+ * common to weigh: "vacation policy" in a corpus where both are in thousands
+ * of chunks. planLexicalTerms drops them all, and without this the lexical arm
+ * would have nothing to say about the chunk that holds both. Matching them
+ * together (AND) is selective where matching any (OR) would flood.
+ *
+ * Empty when some word is rare enough to weigh, so the weighted search runs
+ * instead, and when no chunk contains any of them. A word no chunk contains
+ * is left out: it would make the AND match nothing.
+ */
+export function commonTermsFallback(
+  terms: LexicalTermFrequency[],
+  commonTermDf: number = LEXICAL_COMMON_TERM_DF
+): string[] {
+  if (terms.some((t) => t.df > 0 && t.df < commonTermDf)) return [];
+  return terms.filter((t) => t.df >= commonTermDf).map((t) => t.lexeme);
 }
