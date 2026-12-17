@@ -70,6 +70,13 @@ vi.mock("@/lib/model-resolver/resolve-available", () => ({
     resolveAvailableModelForTemplateMock(...args),
 }));
 
+// ── Mock the org-wide default model (admin setting) ─────────────────────────
+// Its policy is unit-tested in model-resolver/__tests__/org-default-model.test.ts.
+const resolveOrgDefaultModelMock = vi.fn().mockResolvedValue({ kind: "unset" });
+vi.mock("@/lib/model-resolver/org-default-model", () => ({
+  resolveOrgDefaultModel: (...args: unknown[]) => resolveOrgDefaultModelMock(...args),
+}));
+
 // ── Mock @/lib/providers ─────────────────────────────────────────────────────
 vi.mock("@/lib/providers", () => ({
   PROVIDERS: {
@@ -424,6 +431,49 @@ describe("createSmithersAgent", () => {
 describe("seedPersonalAgent", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    resolveOrgDefaultModelMock.mockResolvedValue({ kind: "unset" });
+  });
+
+  it("starts the personal Smithers on the org default model when an admin chose one", async () => {
+    findFirstMock.mockResolvedValue(undefined);
+    getSettingMock.mockResolvedValue("anthropic");
+    resolveOrgDefaultModelMock.mockResolvedValue({
+      kind: "use",
+      model: "anthropic/claude-haiku-5-5",
+    });
+    returningMock.mockResolvedValue([{ id: "agent-9", ownerId: "user-1", isPersonal: true }]);
+
+    const { seedPersonalAgent, SMITHERS_MODEL_HINT } = await import("@/lib/personal-agent");
+    await seedPersonalAgent("user-1");
+
+    expect(resolveOrgDefaultModelMock).toHaveBeenCalledWith(SMITHERS_MODEL_HINT.capabilities);
+    expect(resolveAvailableModelForTemplateMock).not.toHaveBeenCalled();
+    expect(valuesMock).toHaveBeenCalledWith(
+      expect.objectContaining({ model: "anthropic/claude-haiku-5-5" })
+    );
+  });
+
+  it("falls back to the per-template pick when the org default cannot serve Smithers", async () => {
+    findFirstMock.mockResolvedValue(undefined);
+    getSettingMock.mockResolvedValue("anthropic");
+    resolveOrgDefaultModelMock.mockResolvedValue({
+      kind: "skipped",
+      model: "openai/gpt-5.5",
+      reason: "Model openai/gpt-5.5 is not available — its provider is not configured",
+    });
+    resolveAvailableModelForTemplateMock.mockResolvedValue({
+      model: "anthropic/claude-sonnet-5",
+      reason: "stub",
+      fallbackUsed: false,
+    });
+    returningMock.mockResolvedValue([{ id: "agent-10", ownerId: "user-1", isPersonal: true }]);
+
+    const { seedPersonalAgent } = await import("@/lib/personal-agent");
+    await seedPersonalAgent("user-1");
+
+    expect(valuesMock).toHaveBeenCalledWith(
+      expect.objectContaining({ model: "anthropic/claude-sonnet-5" })
+    );
   });
 
   it("creates agent with ownerId and isPersonal = true", async () => {

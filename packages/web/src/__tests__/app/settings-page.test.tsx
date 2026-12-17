@@ -95,6 +95,12 @@ vi.mock("@/components/knowledge-index-schedule-settings", () => ({
   ),
 }));
 
+vi.mock("@/components/default-agent-model-settings", () => ({
+  DefaultAgentModelSettings: () => (
+    <div data-testid="mock-default-agent-model-settings">Default model for new agents</div>
+  ),
+}));
+
 vi.mock("@/components/email-delivery-settings", () => ({
   EmailDeliverySettings: () => <div data-testid="mock-email-delivery-settings">Email delivery</div>,
 }));
@@ -285,6 +291,15 @@ describe("Settings Page", () => {
       await userEvent.click(await screen.findByRole("tab", { name: "Organization" }));
 
       expect(screen.getByTestId("mock-email-delivery-settings")).toBeInTheDocument();
+    });
+
+    it("puts the default model for new agents in the AI Provider tab", async () => {
+      setupAdminFetchMocks();
+      vi.mocked(useSearchParams).mockReturnValue(readonlySearchParams("tab=provider"));
+
+      render(<SettingsPage isAdmin={isCurrentTestAdmin} />);
+
+      expect(await screen.findByTestId("mock-default-agent-model-settings")).toBeInTheDocument();
     });
 
     it("should render AI Provider, Users, Context, and Profile tabs", async () => {
@@ -604,6 +619,7 @@ describe("Settings Page", () => {
 
       expect(screen.queryByTestId("mock-member-access-settings")).not.toBeInTheDocument();
       expect(screen.queryByTestId("mock-email-delivery-settings")).not.toBeInTheDocument();
+      expect(screen.queryByTestId("mock-default-agent-model-settings")).not.toBeInTheDocument();
     });
 
     it("should show Context and Profile tabs but not Provider or Users", () => {

@@ -9,6 +9,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { cn } from "@/lib/utils";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { ProviderKeyForm } from "@/components/provider-key-form";
+import { DefaultAgentModelSettings } from "@/components/default-agent-model-settings";
 import { SettingsUsers } from "@/components/settings-users";
 import { SettingsContext } from "@/components/settings-context";
 import { SettingsProfile } from "@/components/settings-profile";
@@ -359,6 +360,7 @@ export function SettingsPageContent({
                       )}
                     </CardContent>
                   </Card>
+                  <DefaultAgentModelSettings />
                 </div>
               </TabsContent>
             )}
