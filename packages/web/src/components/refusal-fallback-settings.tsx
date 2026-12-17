@@ -35,7 +35,17 @@ interface ProviderModels {
  * another provider to cross to, and starts off: data residency is the admin's
  * call, never a side effect of naming a fallback.
  */
-export function RefusalFallbackSettings() {
+interface RefusalFallbackSettingsProps {
+  /**
+   * Changes whenever a provider was added, removed or changed elsewhere on the
+   * page. Both things this card says depend on the providers: whether the
+   * saved model can still run, and whether there is another provider to
+   * cross to. So it reads again, and keeps what it shows meanwhile.
+   */
+  refreshKey?: number;
+}
+
+export function RefusalFallbackSettings({ refreshKey }: RefusalFallbackSettingsProps = {}) {
   const [state, setState] = useState<RefusalFallbackState | null>(null);
   const [providers, setProviders] = useState<ProviderModels[]>([]);
   const [loadFailed, setLoadFailed] = useState(false);
@@ -58,7 +68,7 @@ export function RefusalFallbackSettings() {
         if (!controller.signal.aborted) setLoadFailed(true);
       });
     return () => controller.abort();
-  }, []);
+  }, [refreshKey]);
 
   const { data: capabilities } = useModelCapabilities();
   // Same filtering as the per-agent picker: a tool-blocked model is shown but
@@ -87,7 +97,7 @@ export function RefusalFallbackSettings() {
         <CardTitle>When the provider refuses</CardTitle>
       </CardHeader>
       <CardContent className="space-y-4">
-        {loadFailed ? (
+        {loadFailed && !state ? (
           <p role="alert" className="text-sm text-destructive">
             We couldn&apos;t load the fallback model. Reload the page to try again.
           </p>

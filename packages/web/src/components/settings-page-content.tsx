@@ -137,6 +137,8 @@ export function SettingsPageContent({
   // Bumped when the org timezone is saved, so the nightly-reindex card re-reads
   // the times it shows in that zone.
   const [timezoneVersion, setTimezoneVersion] = useState(0);
+  // Bumped when the provider form saved: the refusal fallback card reads again.
+  const [providerVersion, setProviderVersion] = useState(0);
 
   const [providerDirty, setProviderDirty] = useState(false);
   const [contextDirty, setContextDirty] = useState(false);
@@ -350,7 +352,10 @@ export function SettingsPageContent({
                         </p>
                       ) : (
                         <ProviderKeyForm
-                          onSuccess={() => void fetchStatus()}
+                          onSuccess={() => {
+                            void fetchStatus();
+                            setProviderVersion((v) => v + 1);
+                          }}
                           submitLabel="Save"
                           configuredProviders={status?.providers}
                           defaultProvider={status?.defaultProvider}
@@ -360,7 +365,7 @@ export function SettingsPageContent({
                       )}
                     </CardContent>
                   </Card>
-                  <RefusalFallbackSettings />
+                  <RefusalFallbackSettings refreshKey={providerVersion} />
                 </div>
               </TabsContent>
             )}

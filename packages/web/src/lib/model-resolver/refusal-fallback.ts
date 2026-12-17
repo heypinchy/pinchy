@@ -49,8 +49,9 @@ export function providerOfModelRef(ref: string): string | null {
  * `turnModel` is the model the turn actually ran on (an image turn may already
  * run on a vision fallback, not the agent's model). The catalog and blocklist
  * were checked when the admin saved the setting
- * (/api/settings/providers/refusal-fallback); a provider removed since then
- * makes the second attempt fail like any unavailable model would.
+ * (/api/settings/providers/refusal-fallback), and the caller checks them again
+ * per turn: a fallback whose provider was removed since, or that a blocklist
+ * rule now rejects, is skipped, and the user sees the refusal.
  */
 export function resolveRefusalFallback(params: {
   turnModel: string;

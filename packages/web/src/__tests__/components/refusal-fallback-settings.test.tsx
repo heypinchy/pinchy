@@ -186,6 +186,27 @@ describe("RefusalFallbackSettings", () => {
     expect(await screen.findByRole("alert")).toHaveTextContent("Model x is blocked for tool use");
   });
 
+  // A provider added or removed in the form above on the same tab changes
+  // what this card can say: whether the saved model still has a provider, and
+  // whether there is another provider to cross to. The page bumps refreshKey.
+  it("reads again when a provider was added or removed on the page", async () => {
+    mockLoad(sonnet, [anthropic]);
+    const { rerender } = render(<RefusalFallbackSettings refreshKey={0} />);
+    await screen.findByRole("combobox", { name: "Fallback model" });
+    expect(screen.queryByRole("checkbox")).not.toBeInTheDocument();
+
+    mockLoad({ ...sonnet, problem: "Model anthropic/claude-sonnet-5 is not available." }, [
+      anthropic,
+      openai,
+    ]);
+    rerender(<RefusalFallbackSettings refreshKey={1} />);
+
+    // The card keeps what it shows while it reads again.
+    expect(screen.queryByText("Loading...")).not.toBeInTheDocument();
+    expect(await screen.findByRole("alert")).toHaveTextContent(/not available/);
+    expect(screen.getByRole("checkbox", { name: /other providers/i })).toBeInTheDocument();
+  });
+
   it("says so when the settings cannot be loaded", async () => {
     apiGetMock.mockRejectedValue(new Error("offline"));
     render(<RefusalFallbackSettings />);

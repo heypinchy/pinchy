@@ -96,8 +96,10 @@ vi.mock("@/components/knowledge-index-schedule-settings", () => ({
 }));
 
 vi.mock("@/components/refusal-fallback-settings", () => ({
-  RefusalFallbackSettings: () => (
-    <div data-testid="mock-refusal-fallback-settings">When the provider refuses</div>
+  RefusalFallbackSettings: ({ refreshKey }: { refreshKey?: number }) => (
+    <div data-testid="mock-refusal-fallback-settings" data-refresh-key={refreshKey}>
+      When the provider refuses
+    </div>
   ),
 }));
 
@@ -445,6 +447,29 @@ describe("Settings Page", () => {
         expect(providerLoads()).toBe(before + 1);
       });
     });
+  });
+
+  // A provider added or removed in the form changes what the refusal fallback
+  // card can say (is the saved model still usable, is there another provider
+  // to cross to), so it reads again.
+  it("has the refusal fallback card reload after the provider form saved", async () => {
+    setupAdminFetchMocks();
+
+    render(<SettingsPage isAdmin={isCurrentTestAdmin} />);
+    await waitFor(() => {
+      expect(screen.getByTestId("mock-provider-form")).toBeInTheDocument();
+    });
+    const before = screen
+      .getByTestId("mock-refusal-fallback-settings")
+      .getAttribute("data-refresh-key");
+
+    act(() => capturedProviderProps.onSuccess!());
+
+    await waitFor(() =>
+      expect(
+        screen.getByTestId("mock-refusal-fallback-settings").getAttribute("data-refresh-key")
+      ).not.toBe(before)
+    );
   });
 
   describe("enterprise activation", () => {
