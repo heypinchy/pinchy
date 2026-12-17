@@ -98,10 +98,10 @@ export function createAgentReadinessGate(
 /**
  * Removes a finished inbox run's session, transcript included.
  *
- * Its usage is recorded first: the usage poller is the only other place an
- * inbox run's tokens are counted, and it cannot read a session that is gone.
- * When that recording fails, the session stays (the poller retries it) and the
- * call throws, so the run adapter logs it.
+ * Its usage is recorded first: once the session is gone, nothing can count its
+ * tokens. When that recording fails, the session stays and the call throws;
+ * the backlog sweep (`retire-inbox-backlog`) tries it again. The usage poller
+ * may count a live one meanwhile, but it does not list archived sessions.
  */
 export async function retireInboxRun(
   client: OpenClawClient,
@@ -121,9 +121,16 @@ export async function retireInboxRun(
     ...(run.sessionId ? { sessionId: run.sessionId } : {}),
   });
   if (recorded === null) {
-    throw new Error("its usage could not be recorded; keeping it for the usage poller");
+    throw new Error("its usage could not be recorded; keeping it to try again");
   }
-  await client.sessions.delete(run.sessionKey, { deleteTranscript: true });
+  // `expectedSessionId` is in the gateway's `sessions.delete` schema but not
+  // in openclaw-node's options type: a new session under the same key since
+  // the usage was read had its usage not recorded, so it must not go.
+  const options: { deleteTranscript: boolean; expectedSessionId?: string } = {
+    deleteTranscript: true,
+    ...(run.sessionId ? { expectedSessionId: run.sessionId } : {}),
+  };
+  await client.sessions.delete(run.sessionKey, options);
 }
 
 /** Everything {@link import("@/lib/email-workflows/sweep").runReconciliationSweep} needs to run for real. */

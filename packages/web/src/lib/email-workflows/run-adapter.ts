@@ -52,9 +52,12 @@ export interface OpenClawRunAgentDeps {
    */
   isBudgetBlocked: (agentId: string) => Promise<boolean>;
   /**
-   * Removes the run's session once the run is over: it produced a report or
-   * failed for good. Not called for a deferred run, which may run again in the
-   * same session. Pinchy keeps interactive sessions forever
+   * Removes the run's session once the run is over: it produced a report,
+   * failed, or was stopped by the budget gate mid-turn. That deferral's retry
+   * runs under a new ledger row, so in a new session: this one would be left
+   * behind. Not called for a timed-out run (chat.abort can answer before the
+   * run's trajectory is flushed, so its usage is not readable yet): the
+   * backlog sweep removes that session once the ledger row is final. Pinchy keeps interactive sessions forever
    * (`session.maintenance.preserveRecent`) and OpenClaw's maintenance only
    * treats cron, hook, sub-agent and heartbeat keys as disposable, so without
    * this every processed email would leave a session behind. A failure here is
@@ -103,13 +106,11 @@ export function createOpenClawRunAgent(deps: OpenClawRunAgentDeps): RunAgent {
       // The runtime gate refuses a turn as an error chunk or as replacement
       // text with no report — neither names the budget in a form worth
       // parsing. Asking the budget again is the reliable reading.
-      if (!(err instanceof RunDeferredError) && (await budgetBlocks(deps, workflow.agentId))) {
-        throw budgetDeferral(workflow.agentId);
-      }
-      if (!(err instanceof RunDeferredError)) {
+      const blocked = await budgetBlocks(deps, workflow.agentId);
+      if (!(err instanceof RunTimedOutError)) {
         await retire(deps, workflow.agentId, sessionKey);
       }
-      throw err;
+      throw blocked ? budgetDeferral(workflow.agentId) : err;
     }
     await retire(deps, workflow.agentId, sessionKey);
     return result;
@@ -228,6 +229,9 @@ Reply with ONLY the fenced \`\`\`json report block — no other text.`;
 /** Sentinel so the watchdog is distinguishable from stream errors. */
 class TurnTimeout extends Error {}
 
+/** A turn the watchdog aborted; its session is left for the backlog sweep. */
+class RunTimedOutError extends Error {}
+
 /**
  * Drain one chat turn: accumulate text, capture the runId, remember a terminal
  * error chunk. The stream is consumed to completion (`done` also follows
@@ -270,7 +274,7 @@ async function collectTurn(
       } catch {
         // Best-effort: the run may already be gone.
       }
-      throw new Error(`inbox run timed out after ${run.timeoutMs} ms`);
+      throw new RunTimedOutError(`inbox run timed out after ${run.timeoutMs} ms`);
     }
     throw err;
   } finally {

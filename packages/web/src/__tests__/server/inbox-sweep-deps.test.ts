@@ -233,9 +233,22 @@ describe("retireInboxRun", () => {
     );
   });
 
+  it("deletes only the session it read the usage of", async () => {
+    // A session id that changed in between is a new session under the same
+    // key: its usage was not recorded, so it must not go.
+    mockRecordUsage.mockResolvedValue(1);
+    const client = sessionsClient();
+
+    await retireInboxRun(client, { ...run, sessionId: "s-archived" });
+
+    expect(client.sessions.delete).toHaveBeenCalledWith(run.sessionKey, {
+      deleteTranscript: true,
+      expectedSessionId: "s-archived",
+    });
+  });
+
   it("records the run's usage, then deletes the session and its transcript", async () => {
-    // The usage poller is the only other place an inbox run's tokens are
-    // counted, and it cannot see a session that is gone: record first.
+    // Once the session is gone nothing can count its tokens: record first.
     const order: string[] = [];
     mockRecordUsage.mockImplementation(async () => {
       order.push("record");

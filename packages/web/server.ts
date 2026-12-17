@@ -54,7 +54,10 @@ import { regenerateOpenClawConfig } from "./src/lib/openclaw-config";
 import { regenerateOnConnect } from "./src/server/openclaw-connect-regenerate";
 import { syncTelegramAllowStoresOnConnect } from "./src/server/telegram-allow-store-on-connect";
 import { restoreArchivedChatsOnConnect } from "./src/server/restore-archived-chats";
-import { retireInboxBacklogOnConnect } from "./src/server/retire-inbox-backlog";
+import {
+  retireInboxBacklogOnConnect,
+  stopInboxBacklogRetry,
+} from "./src/server/retire-inbox-backlog";
 import { openClawClientOptions } from "./src/server/openclaw-client-options";
 import { SERVER_WS_MAX_PAYLOAD_BYTES } from "./src/lib/limits";
 import {
@@ -524,6 +527,7 @@ const startup = app.prepare().then(async () => {
       stopKbIndexScheduler: () => stopKbIndexScheduler(),
       stopKbIndexWorker: () => stopKbIndexWorker(),
       stopUsagePoller: () => stopUsagePoller(),
+      stopInboxBacklogRetry: () => stopInboxBacklogRetry(),
       stopMemoryAuditWatcher: () =>
         stopMemoryAuditWatcher ? stopMemoryAuditWatcher() : Promise.resolve(),
       getOpenclawClient: () => openclawClient,

@@ -393,7 +393,10 @@ describe("createOpenClawRunAgent — retiring the run session", () => {
     expect(retireSession).toHaveBeenCalledExactlyOnceWith({ agentId: "agent-1", sessionKey });
   });
 
-  it("keeps the session of a deferred run, which may run again in it", async () => {
+  // A run the budget gate stopped mid-turn keeps its ledger row `processing`;
+  // the reconciliation sweep later deletes and re-claims it, so the retry runs
+  // under a new ledger id, in a new session. This one would be orphaned.
+  it("retires the session of a run the budget gate stopped mid-turn, and still defers it", async () => {
     const client = makeClient();
     client.chat.mockReturnValue(
       stream(
@@ -411,7 +414,37 @@ describe("createOpenClawRunAgent — retiring the run session", () => {
         ledgerId: "ledger-5",
       })
     ).rejects.toBeInstanceOf(RunDeferredError);
-    expect(retireSession).not.toHaveBeenCalled();
+    expect(retireSession).toHaveBeenCalledExactlyOnceWith({ agentId: "agent-1", sessionKey });
+  });
+
+  // chat.abort can answer before OpenClaw has flushed the run's trajectory, so
+  // reading its usage right away could miss turns. The backlog sweep removes
+  // the session later, once the ledger row is final.
+  it("leaves the session of a timed-out run for later", async () => {
+    vi.useFakeTimers();
+    try {
+      const client = makeClient();
+      client.chat.mockReturnValueOnce(
+        (async function* () {
+          yield { type: "agent_start", text: "", runId: "run-hung" };
+          await new Promise(() => {});
+        })()
+      );
+      const retireSession = vi.fn().mockResolvedValue(undefined);
+
+      const pending = makeAdapter(client, { retireSession, timeoutMs: 1000 })({
+        workflow,
+        email,
+        ledgerId: "ledger-5",
+      });
+      const expectation = expect(pending).rejects.toThrow(/timed out/);
+      await vi.advanceTimersByTimeAsync(1500);
+      await expectation;
+
+      expect(retireSession).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("does not retire anything when the run never started", async () => {

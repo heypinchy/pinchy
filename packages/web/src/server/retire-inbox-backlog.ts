@@ -13,9 +13,11 @@ import { retireInboxRun } from "@/server/inbox-sweep-deps";
 import { listActiveAgents } from "@/server/restore-archived-chats";
 
 /**
- * The ledger statuses a run ends in (`finalizeEmail`). The run adapter retires
- * a run's session at exactly this point; a `processing` row is a run going on
- * now, or one deferred to retry in the same session, and keeps its session.
+ * The ledger statuses a run ends in (`finalizeEmail`). A `processing` row is a
+ * run going on now, or one the budget gate deferred; it keeps its session. A
+ * deferred run is retried under a new ledger row, so in a new session, and the
+ * run adapter already removed the old one; a session whose row is still
+ * `processing` is left until the row is final or gone.
  */
 const FINAL_LEDGER_STATUSES = new Set(["done", "no_action", "failed"]);
 
@@ -39,7 +41,19 @@ export interface RetireInboxBacklogDeps {
 
 export interface RetireInboxBacklogResult {
   retired: number;
+  /** Sessions whose removal failed. */
   kept: number;
+  /** Agents whose sessions or ledger rows could not be read: nothing was tried. */
+  skipped: number;
+}
+
+export interface RetireInboxBacklogOptions {
+  /**
+   * False while another attempt will follow: an agent where nothing was
+   * removed then writes no audit row, so a start that races the gateway does
+   * not leave one failure row per attempt. Defaults to true.
+   */
+  finalAttempt?: boolean;
 }
 
 /**
@@ -54,20 +68,21 @@ export interface RetireInboxBacklogResult {
  * A session goes when its ledger row is final, by the same rule as the run
  * adapter, or when it has no ledger row at all (the claim was released or
  * reset, or the workflow deleted): its run is over either way. Its usage is
- * recorded first; if that fails the session stays for the usage poller. Live
+ * recorded first; if that fails the session stays to be tried again. Live
  * and archived sessions alike. Anything else stays.
  *
  * Runs on every OpenClaw connect. Idempotent: a removed session is not listed
- * again. One audit row per agent that had something to remove, all sharing one
- * `sweepId`.
+ * again. One audit row per agent that removed something, or, on the final
+ * attempt, still has something left; all rows of one run share a `sweepId`.
  */
 export async function retireInboxBacklog(
   client: SessionsListClient,
   listAgents: () => Promise<{ id: string; name: string }[]>,
-  deps: RetireInboxBacklogDeps
+  deps: RetireInboxBacklogDeps,
+  { finalAttempt = true }: RetireInboxBacklogOptions = {}
 ): Promise<RetireInboxBacklogResult> {
   const sweepId = randomUUID();
-  const total: RetireInboxBacklogResult = { retired: 0, kept: 0 };
+  const total: RetireInboxBacklogResult = { retired: 0, kept: 0, skipped: 0 };
 
   for (const agent of await listAgents()) {
     const runs = new Map<string, { sessionKey: string; sessionId?: string }>();
@@ -85,6 +100,7 @@ export async function retireInboxBacklog(
       }
     } catch (err) {
       warn(`could not list the inbox runs of agent ${agent.id}:`, err);
+      total.skipped++;
       continue;
     }
     if (runs.size === 0) continue;
@@ -95,6 +111,7 @@ export async function retireInboxBacklog(
     } catch (err) {
       // An unreadable ledger must not read as "no ledger row".
       warn(`could not read the ledger for agent ${agent.id}:`, err);
+      total.skipped++;
       continue;
     }
 
@@ -111,10 +128,10 @@ export async function retireInboxBacklog(
         warn(`could not remove ${run.sessionKey}:`, err);
       }
     }
-    if (retired === 0 && kept === 0) continue;
-
     total.retired += retired;
     total.kept += kept;
+    if (retired === 0 && (kept === 0 || !finalAttempt)) continue;
+
     const entry: AuditLogEntry = {
       actorType: "system",
       actorId: "retire-inbox-backlog",
@@ -171,8 +188,8 @@ let retryTimer: ReturnType<typeof setTimeout> | null = null;
 /**
  * Run `retireInboxBacklog` from server.ts's `connected` handler. A reconnect
  * while a run is still going starts no second one; a failed or incomplete run
- * is tried again after {@link RETRY_DELAYS_MS}, and the next connect starts
- * over.
+ * (sessions kept, or an agent that could not be read) is tried again after
+ * {@link RETRY_DELAYS_MS}, and the next connect starts over.
  */
 export async function retireInboxBacklogOnConnect(
   client: OpenClawClient,
@@ -183,11 +200,16 @@ export async function retireInboxBacklogOnConnect(
   }
 ): Promise<void> {
   if (running) return;
+  stopInboxBacklogRetry();
+  await runAttempt(client, listAgents, deps, 0);
+}
+
+/** Cancel a pending retry. Called on shutdown, and by the next connect. */
+export function stopInboxBacklogRetry(): void {
   if (retryTimer) {
     clearTimeout(retryTimer);
     retryTimer = null;
   }
-  await runAttempt(client, listAgents, deps, 0);
 }
 
 async function runAttempt(
@@ -199,12 +221,15 @@ async function runAttempt(
   if (running) return;
   running = true;
   let incomplete = true;
+  const delay = RETRY_DELAYS_MS.at(attempt);
   try {
-    const { retired, kept } = await retireInboxBacklog(client, listAgents, deps);
-    incomplete = kept > 0;
-    if (retired > 0 || kept > 0) {
+    const { retired, kept, skipped } = await retireInboxBacklog(client, listAgents, deps, {
+      finalAttempt: delay === undefined,
+    });
+    incomplete = kept > 0 || skipped > 0;
+    if (retired > 0 || kept > 0 || skipped > 0) {
       console.log(
-        `[retire-inbox-backlog] removed ${retired} finished inbox run session(s), kept ${kept}`
+        `[retire-inbox-backlog] removed ${retired} finished inbox run session(s), kept ${kept}, skipped ${skipped} agent(s)`
       );
     }
   } catch (err) {
@@ -212,7 +237,6 @@ async function runAttempt(
   } finally {
     running = false;
   }
-  const delay = RETRY_DELAYS_MS.at(attempt);
   if (incomplete && delay !== undefined) {
     retryTimer = setTimeout(() => {
       retryTimer = null;

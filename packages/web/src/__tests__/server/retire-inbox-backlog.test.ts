@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach } from "vitest";
+import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 
 const { appendAuditLog, recordAuditFailure } = vi.hoisted(() => ({
   appendAuditLog: vi.fn(),
@@ -9,7 +9,13 @@ vi.mock("@/lib/audit-deferred", () => ({ recordAuditFailure }));
 vi.mock("@/db", () => ({ db: {} }));
 vi.mock("@/server/inbox-sweep-deps", () => ({ retireInboxRun: vi.fn() }));
 
-import { retireInboxBacklog, type RetireInboxBacklogDeps } from "@/server/retire-inbox-backlog";
+import {
+  retireInboxBacklog,
+  retireInboxBacklogOnConnect,
+  stopInboxBacklogRetry,
+  RETRY_DELAYS_MS,
+  type RetireInboxBacklogDeps,
+} from "@/server/retire-inbox-backlog";
 
 const AGENT = "agent-1";
 const FINAL = "11111111-1111-4111-8111-111111111111";
@@ -103,7 +109,7 @@ describe("retireInboxBacklog", () => {
       sessionId: "s-archived",
     });
     // The session whose usage could not be recorded stays (retire threw).
-    expect(result).toEqual({ retired: 3, kept: 1 });
+    expect(result).toEqual({ retired: 3, kept: 1, skipped: 0 });
   });
 
   it("asks the ledger about every inbox session of the agent, live and archived", async () => {
@@ -134,7 +140,7 @@ describe("retireInboxBacklog", () => {
     const result = await retireInboxBacklog(client, async () => agentsList, deps);
 
     expect(deps.retire).not.toHaveBeenCalled();
-    expect(result).toEqual({ retired: 0, kept: 0 });
+    expect(result).toEqual({ retired: 0, kept: 0, skipped: 0 });
   });
 
   it("keeps every session when the ledger can't be read", async () => {
@@ -142,11 +148,14 @@ describe("retireInboxBacklog", () => {
     const deps = makeDeps({}, { ledgerStatuses: vi.fn().mockRejectedValue(new Error("db down")) });
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
 
-    await retireInboxBacklog(client, async () => agentsList, deps);
+    const result = await retireInboxBacklog(client, async () => agentsList, deps);
     warn.mockRestore();
 
     // An unreadable ledger must not read as "no ledger row": nothing is removed.
     expect(deps.retire).not.toHaveBeenCalled();
+    // The agent counts as skipped, not as kept sessions: nothing was tried.
+    expect(result).toEqual({ retired: 0, kept: 0, skipped: 1 });
+    expect(appendAuditLog).not.toHaveBeenCalled();
   });
 
   it("writes one audit row per agent with the counts and a shared sweepId", async () => {
@@ -194,10 +203,49 @@ describe("retireInboxBacklog", () => {
       "gateway refused"
     );
     warn.mockRestore();
-    expect(result).toEqual({ retired: 0, kept: 1 });
+    expect(result).toEqual({ retired: 0, kept: 1, skipped: 0 });
     expect(appendAuditLog.mock.calls[0][0]).toMatchObject({
       outcome: "failure",
       detail: { retired: 0, kept: 1 },
+    });
+  });
+
+  // A start that races the gateway keeps everything on its first attempt and
+  // retries; one audit row per attempt would be noise. Only the attempt that
+  // removed something, or the last one, writes.
+  it("writes no audit row for an attempt that removed nothing and will be retried", async () => {
+    const client = fakeClient([{ key: inboxKey(FINAL) }]);
+    const deps = makeDeps(
+      { [FINAL]: "done" },
+      { retire: vi.fn().mockRejectedValue(new Error("unknown method")) }
+    );
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+
+    await retireInboxBacklog(client, async () => agentsList, deps, { finalAttempt: false });
+    warn.mockRestore();
+
+    expect(appendAuditLog).not.toHaveBeenCalled();
+  });
+
+  it("writes the audit row of an attempt that removed something, retry or not", async () => {
+    const client = fakeClient([{ key: inboxKey(FINAL) }, { key: inboxKey(MISSING) }]);
+    const deps = makeDeps(
+      { [FINAL]: "done" },
+      {
+        retire: vi.fn(async (run: { sessionKey: string }) => {
+          if (run.sessionKey === inboxKey(MISSING)) throw new Error("unknown method");
+        }),
+      }
+    );
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+
+    await retireInboxBacklog(client, async () => agentsList, deps, { finalAttempt: false });
+    warn.mockRestore();
+
+    expect(appendAuditLog).toHaveBeenCalledTimes(1);
+    expect(appendAuditLog.mock.calls[0][0]).toMatchObject({
+      outcome: "failure",
+      detail: { retired: 1, kept: 1 },
     });
   });
 
@@ -232,13 +280,30 @@ describe("retireInboxBacklog", () => {
     );
     warn.mockRestore();
 
-    expect(result).toEqual({ retired: 1, kept: 0 });
+    expect(result).toEqual({ retired: 1, kept: 0, skipped: 1 });
   });
 });
 
 describe("retireInboxBacklogOnConnect", () => {
+  let warn: ReturnType<typeof vi.spyOn>;
+  let log: ReturnType<typeof vi.spyOn>;
+
+  beforeEach(() => {
+    vi.useFakeTimers();
+    appendAuditLog.mockReset().mockResolvedValue(undefined);
+    warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    log = vi.spyOn(console, "log").mockImplementation(() => {});
+  });
+
+  afterEach(() => {
+    // The retry timer and its state are module-global: never leave one behind.
+    stopInboxBacklogRetry();
+    vi.useRealTimers();
+    warn.mockRestore();
+    log.mockRestore();
+  });
+
   it("does not start a second run while one is still going", async () => {
-    const { retireInboxBacklogOnConnect } = await import("@/server/retire-inbox-backlog");
     let release!: () => void;
     const listAgents = vi.fn(
       () =>
@@ -261,62 +326,83 @@ describe("retireInboxBacklogOnConnect", () => {
   // Pinchy starts with exactly that connect, so without a retry the backlog
   // would stay until a connect that happens to win the race.
   it("tries again later while sessions are kept, and stops after the last retry", async () => {
-    const { retireInboxBacklogOnConnect, RETRY_DELAYS_MS } =
-      await import("@/server/retire-inbox-backlog");
-    vi.useFakeTimers();
-    try {
-      const client = fakeClient([{ key: inboxKey(MISSING) }]);
-      const deps = makeDeps({}, { retire: vi.fn().mockRejectedValue(new Error("unknown method")) });
-      const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
-      const log = vi.spyOn(console, "log").mockImplementation(() => {});
+    const client = fakeClient([{ key: inboxKey(MISSING) }]);
+    const deps = makeDeps({}, { retire: vi.fn().mockRejectedValue(new Error("unknown method")) });
 
-      await retireInboxBacklogOnConnect(client as never, async () => agentsList, deps);
-      expect(deps.retire).toHaveBeenCalledTimes(1);
+    await retireInboxBacklogOnConnect(client as never, async () => agentsList, deps);
+    expect(deps.retire).toHaveBeenCalledTimes(1);
 
-      for (const [i, delay] of RETRY_DELAYS_MS.entries()) {
-        await vi.advanceTimersByTimeAsync(delay - 1);
-        expect(deps.retire).toHaveBeenCalledTimes(i + 1);
-        await vi.advanceTimersByTimeAsync(1);
-        expect(deps.retire).toHaveBeenCalledTimes(i + 2);
-      }
-      await vi.advanceTimersByTimeAsync(24 * 60 * 60_000);
-      expect(deps.retire).toHaveBeenCalledTimes(RETRY_DELAYS_MS.length + 1);
-      warn.mockRestore();
-      log.mockRestore();
-    } finally {
-      vi.useRealTimers();
+    for (const [i, delay] of RETRY_DELAYS_MS.entries()) {
+      await vi.advanceTimersByTimeAsync(delay - 1);
+      expect(deps.retire).toHaveBeenCalledTimes(i + 1);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(deps.retire).toHaveBeenCalledTimes(i + 2);
     }
+    await vi.advanceTimersByTimeAsync(24 * 60 * 60_000);
+    expect(deps.retire).toHaveBeenCalledTimes(RETRY_DELAYS_MS.length + 1);
+    // Only the last attempt reports what is still left.
+    expect(appendAuditLog).toHaveBeenCalledTimes(1);
+    expect(appendAuditLog.mock.calls[0][0]).toMatchObject({
+      outcome: "failure",
+      detail: { retired: 0, kept: 1 },
+    });
+  });
+
+  it("writes one success row when the retry removes what the first attempt kept", async () => {
+    const client = fakeClient([{ key: inboxKey(MISSING) }]);
+    const deps = makeDeps(
+      {},
+      { retire: vi.fn().mockRejectedValueOnce(new Error("unknown method")) }
+    );
+
+    await retireInboxBacklogOnConnect(client as never, async () => agentsList, deps);
+    await vi.advanceTimersByTimeAsync(RETRY_DELAYS_MS[0]);
+
+    expect(appendAuditLog).toHaveBeenCalledTimes(1);
+    expect(appendAuditLog.mock.calls[0][0]).toMatchObject({
+      outcome: "success",
+      detail: { retired: 1, kept: 0 },
+    });
+  });
+
+  it("tries again when listing an agent's sessions failed", async () => {
+    const client = fakeClient([{ key: inboxKey(MISSING) }]);
+    client.sessions.list.mockRejectedValueOnce(new Error("gateway still starting"));
+    const deps = makeDeps({});
+
+    await retireInboxBacklogOnConnect(client as never, async () => agentsList, deps);
+    expect(deps.retire).not.toHaveBeenCalled();
+
+    await vi.advanceTimersByTimeAsync(RETRY_DELAYS_MS[0]);
+    expect(deps.retire).toHaveBeenCalledTimes(1);
   });
 
   it("schedules no retry once nothing is kept, and a new connect replaces a pending one", async () => {
-    const { retireInboxBacklogOnConnect, RETRY_DELAYS_MS } =
-      await import("@/server/retire-inbox-backlog");
-    vi.useFakeTimers();
-    try {
-      const client = fakeClient([{ key: inboxKey(MISSING) }]);
-      const retire = vi.fn().mockRejectedValueOnce(new Error("unknown method"));
-      const deps = makeDeps({}, { retire });
-      const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
-      const log = vi.spyOn(console, "log").mockImplementation(() => {});
+    const client = fakeClient([{ key: inboxKey(MISSING) }]);
+    const retire = vi.fn().mockRejectedValueOnce(new Error("unknown method"));
+    const deps = makeDeps({}, { retire });
 
-      await retireInboxBacklogOnConnect(client as never, async () => agentsList, deps);
-      // A reconnect before the retry is due runs now, succeeds, and cancels it.
-      await retireInboxBacklogOnConnect(client as never, async () => agentsList, deps);
-      expect(retire).toHaveBeenCalledTimes(2);
+    await retireInboxBacklogOnConnect(client as never, async () => agentsList, deps);
+    // A reconnect before the retry is due runs now, succeeds, and cancels it.
+    await retireInboxBacklogOnConnect(client as never, async () => agentsList, deps);
+    expect(retire).toHaveBeenCalledTimes(2);
 
-      await vi.advanceTimersByTimeAsync(RETRY_DELAYS_MS.reduce((a, b) => a + b, 0));
-      expect(retire).toHaveBeenCalledTimes(2);
-      warn.mockRestore();
-      log.mockRestore();
-    } finally {
-      vi.useRealTimers();
-    }
+    await vi.advanceTimersByTimeAsync(RETRY_DELAYS_MS.reduce((a, b) => a + b, 0));
+    expect(retire).toHaveBeenCalledTimes(2);
+  });
+
+  it("cancels a pending retry on shutdown", async () => {
+    const client = fakeClient([{ key: inboxKey(MISSING) }]);
+    const deps = makeDeps({}, { retire: vi.fn().mockRejectedValue(new Error("unknown method")) });
+
+    await retireInboxBacklogOnConnect(client as never, async () => agentsList, deps);
+    stopInboxBacklogRetry();
+    await vi.advanceTimersByTimeAsync(RETRY_DELAYS_MS.reduce((a, b) => a + b, 0));
+
+    expect(deps.retire).toHaveBeenCalledTimes(1);
   });
 
   it("logs a failed run instead of rejecting the connected handler", async () => {
-    const { retireInboxBacklogOnConnect } = await import("@/server/retire-inbox-backlog");
-    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
-
     await expect(
       retireInboxBacklogOnConnect(
         fakeClient([]) as never,
@@ -332,6 +418,5 @@ describe("retireInboxBacklogOnConnect", () => {
       expect.stringContaining("run failed"),
       "database is locked"
     );
-    warn.mockRestore();
   });
 });
