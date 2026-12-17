@@ -12,6 +12,25 @@ export async function getSetting(key: string): Promise<string | null> {
   return row.encrypted ? decrypt(row.value) : row.value;
 }
 
+/**
+ * Like getSetting, but a stored value that cannot be decrypted (a lost or
+ * replaced encryption key) comes back as `{ undecryptable }` instead of a
+ * throw. Only decryption is caught: a database error propagates, because it
+ * says nothing about the stored value and a caller must not replace it.
+ */
+export async function getSettingIfDecryptable(
+  key: string
+): Promise<{ value: string | null } | { undecryptable: unknown }> {
+  const row = await db.query.settings.findFirst({ where: eq(settings.key, key) });
+  if (!row) return { value: null };
+  if (!row.encrypted) return { value: row.value };
+  try {
+    return { value: decrypt(row.value) };
+  } catch (err) {
+    return { undecryptable: err };
+  }
+}
+
 export async function setSetting(key: string, value: string, encrypted = false) {
   const storedValue = encrypted ? encrypt(value) : value;
   await db

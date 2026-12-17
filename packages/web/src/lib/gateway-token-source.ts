@@ -1,5 +1,5 @@
 import { randomBytes } from "crypto";
-import { getSetting, setSetting } from "@/lib/settings";
+import { getSettingIfDecryptable, setSetting } from "@/lib/settings";
 import { readGatewayTokenUncached } from "@/lib/gateway-token-reader";
 
 const SETTING_KEY = "openclaw_gateway_token";
@@ -28,19 +28,22 @@ const SETTING_KEY = "openclaw_gateway_token";
  * The token is stored encrypted. If the stored value can no longer be
  * decrypted (a lost or replaced encryption key), step 1 is skipped: the token
  * in openclaw.json is the one OpenClaw trusts, and adopting it keeps Pinchy
- * connected instead of failing every boot.
+ * connected instead of failing every boot. A database error is not such a
+ * case and still fails the call.
  */
 export async function getOrCreateGatewayToken(): Promise<string> {
-  let existing: string | null = null;
-  try {
-    existing = await getSetting(SETTING_KEY);
-  } catch (err) {
+  // A database error propagates and fails the boot, as before encryption: it
+  // says nothing about the stored token, so it must not replace it.
+  const stored = await getSettingIfDecryptable(SETTING_KEY);
+  if ("undecryptable" in stored) {
+    const err = stored.undecryptable;
     console.error(
       "[pinchy] Stored gateway token cannot be decrypted; adopting the one in openclaw.json:",
       err instanceof Error ? err.message : err
     );
+  } else if (stored.value) {
+    return stored.value;
   }
-  if (existing) return existing;
 
   const configToken = readGatewayTokenUncached();
   if (configToken) {
