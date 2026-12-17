@@ -204,4 +204,17 @@ describe("which terms count as codes", () => {
     expect(byLexeme["2024"].isCode).toBe(false);
     expect(byLexeme["-4410"].isCode).toBe(true);
   });
+
+  it("still counts a code that is several times more common than the question's rarest one", () => {
+    // n = 10000: -4410 in 2 chunks (idf about 8.3), -4420 in 10 (about 6.9).
+    const planned = planLexicalTerms(
+      [
+        { lexeme: "-4410", df: 2 },
+        { lexeme: "-4420", df: 10 },
+      ],
+      10000
+    );
+
+    expect(planned.map((t) => t.isCode)).toEqual([true, true]);
+  });
 });
