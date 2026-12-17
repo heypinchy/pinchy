@@ -14,12 +14,13 @@ vi.mock("@/lib/settings", () => ({
 vi.mock("@/lib/agent-model-validation", () => ({
   validateAgentModel: (m: string) => validateAgentModel(m),
 }));
+const ensureModelCapabilityCacheLoaded = vi.fn<() => Promise<void>>(() => Promise.resolve());
 const getOllamaLocalModels = vi.fn<() => unknown[]>(() => []);
 vi.mock("@/lib/provider-models", () => ({
   getOllamaLocalModels: () => getOllamaLocalModels(),
 }));
 vi.mock("@/lib/model-capabilities/cache", () => ({
-  ensureModelCapabilityCacheLoaded: () => Promise.resolve(),
+  ensureModelCapabilityCacheLoaded: () => ensureModelCapabilityCacheLoaded(),
   modelCapabilityStatus: (m: string, c: string) => modelCapabilityStatus(m, c),
 }));
 
@@ -140,6 +141,62 @@ describe("resolveOrgDefaultModel", () => {
       const result = await resolveOrgDefaultModel(["tools", "vision", "long-context"]);
 
       expect(result).toEqual({ kind: "use", model: "ollama/qwen3-vl" });
+    });
+
+    it("skips one missing from Ollama's list rather than reading the catalog's unknown", async () => {
+      // Fail closed: with no answer from Ollama, "unknown" would let a model
+      // without vision through again, which is the bug this check exists for.
+      getSetting.mockResolvedValue("ollama/x");
+      validateAgentModel.mockResolvedValue(null);
+      modelCapabilityStatus.mockReturnValue("unknown");
+      getOllamaLocalModels.mockReturnValue([]);
+
+      const result = await resolveOrgDefaultModel(["tools", "vision"]);
+
+      expect(result).toEqual({
+        kind: "skipped",
+        model: "ollama/x",
+        reason: "ollama/x lacks tools and vision, which this agent needs",
+      });
+    });
+
+    it("reads the list Ollama answered for the validation, not one a parallel refresh replaced", async () => {
+      // /api/templates runs this check for several templates at once; another
+      // fetchProviderModels can re-prime the shared list while this one awaits.
+      getSetting.mockResolvedValue("ollama/qwen3-vl");
+      validateAgentModel.mockResolvedValue(null);
+      modelCapabilityStatus.mockReturnValue("unknown");
+      getOllamaLocalModels.mockReturnValue([
+        local("ollama/qwen3-vl", { vision: true, tools: true }),
+      ]);
+      ensureModelCapabilityCacheLoaded.mockImplementationOnce(async () => {
+        getOllamaLocalModels.mockReturnValue([]);
+      });
+
+      const result = await resolveOrgDefaultModel(["tools", "vision"]);
+
+      expect(result).toEqual({ kind: "use", model: "ollama/qwen3-vl" });
+    });
+
+    it("keeps the catalog rule for long context", async () => {
+      // A deliberate choice: Ollama reports a context length, but no threshold
+      // makes that a yes or no, so the catalog decides as for every model.
+      getSetting.mockResolvedValue("ollama/qwen3-vl");
+      validateAgentModel.mockResolvedValue(null);
+      modelCapabilityStatus.mockImplementation((_m, cap) =>
+        cap === "long-context" ? "unsupported" : "unknown"
+      );
+      getOllamaLocalModels.mockReturnValue([
+        { ...local("ollama/qwen3-vl", { vision: true, tools: true }), contextLength: 262144 },
+      ]);
+
+      const result = await resolveOrgDefaultModel(["tools", "vision", "long-context"]);
+
+      expect(result).toEqual({
+        kind: "skipped",
+        model: "ollama/qwen3-vl",
+        reason: "ollama/qwen3-vl lacks long-context, which this agent needs",
+      });
     });
   });
 });

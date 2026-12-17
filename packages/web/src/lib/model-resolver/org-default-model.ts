@@ -4,7 +4,7 @@ import {
   ensureModelCapabilityCacheLoaded,
   modelCapabilityStatus,
 } from "@/lib/model-capabilities/cache";
-import { getOllamaLocalModels } from "@/lib/provider-models";
+import { getOllamaLocalModels, type OllamaLocalModelInfo } from "@/lib/provider-models";
 import type { ModelCapability } from "./types";
 
 /**
@@ -12,6 +12,10 @@ import type { ModelCapability } from "./types";
  * qualified `<provider>/<model>` id, or absent for "let Pinchy pick per agent".
  */
 export const DEFAULT_AGENT_MODEL_SETTING = "default_agent_model";
+
+// The provider segment of a local Ollama model id (`ollama/llama3.2`); Ollama
+// Cloud's is `ollama-cloud`.
+const OLLAMA_LOCAL_PREFIX = "ollama";
 
 export type OrgDefaultModelResult =
   | { kind: "unset" }
@@ -45,9 +49,12 @@ export async function resolveOrgDefaultModel(
   if (invalid) return { kind: "skipped", model, reason: invalid };
 
   if (requiredCapabilities.length > 0) {
+    // Read before the await: /api/templates runs this for several templates at
+    // once, and another fetch can re-prime the shared list in the meantime.
+    const ollamaLocal = getOllamaLocalModels();
     await ensureModelCapabilityCacheLoaded();
     const missing = requiredCapabilities.filter(
-      (cap) => capabilityStatus(model, cap) === "unsupported"
+      (cap) => capabilityStatus(model, cap, ollamaLocal) === "unsupported"
     );
     if (missing.length > 0) {
       return {
@@ -66,15 +73,20 @@ export async function resolveOrgDefaultModel(
  * (setOllamaLocalVisionModels), so one without vision reads as "unknown" there.
  * For vision and tools, Ollama's own /api/show answer is the proof: the list it
  * came from is the one `validateAgentModel` just fetched, and the per-template
- * resolver for local Ollama trusts it too. Long context has no such answer.
+ * resolver for local Ollama trusts it too. A local model missing from that list
+ * fails closed, since "unknown" would let a model without vision through.
+ *
+ * For long context we keep the catalog rule, as for every other model: Ollama
+ * reports a context length, but no threshold turns that into a yes or a no.
  */
 function capabilityStatus(
   model: string,
-  cap: ModelCapability
+  cap: ModelCapability,
+  ollamaLocal: OllamaLocalModelInfo[]
 ): ReturnType<typeof modelCapabilityStatus> {
-  if (cap !== "long-context") {
-    const local = getOllamaLocalModels().find((m) => m.id === model);
-    if (local) return local.capabilities[cap] ? "supported" : "unsupported";
+  if (cap !== "long-context" && model.startsWith(`${OLLAMA_LOCAL_PREFIX}/`)) {
+    const local = ollamaLocal.find((m) => m.id === model);
+    return local?.capabilities[cap] ? "supported" : "unsupported";
   }
   return modelCapabilityStatus(model, cap);
 }

@@ -16,6 +16,18 @@ vi.mock("@/lib/settings", () => ({
 vi.mock("@/lib/agent-model-validation", () => ({
   validateAgentModel: async () => null,
 }));
+// What validateAgentModel's fetch primes in the app: Ollama's own answer for
+// the installed model, which the org-default check reads for vision and tools.
+vi.mock("@/lib/provider-models", () => ({
+  getOllamaLocalModels: () => [
+    {
+      id: "ollama/qwen2.5vl:7b",
+      name: "qwen2.5vl:7b",
+      parameterSize: "7B",
+      capabilities: { vision: true, tools: true, completion: true, thinking: false },
+    },
+  ],
+}));
 
 import { resolveOrgDefaultModel } from "@/lib/model-resolver/org-default-model";
 import {
