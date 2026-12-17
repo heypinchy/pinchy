@@ -375,6 +375,63 @@ describe("codeCandidates", () => {
     ).toEqual([["1.4404"], ["ks", "-4410", "c"]]);
   });
 
+  it("keeps the letters in front of a code's number, however long", () => {
+    // "EPDM-70" without "epdm" is "-70", which the sheet for NBR-70 holds too.
+    // "VC-PTFE-118" without "ptfe" holds "vc" and "118" apart, so no chunk
+    // would name it.
+    const prefixed = planLexicalTerms(
+      [
+        { lexeme: "epdm", df: 3 },
+        { lexeme: "-70", df: 3 },
+        { lexeme: "vc-ptfe", df: 3 },
+        { lexeme: "vc", df: 3 },
+        { lexeme: "ptfe", df: 3 },
+        { lexeme: "118", df: 3 },
+      ],
+      1000
+    );
+
+    expect(
+      codeCandidates(
+        [
+          ["epdm", "-70"],
+          ["vc-ptfe", "vc", "ptfe", "118"],
+        ],
+        prefixed
+      )
+    ).toEqual([
+      ["epdm", "-70"],
+      ["vc", "ptfe", "118"],
+    ]);
+  });
+
+  it("leaves out the compound term the tokenizer adds for a code written into a German compound", () => {
+    // "PX250-Rohr" is "px250-rohr", "px250" and "rohr" to the tokenizer. A data
+    // sheet for PX250 holds neither "px250-rohr" nor "rohr".
+    const compound = planLexicalTerms(
+      [
+        { lexeme: "px250-rohr", df: 3 },
+        { lexeme: "px250", df: 3 },
+        { lexeme: "rohr", df: 3 },
+      ],
+      1000
+    );
+
+    expect(codeCandidates([["px250-rohr", "px250", "rohr"]], compound)).toEqual([["px250"]]);
+  });
+
+  it("keeps a part a code repeats, so a sibling holding it once doesn't name it", () => {
+    const repeated = planLexicalTerms(
+      [
+        { lexeme: "vc", df: 3 },
+        { lexeme: "-118", df: 3 },
+      ],
+      1000
+    );
+
+    expect(codeCandidates([["vc", "-118", "-118"]], repeated)).toEqual([["vc", "-118", "-118"]]);
+  });
+
   it("lists a code once when two words of the question split the same way", () => {
     expect(
       codeCandidates(
@@ -420,7 +477,8 @@ describe("codeCandidates", () => {
     const many = planLexicalTerms(
       Array.from({ length: LEXICAL_MAX_QUERY_TERMS + 5 }, (_, i) => ({
         lexeme: `-${1000 + i}`,
-        df: i + 1,
+        // The later in the alphabet, the rarer.
+        df: LEXICAL_MAX_QUERY_TERMS + 5 - i,
       })),
       100000
     );
@@ -430,7 +488,7 @@ describe("codeCandidates", () => {
     );
 
     expect(codes).toHaveLength(LEXICAL_MAX_QUERY_TERMS);
-    expect(codes).toContainEqual(["-1000"]);
-    expect(codes).not.toContainEqual([`-${1000 + LEXICAL_MAX_QUERY_TERMS}`]);
+    expect(codes).toContainEqual([`-${1000 + LEXICAL_MAX_QUERY_TERMS + 4}`]);
+    expect(codes).not.toContainEqual(["-1000"]);
   });
 });

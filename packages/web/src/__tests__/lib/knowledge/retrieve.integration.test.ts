@@ -996,6 +996,97 @@ describe("the lexical arm", () => {
     expect(ids).toContain(second.chunkId);
   });
 
+  /** A catalogue naming two codes, a data sheet for each, and `others`. */
+  async function seedTwoCodes(catalogue: string, sheets: [string, string], others: string[] = []) {
+    await seedVectorNeighbours(10);
+    await seedChunk({
+      sourcePath: "/data/catalogue/index.md",
+      text: catalogue,
+      embedding: oneHot(200),
+    });
+    const ids: string[] = [];
+    for (const [i, text] of [...sheets, ...others].entries()) {
+      const { chunkId } = await seedChunk({
+        sourcePath: `/data/sheets/sheet-${i}.md`,
+        text,
+        embedding: oneHot(201 + i),
+      });
+      ids.push(chunkId);
+    }
+    return { first: ids[0], second: ids[1], others: ids.slice(2) };
+  }
+
+  it("keeps the letters in front of a code's number, so a sibling with the same number doesn't stand in", async () => {
+    // "70" is a hardness, in five chunks, which a threshold of five makes too
+    // common to search for. EPDM-70 is "epdm" and "-70" to the tokenizer.
+    const seeded = await seedTwoCodes(
+      "Seals: EPDM-70 for water, FKM-75 for oil.",
+      ["EPDM-70: ethylene propylene seal.", "FKM-75: fluorocarbon seal."],
+      [
+        "NBR-70: nitrile seal.",
+        "Shore hardness 70, batch 1.",
+        "Shore hardness 70, batch 2.",
+        "Shore hardness 70, batch 3.",
+      ]
+    );
+
+    const { deps } = fakeDeps();
+    const ids = (
+      await retrieve(ORG_ID, ["/data"], "difference between EPDM-70 and FKM-75", deps, {
+        candidateK: 10,
+        k: 20,
+        commonTermDf: 5,
+      })
+    ).map((r) => r.chunkId);
+
+    expect(ids).toContain(seeded.first);
+    expect(ids).toContain(seeded.second);
+    expect(ids).not.toContain(seeded.others[0]);
+  });
+
+  it("keeps both data sheets for two codes with letters and digits written into German compounds", async () => {
+    // "PX250-Rohr" is "px250-rohr", "px250" and "rohr" to the tokenizer; the
+    // data sheet holds only "px250".
+    const seeded = await seedTwoCodes("Lagerware: PX250-Rohr und PX300-Rohr.", [
+      "PX250: Rohr aus Polyamid.",
+      "PX300: Rohr aus Polyethylen.",
+    ]);
+
+    const { deps } = fakeDeps();
+    const ids = (
+      await retrieve(
+        ORG_ID,
+        ["/data"],
+        "Worin unterscheiden sich PX250-Rohr und PX300-Rohr?",
+        deps,
+        { candidateK: 10, k: 20 }
+      )
+    ).map((r) => r.chunkId);
+
+    expect(ids).toContain(seeded.first);
+    expect(ids).toContain(seeded.second);
+  });
+
+  it("doesn't let a sibling that holds a repeated part of a code once stand in for it", async () => {
+    const seeded = await seedTwoCodes(
+      "Cleaning agents: VC-118-118 for degreasing, VC-240-07 for descaling.",
+      ["VC-118-118: alkaline degreaser.", "VC-240-07: acidic descaler."],
+      ["VC-118-05: degreaser concentrate."]
+    );
+
+    const { deps } = fakeDeps();
+    const ids = (
+      await retrieve(ORG_ID, ["/data"], "difference between VC-118-118 and VC-240-07", deps, {
+        candidateK: 10,
+        k: 20,
+      })
+    ).map((r) => r.chunkId);
+
+    expect(ids).toContain(seeded.first);
+    expect(ids).toContain(seeded.second);
+    expect(ids).not.toContain(seeded.others[0]);
+  });
+
   it("keeps both data sheets for two codes written with a hyphen and a dot, and leaves out a year", async () => {
     await seedVectorNeighbours(10);
     await seedChunk({

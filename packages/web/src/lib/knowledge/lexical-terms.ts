@@ -132,15 +132,21 @@ export function planLexicalTerms(
 }
 
 /**
- * A term of a question's word that belongs to the code in it: one with a
- * digit, or a short one without a hyphen, like the "VC" and the "C" of
- * VC-118-02 and KS-4410-C. German writes a code into a compound
- * ("1.4404-Rohr", "KS-4410-C-Konformitätserklärung"), and the noun, with the
- * compound terms the tokenizer adds for it, is not part of the code: a data
- * sheet names 1.4404 whether or not it says "Rohr".
+ * The terms of a question's word that belong to the code in it, in order.
+ * German writes a code into a compound ("1.4404-Rohr", "PX250-Rohr",
+ * "KS-4410-C-Konformitätserklärung"), and the noun is not part of the code: a
+ * data sheet names 1.4404 whether or not it says "Rohr". So a code leaves out
+ * the compound terms the tokenizer adds beside their parts ("px250-rohr"; a
+ * signed number like "-118" starts with its hyphen and stays), and the words
+ * after its last number, but for a short one like the "C" of KS-4410-C. The
+ * letters in front of a number stay, however long: "EPDM-70" without "EPDM"
+ * is the "-70" of NBR-70 too.
  */
-function isCodePart(lexeme: string): boolean {
-  return hasDigit(lexeme) || (lexeme.length <= 3 && !lexeme.includes("-"));
+function codeParts(word: string[]): string[] {
+  const parts = word.filter((lexeme) => !lexeme.includes("-", 1));
+  let lastNumber = parts.length - 1;
+  while (lastNumber >= 0 && !hasDigit(parts[lastNumber])) lastNumber--;
+  return parts.filter((lexeme, i) => i <= lastNumber || lexeme.length <= 3);
 }
 
 /**
@@ -154,10 +160,11 @@ function isCodePart(lexeme: string): boolean {
  * split, and the way a path is ("VC-118_SDS.pdf" is one term to the first,
  * four to the second).
  *
- * A code keeps every part of its word, a part too common to search for too:
- * dates and revisions put "-02" in thousands of chunks, and without it the
- * data sheet for VC-118-05 would name VC-118-02. A chunk names a code when it
- * holds its parts in this order, side by side (retrieve.ts).
+ * A code keeps every part of its word (codeParts), as often as the word
+ * holds it, a part too common to search for too: dates and revisions put
+ * "-02" in thousands of chunks, and without it the data sheet for VC-118-05
+ * would name VC-118-02. A chunk names a code when it holds its parts in this
+ * order, side by side (retrieve.ts).
  *
  * A word may be a code when one of its terms has a digit and one searches for
  * candidates: a code has to be able to bring in the chunk that names it. A
@@ -174,7 +181,7 @@ export function codeCandidates(words: string[][], terms: PlannedLexicalTerm[]): 
   const generating = new Map(terms.filter((t) => t.generatesCandidates).map((t) => [t.lexeme, t]));
   const inSomeWord = new Set(words.flat());
   const groups = [
-    ...words.map((word) => [...new Set(word.filter(isCodePart))]),
+    ...words.map(codeParts),
     ...[...generating.keys()]
       .filter((lexeme) => hasDigit(lexeme) && !inSomeWord.has(lexeme))
       .map((lexeme) => [lexeme]),

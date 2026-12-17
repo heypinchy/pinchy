@@ -361,7 +361,7 @@ type Tx = Parameters<Parameters<typeof db.transaction>[0]>[0];
  *
  * It also splits the query into words, at whitespace, slashes, commas and
  * semicolons, and each word into lexemes the same two ways, in the order the
- * word holds them, so the codes of the question are planned per word
+ * word holds them and as often, so the codes of the question are planned per word
  * (codeCandidates): `VC-118-02` is three lexemes but one code.
  */
 async function planQueryTerms(
@@ -390,7 +390,8 @@ async function planQueryTerms(
         ORDER BY lex
       ) AS lexemes,
       (SELECT coalesce(jsonb_agg(lexes), '[]'::jsonb) FROM (
-        SELECT ARRAY(SELECT u.lexeme FROM unnest(v.tsv) AS u ORDER BY u.positions[1]) AS lexes
+        SELECT ARRAY(SELECT u.lexeme FROM unnest(v.tsv) AS u, unnest(u.positions) AS p
+                     ORDER BY p) AS lexes
         FROM words
         CROSS JOIN LATERAL (VALUES
           (to_tsvector('simple', w)),
