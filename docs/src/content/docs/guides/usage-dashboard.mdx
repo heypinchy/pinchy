@@ -24,7 +24,7 @@ Open **Usage** from the sidebar (or visit `/usage`).
 - **Total Tokens** — sum of input and output tokens for the selected period and agent filter
 - **Estimated Cost** — running USD estimate based on the per-token prices in your provider's model config. Shows "—" when pricing is unavailable (e.g. local Ollama models) so you can tell the difference between "free" and "no pricing data"
 - **Cache Tokens** — combined cache read and write tokens, shown when cache usage exists. Cache tokens reduce costs (reads are cheaper than fresh input tokens) and this card helps you see how much you're saving
-- **Source Breakdown** — how those tokens split across Chat, System, and Plugin use (see below)
+- **Source Breakdown** — how those tokens split across Chat, System, Plugin, and Indexing / OCR use (see below)
 - **Daily Token Usage** chart — input, output, and cached input tokens over time (the dashed **Cached Input** line combines cache reads and writes; with providers that cache aggressively it usually dwarfs the uncached input). Days with no usage show as zero instead of being skipped, so you see actual gaps rather than misleading interpolation. The chart groups days by your browser's timezone, not UTC
 - **Per-Agent Breakdown** — which agents consume what, sorted by cost. Deleted agents are marked with "(deleted)" so you can still see their historical usage
 - **Per-User Breakdown** <Badge text="Enterprise" variant="note" /> — same numbers split by who chatted with the agent
@@ -34,8 +34,9 @@ Open **Usage** from the sidebar (or visit `/usage`).
 Not every token an agent burns comes from a user message. Pinchy labels each usage record with its source so you can see where the budget actually goes:
 
 - **Chat** — tokens spent on direct conversations with the agent (user messages and the agent's replies).
-- **System** — tokens spent on background work Pinchy triggers on the agent's behalf, such as onboarding interviews, scheduled jobs, or reading scanned pages while indexing a knowledge base. No human sent these messages.
+- **System** — tokens spent on background work Pinchy triggers on the agent's behalf, such as onboarding interviews or scheduled jobs. No human sent these messages.
 - **Plugin** — tokens spent _inside_ a tool call. For example, when an agent asks the `pinchy-files` plugin to read a PDF, the plugin may call a vision model to extract text from scanned pages. Those vision calls are billed to the agent but show up under Plugin, not Chat.
+- **Indexing / OCR** — tokens spent reading scanned pages while Pinchy indexes a knowledge base. Reading a corpus of scans is the expensive part of a first full index, which can outspend all chats on the instance together, so it gets its own card instead of hiding inside System. Pinchy writes one record per indexing run, priced like every other line, so you see what a knowledge base cost to build.
 
 The breakdown only appears once at least two sources have non-zero usage — a lone card (for example "Chat" before any background or plugin work kicks in) would just repeat the Total Tokens figure, so Pinchy hides it until the split actually tells you something. Each card then shows only the buckets that have usage.
 
@@ -48,9 +49,9 @@ Both filters apply to every card and tab on the page.
 
 ## Where the numbers come from
 
-Pinchy writes a usage record whenever an LLM call completes. **Agent chat turns and system usage** (scheduled tasks, channel bots) are both recorded individually and exactly — each turn's OpenClaw trajectory entry carries that turn's precise tokens, so Pinchy records one row per turn (deduplicated, so restarts and retries never double-count). **Plugin-internal LLM calls** (e.g. a plugin transcoding a scanned PDF) are captured separately, reported directly by the plugin. Each record carries the input/output tokens the provider reported, plus cache read and write tokens when the provider supports prompt caching.
+Pinchy writes a usage record whenever an LLM call completes. **Agent chat turns and system usage** (scheduled tasks, channel bots) are both recorded individually and exactly — each turn's OpenClaw trajectory entry carries that turn's precise tokens, so Pinchy records one row per turn (deduplicated, so restarts and retries never double-count). **Plugin-internal LLM calls** (e.g. a plugin transcoding a scanned PDF) are captured separately, reported directly by the plugin. **Indexing OCR** is recorded by the indexer itself, once per run. Each record carries the input/output tokens the provider reported, plus cache read and write tokens when the provider supports prompt caching.
 
-Pinchy multiplies those by the per-million-token prices configured for the model and stores the result in USD with six decimals. Cache tokens use Anthropic-style pricing ratios: cache reads at 10% of the input price, cache writes at 125%.
+Pinchy multiplies those by the per-million-token prices configured for the model and stores the result in USD with six decimals. Indexing OCR is priced from the same table as chat, request by request, so a model whose price depends on prompt length is charged the rate each page's own prompt selects. A plugin's vision calls report a whole tool call at once and are priced at the model's base rate. Cache tokens use Anthropic-style pricing ratios: cache reads at 10% of the input price, cache writes at 125%.
 
 :::note[Tuning the poll interval]
 Chat turns are recorded the moment they complete (the OpenClaw "done" event); system-session turns (scheduled tasks, channel bots) are recorded on the next background sweep. That sweep (every 60 seconds by default) also backstops any chat turn its low-latency path missed. Set `PINCHY_USAGE_POLL_INTERVAL_MS` in your `.env` to override the sweep cadence (the value is in milliseconds, clamped to a 1000 ms floor so a misconfigured value can't hammer OpenClaw). Most deployments never need to set it.

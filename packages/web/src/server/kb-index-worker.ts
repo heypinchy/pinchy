@@ -25,6 +25,8 @@ import { mkdir, rm } from "node:fs/promises";
 import { join } from "node:path";
 
 import { db } from "@/db";
+import { tryModelPricing } from "@/lib/usage-pricing";
+import { estimateTurnCostUsd, type ModelPricing } from "@/lib/usage-cost";
 import { usageRecords } from "@/db/schema";
 import { appendAuditLog, type AuditLogEntry } from "@/lib/audit";
 import { safeProviderError } from "@/lib/audit";
@@ -96,6 +98,11 @@ interface OcrTally {
   skippedPages: number;
   inputTokens: number;
   outputTokens: number;
+  /**
+   * What the page requests cost, summed per request. Null while the model has
+   * no price: unknown is not free, and the usage row must say so.
+   */
+  costUsd: number | null;
 }
 
 /**
@@ -127,15 +134,31 @@ async function resolveIngestDeps(tally: { current: OcrTally | null }): Promise<I
   // Resolved once per run rather than per document: the model choice and the
   // provider key cannot meaningfully change mid-run, and re-resolving would
   // re-read settings once per PDF across a corpus of thousands.
+  let pricing: ModelPricing | null = null;
   const ocr = await resolveKbOcr({
     onUsage: ({ inputTokens, outputTokens }) => {
       const t = tally.current;
       if (!t) return;
       t.inputTokens += inputTokens;
       t.outputTokens += outputTokens;
+      if (pricing) {
+        // Priced per request: a prompt-length tier (Claude Haiku 5.5 costs five
+        // times as much past 100k tokens) is chosen by ONE page's prompt, and a
+        // run's summed input says nothing about that.
+        t.costUsd =
+          (t.costUsd ?? 0) +
+          Number(
+            estimateTurnCostUsd(
+              { inputTokens, outputTokens, cacheReadTokens: 0, cacheWriteTokens: 0 },
+              pricing,
+              inputTokens
+            )
+          );
+      }
     },
   });
   if (ocr) {
+    pricing = await tryModelPricing(ocr.model);
     tally.current = {
       model: ocr.model,
       documents: 0,
@@ -143,6 +166,7 @@ async function resolveIngestDeps(tally: { current: OcrTally | null }): Promise<I
       skippedPages: 0,
       inputTokens: 0,
       outputTokens: 0,
+      costUsd: null,
     };
   }
 
@@ -353,8 +377,8 @@ export async function runNextIndexJob(opts: RunIndexJobOptions = {}): Promise<Kb
  *
  * One row per RUN, not per page: a corpus of scans is hundreds of calls, and
  * the dashboard's question is "what did indexing cost", not "what did page 7
- * cost". The `kb-index:` session key classifies as `system` — background work
- * Pinchy triggered on the agent's behalf, which is exactly what a reindex is.
+ * cost". The `kb-index:` session key classifies as `indexing`, so the dashboard
+ * shows what indexing cost on its own line instead of inside "System".
  *
  * Written inline rather than through /api/internal/usage/record: that route
  * exists so the OpenClaw container can reach the database it has no connection
@@ -376,7 +400,7 @@ async function recordOcrUsage(job: KbIndexJob, ocr: OcrTally | null): Promise<vo
       outputTokens: ocr.outputTokens,
       cacheReadTokens: 0,
       cacheWriteTokens: 0,
-      estimatedCostUsd: null,
+      estimatedCostUsd: ocr.costUsd === null ? null : ocr.costUsd.toFixed(6),
     });
   } catch (err) {
     // Telemetry must never take down a reindex that actually happened — the

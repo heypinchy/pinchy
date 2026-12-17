@@ -32,6 +32,10 @@ vi.mock("@/lib/knowledge/embeddings", async (importOriginal) => ({
   embedTexts: vi.fn(async (texts: string[]) => texts.map(() => Array(768).fill(0.01))),
 }));
 vi.mock("@/lib/knowledge/kb-ocr", () => ({ resolveKbOcr: vi.fn() }));
+// The price table chat uses (OpenClaw's model config). Each case below sets
+// what the table says about the OCR model; the default is "unknown".
+vi.mock("@/lib/usage", () => ({ getModelPricing: vi.fn(async () => null) }));
+vi.mock("@/server/openclaw-client", () => ({ getOpenClawClient: vi.fn(() => ({})) }));
 // The production deps stage their source copies on the artifact volume, which
 // exists only in the container. Here it is a directory of the test's own.
 const artifactVolume = vi.hoisted(() => ({ staging: "" }));
@@ -59,6 +63,8 @@ vi.mock("@/lib/openclaw-config/default-media-models", () => ({
 
 const { resolveKbOcr } = await import("@/lib/knowledge/kb-ocr");
 const { extractPdfPages } = await import("@/lib/knowledge/pdf-extract");
+const { getModelPricing } = await import("@/lib/usage");
+const mockGetModelPricing = vi.mocked(getModelPricing);
 const mockResolveKbOcr = vi.mocked(resolveKbOcr);
 const mockExtractPdfPages = vi.mocked(extractPdfPages);
 const { extractXlsxIsolated } = await import("@/lib/knowledge/xlsx-isolated");
@@ -163,6 +169,78 @@ describe("with a vision model resolved", () => {
       model: OCR_MODEL,
       inputTokens: 900,
       outputTokens: 40,
+    });
+  });
+
+  describe("cost of the run", () => {
+    async function usageRow(jobId: string) {
+      const rows = await db
+        .select()
+        .from(usageRecords)
+        .where(eq(usageRecords.sessionKey, `kb-index:${jobId}`));
+      expect(rows).toHaveLength(1);
+      return rows[0];
+    }
+
+    it("prices the run from the same price table chat uses", async () => {
+      mockGetModelPricing.mockResolvedValue({ input: 2, output: 10 });
+
+      const { job } = await enqueueAndRun();
+
+      // (900 * 2 + 40 * 10) / 1e6 — the row the dashboard and budgets sum.
+      expect((await usageRow(job.id)).estimatedCostUsd).toBe("0.002200");
+      expect(mockGetModelPricing).toHaveBeenCalledWith(expect.anything(), OCR_MODEL);
+    });
+
+    it("picks the price tier per page request, not for the summed run", async () => {
+      // Haiku 5.5 costs five times as much once ONE prompt passes 100k tokens.
+      // A run of many small pages sums to far past 100k without a single page
+      // ever crossing it, so pricing the sum would overcharge by 5x.
+      const tier = (input: number, output: number) => ({
+        input,
+        output,
+        cacheRead: 0,
+        cacheWrite: 0,
+      });
+      mockGetModelPricing.mockResolvedValue({
+        input: 0.1,
+        output: 0.5,
+        tieredPricing: [
+          { ...tier(0.1, 0.5), range: [0, 100001] },
+          { ...tier(0.5, 2.5), range: [100001] },
+        ],
+      });
+      mockResolveKbOcr.mockImplementation(async (deps) => ({
+        model: OCR_MODEL,
+        ocrPage: async () => {
+          for (let i = 0; i < 3; i++) deps?.onUsage?.({ inputTokens: 60_000, outputTokens: 1_000 });
+          return "text";
+        },
+      }));
+
+      const { job } = await enqueueAndRun();
+
+      // 3 * (60_000 * 0.1 + 1_000 * 0.5) / 1e6, all in the short tier.
+      expect((await usageRow(job.id)).estimatedCostUsd).toBe("0.019500");
+    });
+
+    it("leaves the cost empty when the table has no price for the model", async () => {
+      mockGetModelPricing.mockResolvedValue(null);
+
+      const { job } = await enqueueAndRun();
+
+      // Null, not "0.000000": a model without a price is unknown, not free.
+      expect((await usageRow(job.id)).estimatedCostUsd).toBeNull();
+    });
+
+    it("leaves the cost empty, and still records the tokens, when the price lookup throws", async () => {
+      mockGetModelPricing.mockRejectedValue(new Error("gateway down"));
+
+      const { job } = await enqueueAndRun();
+
+      const row = await usageRow(job.id);
+      expect(row.estimatedCostUsd).toBeNull();
+      expect(row.inputTokens).toBe(900);
     });
   });
 
