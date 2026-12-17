@@ -347,6 +347,17 @@ describe("provider refusal → honest 'the provider declined' message and a way 
     expect(PROVIDER_REFUSAL_MESSAGE).not.toMatch(/LLM request failed/i);
   });
 
+  it.each([
+    "Chat stopped as a precaution. Review the findings in chat before continuing.",
+    "The provider stopped this request as a safety precaution (misalignment).",
+    "Anthropic refusal (category: bio)",
+  ])("shows our message, not OpenClaw's, for %s", (text) => {
+    // Pinchy shows no "findings" in chat, so OpenClaw's wording would point at
+    // something the user cannot see.
+    expect(presentProviderError(text, "gpt-5")).toBe(PROVIDER_REFUSAL_MESSAGE);
+    expect(getErrorHint(text, "member")).toBe(PROVIDER_REFUSAL_HINT_MEMBER);
+  });
+
   it("tells a member to rephrase or ask an administrator for another model", () => {
     expect(getErrorHint(refusal, "member")).toBe(PROVIDER_REFUSAL_HINT_MEMBER);
     expect(PROVIDER_REFUSAL_HINT_MEMBER).toMatch(/rephras/i);

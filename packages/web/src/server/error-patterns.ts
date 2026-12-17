@@ -70,17 +70,23 @@ export const PROVIDER_REJECTED_GENERIC_PATTERN =
 /**
  * The model provider declined to answer: Anthropic's `stop_reason: "refusal"`
  * (its safety classifiers, e.g. category "bio", also fire on harmless
- * food-microbiology questions). OpenClaw 2026.9.2 marks the assistant turn with
+ * food-microbiology questions). OpenClaw 2026.9.2+ (verified on 2026.12.1) marks the assistant turn with
  * a `provider_refusal` diagnostic, treats it as a terminal outcome (no retry, no
  * failover to a fallback model) and renders exactly
  * "The provider refused this request (category: bio). Revise the request and
  * try again." (`formatProviderRefusalText`). The second alternative is the raw
- * stop reason, for any path that lets it through uncollapsed. Older OpenClaw
+ * stop reason, for any path that lets it through uncollapsed. 2026.12.1 also
+ * renders OpenAI's category `misalignment` as "Chat stopped as a precaution.
+ * Review the findings in chat before continuing." or, legacy, "The provider
+ * stopped this request as a safety precaution (misalignment)." — Pinchy shows
+ * no "findings", so those need our message too. `^anthropic refusal` is
+ * OpenClaw's raw error message, in case it arrives via `meta.error.message`.
+ * Older OpenClaw
  * collapsed a refusal into the bare "LLM request failed.", which carries no
  * token and stays `unknown`.
  */
 export const PROVIDER_REFUSAL_PATTERN =
-  /provider refused this request|unhandled stop reason: refusal/i;
+  /provider refused this request|unhandled stop reason: refusal|chat stopped as a precaution|stopped this request as a safety precaution|^anthropic refusal\b/i;
 
 /**
  * OpenClaw's upstream schema/format rejection (verified on staging: Gemini 3
