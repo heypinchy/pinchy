@@ -135,7 +135,7 @@ export async function restoreArchivedChats(
   return total;
 }
 
-async function listActiveAgents(): Promise<{ id: string; name: string }[]> {
+export async function listActiveAgents(): Promise<{ id: string; name: string }[]> {
   return db
     .select({ id: agents.id, name: agents.name })
     .from(agents)

@@ -105,7 +105,8 @@ export function createAgentReadinessGate(
  */
 export async function retireInboxRun(
   client: OpenClawClient,
-  run: { agentId: string; sessionKey: string }
+  /** `sessionId` when the caller has it: the key lookup does not find an archived session. */
+  run: { agentId: string; sessionKey: string; sessionId?: string }
 ): Promise<void> {
   const agent = await db.query.agents.findFirst({
     where: eq(agents.id, run.agentId),
@@ -117,6 +118,7 @@ export async function retireInboxRun(
     userId: "system",
     agentName: agent?.name ?? run.agentId,
     sessionKey: run.sessionKey,
+    ...(run.sessionId ? { sessionId: run.sessionId } : {}),
   });
   if (recorded === null) {
     throw new Error("its usage could not be recorded; keeping it for the usage poller");

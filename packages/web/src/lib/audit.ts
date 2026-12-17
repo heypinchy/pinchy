@@ -226,6 +226,9 @@ export type AuditEventType =
   | "knowledge.source_downloaded"
   | "knowledge.reindex"
   | "inbox.claim_reset"
+  // Sessions of finished inbox runs from before the run adapter removed them
+  // itself, removed by retireInboxBacklog on connect. One row per agent.
+  | "inbox.sessions_retired"
   | "approval.requested"
   | "approval.granted"
   | "approval.denied"
@@ -1086,6 +1089,18 @@ export type AuditLogEntry =
         purpose: "invite" | "password_reset" | "test";
         /** The invite (or reset token) the email carried a link to. */
         invite?: { id: string };
+      };
+    })
+  | (AuditLogBase & {
+      eventType: "inbox.sessions_retired";
+      detail: {
+        // Sessions of finished inbox runs that were still in OpenClaw, removed
+        // (transcript included) after their usage was recorded. `kept` ones
+        // could not be removed and are tried again on the next connect.
+        agent: EntityRef;
+        retired: number;
+        kept: number;
+        sweepId: string;
       };
     })
   | (AuditLogBase & {

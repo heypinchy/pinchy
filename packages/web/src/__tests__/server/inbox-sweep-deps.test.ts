@@ -223,6 +223,16 @@ describe("retireInboxRun", () => {
     mockAgentFindFirst.mockResolvedValue({ name: "Inbox Agent" });
   });
 
+  it("reads the usage of a known session id, so an archived session is found too", async () => {
+    mockRecordUsage.mockResolvedValue(0);
+
+    await retireInboxRun(sessionsClient(), { ...run, sessionId: "s-archived" });
+
+    expect(mockRecordUsage).toHaveBeenCalledWith(
+      expect.objectContaining({ sessionKey: run.sessionKey, sessionId: "s-archived" })
+    );
+  });
+
   it("records the run's usage, then deletes the session and its transcript", async () => {
     // The usage poller is the only other place an inbox run's tokens are
     // counted, and it cannot see a session that is gone: record first.
