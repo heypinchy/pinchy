@@ -83,6 +83,7 @@ const retrievedChunks = [
     text: "Employees get 25 days of vacation per year.",
     sourcePath: "/data/hr/handbook.pdf",
     locator: { kind: "page" as const, page: 4 },
+    archived: false,
     score: 0.9,
   },
   {
@@ -91,6 +92,7 @@ const retrievedChunks = [
     text: "Unused vacation carries over up to 5 days.",
     sourcePath: "/data/hr/handbook.pdf",
     locator: { kind: "page" as const, page: 5 },
+    archived: false,
     score: 0.7,
   },
 ];
@@ -150,6 +152,7 @@ describe("POST /api/internal/knowledge/search", () => {
           citationPath: "hr/handbook.pdf",
           locator: { kind: "page", page: 4 },
           docName: "handbook.pdf",
+          archived: false,
         },
         {
           chunkId: "chunk-2",
@@ -158,6 +161,7 @@ describe("POST /api/internal/knowledge/search", () => {
           citationPath: "hr/handbook.pdf",
           locator: { kind: "page", page: 5 },
           docName: "handbook.pdf",
+          archived: false,
         },
       ],
       searchable: true,
@@ -221,6 +225,35 @@ describe("POST /api/internal/knowledge/search", () => {
     expect(body.results[0].citationPath).toBe(
       "customer/OLD/archive-2012/datasheets/product-insert.pdf"
     );
+  });
+
+  it("passes the document's archived status through, whatever its path looks like", async () => {
+    // The model reads the path to decide whether a passage is archived, and the
+    // path misleads both ways: a current file under /Archiv/Projekte/ (a folder
+    // above the grant, #1420) looks archived, and an archived one need not say
+    // so. The status is the one fact that does not.
+    mockRetrieve.mockResolvedValueOnce([
+      {
+        chunkId: "c-current",
+        documentId: "d1",
+        text: "Current.",
+        sourcePath: "/data/Archiv/Projekte/plan.pdf",
+        locator: null,
+        archived: false,
+        score: 0.5,
+      },
+      {
+        chunkId: "c-old",
+        documentId: "d2",
+        text: "Old.",
+        sourcePath: "/data/hr/policy-2019.pdf",
+        locator: null,
+        archived: true,
+        score: 0.4,
+      },
+    ]);
+    const body = await (await POST(makeRequest(validBody))).json();
+    expect(body.results.map((r: { archived: boolean }) => r.archived)).toEqual([false, true]);
   });
 
   it("passes a null locator through instead of inventing a page for it", async () => {

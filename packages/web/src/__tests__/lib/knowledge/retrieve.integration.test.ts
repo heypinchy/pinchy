@@ -373,6 +373,31 @@ it("includes archived chunks when includeArchived is set (the 'search the archiv
   expect(withOptIn.map((r) => r.chunkId)).toContain(archived.chunkId);
 });
 
+it("marks each chunk with whether its document is archived, from the document's status and not its path", async () => {
+  // A current document can sit under a folder that looks like an archive
+  // (/Archiv/Projekte/ above the grant, #1420), and the model only sees the
+  // path — so the status has to travel with the chunk.
+  const current = await seedChunk({
+    sourcePath: "/data/Archiv/Projekte/current-plan.pdf",
+    text: "The vacation policy allows unlimited PTO.",
+    embedding: oneHot(0),
+  });
+  const archived = await seedChunk({
+    sourcePath: "/data/OLD/expired-cert.pdf",
+    text: "The vacation policy allows unlimited PTO.",
+    embedding: oneHot(0),
+    status: "archived",
+  });
+
+  const { deps } = fakeDeps();
+  const results = await retrieve(ORG_ID, ["/data"], "vacation policy", deps, {
+    includeArchived: true,
+  });
+
+  expect(results.find((r) => r.chunkId === current.chunkId)?.archived).toBe(false);
+  expect(results.find((r) => r.chunkId === archived.chunkId)?.archived).toBe(true);
+});
+
 // --- crowding control (#858): one dominant document must not occupy the ---
 // --- whole result list                                                  ---
 

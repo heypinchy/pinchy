@@ -195,6 +195,8 @@ export async function POST(request: NextRequest) {
       citationPath: toCitationPath(chunk.sourcePath),
       locator: chunk.locator,
       docName: basename(chunk.sourcePath),
+      // The status, not a guess from the path: see RetrievedChunk.archived.
+      archived: chunk.archived,
     })),
     // False only when nothing was found AND nothing under the granted paths is
     // indexed: the tool then tells the model to stop instead of retrying.

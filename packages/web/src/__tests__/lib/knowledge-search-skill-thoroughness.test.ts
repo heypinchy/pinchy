@@ -70,4 +70,9 @@ describe("knowledge-search skill: search thoroughly before abstaining", () => {
     expect(body).toMatch(/nothing to search/i);
     expect(body).toMatch(/not a miss/i);
   });
+
+  it("tells archived passages apart by the (archived) marker, not by the folder name", () => {
+    expect(body).toMatch(/marked `\(archived\)`/);
+    expect(body).toMatch(/not (by )?the folder name|folder name is not/i);
+  });
 });

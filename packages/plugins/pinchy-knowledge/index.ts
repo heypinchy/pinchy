@@ -118,6 +118,12 @@ export interface KnowledgeSearchResult {
   citationPath: string;
   locator: ChunkLocator | null;
   docName: string;
+  /**
+   * The document's status, not a reading of its path: a current file can sit
+   * under a folder that looks like an archive above the grant (#1420). Absent
+   * from a route that predates the field, which prints no marker.
+   */
+  archived?: boolean;
 }
 
 export interface DocumentRef {
@@ -335,6 +341,14 @@ const NOTHING_SEARCHABLE =
   "nothing can come back. Tell the user, in the language of their question, that the knowledge " +
   "base has no documents to search at the moment instead of answering from memory.";
 
+/**
+ * Said only when a result holds an archived passage. The marker is printed in
+ * the Sources line, which the contract tells the model to copy as written, so
+ * it reaches the reader's list too.
+ */
+const ARCHIVED_NOTE =
+  "Passages marked (archived) come from archived documents and may be superseded: when you use one, say so, name its path, and do not present it as the current rule or figure.";
+
 /** The empty state after a search that already included the archive: nowhere left to widen. */
 const NO_RESULTS_ARCHIVE_INCLUDED =
   "No matching passages found in the knowledge base, archived documents included. If you " +
@@ -380,11 +394,13 @@ export function formatWithCitations(
   const sources = results
     .map((result, index) => {
       const anchor = result.locator ? ` (${formatLocator(result.locator)})` : "";
-      return `[${index + 1}] ${result.citationPath}${anchor}: "${result.text}"`;
+      const marker = result.archived ? " (archived)" : "";
+      return `[${index + 1}] ${result.citationPath}${marker}${anchor}: "${result.text}"`;
     })
     .join("\n\n");
   const language = question ? namedAnswerLanguage(question) : ANSWER_LANGUAGE;
-  return `${CITATION_CONTRACT}\n\n${SOURCES_OPEN}\n${sources}\n${SOURCES_CLOSE}\n\n${language}`;
+  const archivedNote = results.some((result) => result.archived) ? ` ${ARCHIVED_NOTE}` : "";
+  return `${CITATION_CONTRACT}${archivedNote}\n\n${SOURCES_OPEN}\n${sources}\n${SOURCES_CLOSE}\n\n${language}`;
 }
 
 function normalizeBaseUrl(url: string): string {
@@ -521,7 +537,7 @@ const plugin = {
               include_archived: {
                 type: "boolean",
                 description:
-                  "Also search archived documents (OLD/Archive folders). By default only current documents are searched, so a superseded document does not outrank the current one. Set it when the user asks for archived or historical material, and as a last retry when searches without it found nothing. What only this search finds comes from archived documents: tell the user so, and that it may be superseded.",
+                  "Also search archived documents (OLD/Archive folders). By default only current documents are searched, so a superseded document does not outrank the current one. Set it when the user asks for archived or historical material, and as a last retry when searches without it found nothing. The search also returns current passages: only those marked (archived) in the result come from archived documents. Tell the user so, and that they may be superseded.",
               },
             },
             required: ["query"],

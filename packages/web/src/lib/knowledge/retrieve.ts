@@ -29,6 +29,13 @@ export interface RetrievedChunk {
   sourcePath: string;
   /** Where in the document this chunk sits (page / slide / heading path / sheet+rows). Null when the format offers no stable anchor. */
   locator: ChunkLocator | null;
+  /**
+   * Whether the chunk's document is archived (`kb_documents.status`). Only
+   * ever true when `includeArchived` was set. It travels with the chunk because
+   * the path cannot say: a current file can sit under a folder that looks like
+   * an archive above the grant (#1420), and an archived one need not.
+   */
+  archived: boolean;
   /** Fused RRF score (higher is more relevant). Not a probability or a distance. */
   score: number;
 }
@@ -87,6 +94,7 @@ interface RetrieveRow extends Record<string, unknown> {
   chunk_text: string;
   source_path: string;
   locator: ChunkLocator | null;
+  doc_status: string;
   score: string | number;
 }
 
@@ -224,9 +232,11 @@ export async function retrieve(
              c.chunk_text AS chunk_text,
              c.source_path AS source_path,
              c.locator AS locator,
+             d.status AS doc_status,
              r.score AS score
       FROM ranked r
       JOIN kb_chunks c ON c.id = r.chunk_id
+      JOIN kb_documents d ON d.id = c.document_id
       WHERE r.doc_rank <= ${maxChunksPerDoc}
       ORDER BY r.score DESC, r.chunk_id
       LIMIT ${k}
@@ -238,6 +248,7 @@ export async function retrieve(
       text: row.chunk_text,
       sourcePath: row.source_path,
       locator: row.locator,
+      archived: row.doc_status === "archived",
       score: Number(row.score),
     }));
   });

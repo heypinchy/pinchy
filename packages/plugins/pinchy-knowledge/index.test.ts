@@ -497,6 +497,65 @@ describe("CITATION_CONTRACT retry sequence", () => {
   });
 });
 
+describe("archived marker", () => {
+  // With include_archived the result mixes current and archived passages, and
+  // the model has only the path to tell them apart. The path misleads: a
+  // current file can sit under /Archiv/Projekte/ above the grant (#1420). So
+  // the route sends the status and the tool prints it next to the path.
+  const current = {
+    chunkId: "c1",
+    text: "Current rule.",
+    sourcePath: "/data/Archiv/Projekte/plan.pdf",
+    citationPath: "Archiv/Projekte/plan.pdf",
+    locator: { kind: "page", page: 2 } as const,
+    docName: "plan.pdf",
+    archived: false,
+  };
+  const archived = {
+    chunkId: "c2",
+    text: "Old rule.",
+    sourcePath: "/data/hr/policy-2019.pdf",
+    citationPath: "hr/policy-2019.pdf",
+    locator: null,
+    docName: "policy-2019.pdf",
+    archived: true,
+  };
+
+  it("prints (archived) next to the path of an archived passage only", () => {
+    const out = formatWithCitations([current, archived], undefined, true);
+    expect(out).toContain('[1] Archiv/Projekte/plan.pdf (p. 2): "Current rule."');
+    expect(out).toContain('[2] hr/policy-2019.pdf (archived): "Old rule."');
+  });
+
+  it("puts the marker before the position", () => {
+    const out = formatWithCitations([{ ...archived, locator: { kind: "page", page: 3 } }]);
+    expect(out).toContain('[1] hr/policy-2019.pdf (archived) (p. 3): "Old rule."');
+  });
+
+  it("prints no marker for a result without the flag (a route from before it existed)", () => {
+    const { archived: _omit, ...legacy } = archived;
+    expect(formatWithCitations([legacy])).not.toContain("(archived)");
+  });
+
+  it("tells the model what the marker means and how to treat such passages", () => {
+    const out = formatWithCitations([archived]);
+    expect(out).toMatch(/marked \(archived\)/);
+    expect(out).toMatch(/may be superseded/i);
+  });
+
+  it("describes include_archived as a search that also returns current passages", async () => {
+    const api = createMockApi(defaultConfig);
+    const { default: plugin } = await import("./index");
+    plugin.register!(api as any);
+    const tool = mockRegisterTool.mock.calls[0][0]({ agentId: "agent-1" });
+    const description = tool.parameters.properties.include_archived.description as string;
+    expect(description).toMatch(/also returns current/i);
+    expect(description).toMatch(/marked \(archived\)/);
+    // The old wording claimed everything this search finds is archived.
+    expect(description).not.toMatch(/What only this search finds comes from archived documents/);
+  });
+});
+
 describe("nothing searchable", () => {
   // An agent with no granted folders, or whose folders are not indexed yet,
   // gets an empty result for every query. Retrying with other wording or the
