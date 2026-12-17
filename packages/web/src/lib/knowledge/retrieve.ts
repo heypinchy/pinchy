@@ -98,14 +98,21 @@ const DEFAULT_RRF_K = 60;
 const DEFAULT_MAX_CHUNKS_PER_DOC = 3;
 
 /**
- * A chunk's file name and folders as a tsvector. Slashes, underscores and
- * dots become spaces first, so `KS-4410-C/VC-118_SDS.md` tokenizes the way a
- * question naming those codes does; the whole path would otherwise be one
- * unsearchable token. Must stay identical to the expression of the
- * `idx_kb_chunks_path_tsv` index (drizzle/0086_kb_chunk_path_search.sql), or
- * the planner cannot use it.
+ * Where a file path splits into words: at slashes, underscores and dots, so
+ * `KS-4410-C/VC-118_SDS.md` tokenizes the way a question naming those codes
+ * does; the whole path would otherwise be one unsearchable token. A dot
+ * between two digits stays, because `1.4404` is a material number and `3.1`
+ * a certificate type, not a file extension. Inlined, never bound as a
+ * parameter: the index below matches only the literal expression.
  */
-export const CHUNK_PATH_TSVECTOR = sql`to_tsvector('simple', regexp_replace(c.source_path, '[/_.]+', ' ', 'g'))`;
+const PATH_WORD_SEPARATORS = sql.raw(String.raw`'[/_]+|(?<![0-9])\.|\.(?![0-9])'`);
+
+/**
+ * A chunk's file name and folders as a tsvector. Must stay identical to the
+ * expression of the `idx_kb_chunks_path_tsv` index
+ * (drizzle/0086_kb_chunk_path_search.sql), or the planner cannot use it.
+ */
+export const CHUNK_PATH_TSVECTOR = sql`to_tsvector('simple', regexp_replace(c.source_path, ${PATH_WORD_SEPARATORS}, ' ', 'g'))`;
 
 /**
  * Dictionaries whose stopword lists are dropped from the query. Questions
@@ -124,11 +131,12 @@ function tsqueryOperand(text: SQL): SQL {
  * The tsquery for one query lexeme. Cast verbatim (`::tsquery`) rather than
  * through `to_tsquery`, which would tokenize the lexeme again. A number also
  * matches with the opposite sign: the tokenizer reads the hyphen in
- * `KS-4410-C` as the sign of `-4410`, and "4410" must still find it.
+ * `KS-4410-C` as the sign of `-4410`, and in `EN10204-3.1` as the sign of
+ * `-3.1`; "4410" and "3.1" must still find them.
  */
 function lexemeQuery(lex: SQL): SQL {
   const flipped = sql`CASE WHEN left(${lex}, 1) = '-' THEN substr(${lex}, 2) ELSE '-' || ${lex} END`;
-  return sql`(${tsqueryOperand(lex)} || CASE WHEN ${lex} ~ '^-?[0-9]+$' THEN ' | ' || ${tsqueryOperand(flipped)} ELSE '' END)::tsquery`;
+  return sql`(${tsqueryOperand(lex)} || CASE WHEN ${lex} ~ '^-?[0-9]+(\\.[0-9]+)*$' THEN ' | ' || ${tsqueryOperand(flipped)} ELSE '' END)::tsquery`;
 }
 
 interface LexicalTermRow extends Record<string, unknown> {

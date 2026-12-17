@@ -4,10 +4,11 @@
 -- (`KS-4410-C/declaration-of-conformity.md`, `VC-118_SDS.pdf`) finds it.
 -- Slashes, underscores and dots become spaces first, so the path tokenizes
 -- the way a question naming the code does; the whole path would otherwise be
--- one token. The expression must stay identical to CHUNK_PATH_TSVECTOR in
+-- one token. A dot between two digits stays: `1.4404/` is a material number
+-- and `EN10204-3.1/` a certificate type, not a file extension. The expression must stay identical to CHUNK_PATH_TSVECTOR in
 -- src/lib/knowledge/retrieve.ts, or the planner cannot use the index;
 -- retrieve.integration.test.ts checks that it does.
 --
 -- An index only: no column, no table rewrite, nothing to re-index. Building
 -- it reads every existing chunk once, a few seconds for 300,000 chunks.
-CREATE INDEX IF NOT EXISTS "idx_kb_chunks_path_tsv" ON "kb_chunks" USING gin (to_tsvector('simple', regexp_replace("source_path", '[/_.]+', ' ', 'g')));
+CREATE INDEX IF NOT EXISTS "idx_kb_chunks_path_tsv" ON "kb_chunks" USING gin (to_tsvector('simple', regexp_replace("source_path", '[/_]+|(?<![0-9])\.|\.(?![0-9])', ' ', 'g')));

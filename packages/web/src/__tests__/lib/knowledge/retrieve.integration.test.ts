@@ -699,6 +699,33 @@ describe("the lexical arm", () => {
     expect(byFileName.map((r) => r.chunkId)).toContain(sds.chunkId);
   });
 
+  it("keeps a dotted code in a folder name whole: a material number, a certificate type", async () => {
+    await seedVectorNeighbours(2);
+    const millCert = await seedChunk({
+      sourcePath: "/data/certs/1.4404/mill-certificate.md",
+      text: "Chemical composition and tensile test results for heat 5521.",
+      embedding: oneHot(200),
+    });
+    const inspection = await seedChunk({
+      sourcePath: "/data/certs/EN10204-3.1/heat-5521.md",
+      text: "Signed by the authorised inspection representative of the works.",
+      embedding: oneHot(201),
+    });
+
+    const { deps } = fakeDeps();
+    const byMaterial = await retrieve(ORG_ID, ["/data"], "Which documents cover 1.4404?", deps, {
+      candidateK: 2,
+    });
+    // The tokenizer reads "EN10204-3.1" as "en10204" and "-3.1": the type
+    // keeps the hyphen as a sign, the way a part number does.
+    const byType = await retrieve(ORG_ID, ["/data"], "Do we have a type 3.1 document?", deps, {
+      candidateK: 2,
+    });
+
+    expect(byMaterial.map((r) => r.chunkId)).toContain(millCert.chunkId);
+    expect(byType.map((r) => r.chunkId)).toContain(inspection.chunkId);
+  });
+
   it("matches a code written without its hyphen to the hyphenated code in the text", async () => {
     await seedVectorNeighbours(2);
     const datasheet = await seedChunk({
