@@ -35,6 +35,8 @@ export const SYSTEM_ACTOR_LABELS: Readonly<Record<string, string>> = {
   watchdog: "Chat run watchdog",
   "inbox-sweep": "Inbox sweep",
   "invite-claim": "Invite claim",
+  "restore-archived-chats": "Chat restore",
+  "retire-inbox-backlog": "Inbox cleanup",
 };
 
 /** Labels for system actor ids of the form `<prefix><name>`, e.g. `plugin:pinchy-odoo`. */

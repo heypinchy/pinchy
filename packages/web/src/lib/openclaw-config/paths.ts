@@ -128,3 +128,9 @@ export const REQUIRED_BUNDLED_PLUGINS = [
   // `openclaw memory` CLI (heal-memory-indexes.sh, operators).
   "memory-core",
 ] as const;
+
+// How long OpenClaw's session maintenance leaves an interactive session alone
+// (`session.maintenance.preserveRecent`). 100 years: a user's chat goes when
+// they delete it, never because it idled. See the `session` block in build.ts.
+// config/openclaw.json carries the same value for a fresh volume.
+export const OPENCLAW_CHAT_RETENTION = "36500d";

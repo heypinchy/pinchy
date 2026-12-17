@@ -22,6 +22,7 @@ export interface ShutdownDeps {
   stopKbIndexWorker: ShutdownStopFn;
   stopUsagePoller: ShutdownStopFn;
   stopMemoryAuditWatcher: ShutdownStopFn;
+  stopInboxBacklogRetry: ShutdownStopFn;
   getOpenclawClient: () => { disconnect: () => void | Promise<void> } | null;
   wss: Pick<WebSocketServer, "clients" | "close">;
   closeHttpServer: () => Promise<void>;
@@ -53,6 +54,7 @@ export function buildShutdownSteps(deps: ShutdownDeps): ShutdownStopFn[] {
     () => deps.stopKbIndexWorker(),
     () => deps.stopUsagePoller(),
     () => deps.stopMemoryAuditWatcher(),
+    () => deps.stopInboxBacklogRetry(),
     // Disconnect from the OpenClaw Gateway cleanly so the WS + its in-flight
     // RPCs don't dangle past the HTTP server close (#263). The client is
     // assigned later in boot; the getter reads it at shutdown time.

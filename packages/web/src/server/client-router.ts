@@ -5,6 +5,7 @@ import type {
   ChatOptions,
   AgentWaitResult,
 } from "openclaw-node";
+import { listAgentSessions } from "@/lib/chats/list-agent-sessions";
 import { chatWithDispatchRaceRetry } from "@/server/chat-dispatch-retry";
 import { dispatchableAgentIds, waitForAgentInRuntime } from "@/server/agent-readiness";
 import type { WebSocket } from "ws";
@@ -1186,16 +1187,12 @@ export class ClientRouter {
       if (messages.length === 0) {
         // Determine whether to retry. The cache may be empty after a Pinchy restart
         // (seedSessionCache races with this request), so fall back to a live check
-        // via sessions.list() when the cache is cold.
+        // via listAgentSessions() when the cache is cold.
         sessionKnown = this.sessionCache.has(sessionKey);
 
         if (!sessionKnown) {
           try {
-            const listResult = (await this.openclawClient.sessions.list()) as {
-              sessions?: { key: string }[];
-            };
-            const sessions = listResult?.sessions ?? [];
-            this.sessionCache.refresh(sessions);
+            this.sessionCache.refresh(await listAgentSessions(this.openclawClient, agent.id));
             sessionKnown = this.sessionCache.has(sessionKey);
           } catch {
             // sessions.list() failed — proceed without retry

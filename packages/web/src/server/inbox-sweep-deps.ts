@@ -20,6 +20,7 @@ import { getExhaustedBlockingBudget } from "@/lib/budgets";
 import { createEmailPort } from "@/lib/email-workflows/port";
 import { createOpenClawRunAgent } from "@/lib/email-workflows/run-adapter";
 import type { SweepDeps } from "@/lib/email-workflows/sweep";
+import { recordSessionTurnsUsage } from "@/lib/usage-per-turn";
 import { dispatchableAgentIds, waitForAgentInRuntime } from "@/server/agent-readiness";
 
 /** The slice of the gateway client the sweep's dependencies need. */
@@ -94,8 +95,46 @@ export function createAgentReadinessGate(
   };
 }
 
+/**
+ * Removes a finished inbox run's session, transcript included.
+ *
+ * Its usage is recorded first: once the session is gone, nothing can count its
+ * tokens. When that recording fails, the session stays and the call throws;
+ * the backlog sweep (`retire-inbox-backlog`) tries it again. The usage poller
+ * may count a live one meanwhile, but it does not list archived sessions.
+ */
+export async function retireInboxRun(
+  client: OpenClawClient,
+  /** `sessionId` when the caller has it: the key lookup does not find an archived session. */
+  run: { agentId: string; sessionKey: string; sessionId?: string }
+): Promise<void> {
+  const agent = await db.query.agents.findFirst({
+    where: eq(agents.id, run.agentId),
+    columns: { name: true },
+  });
+  const recorded = await recordSessionTurnsUsage({
+    openclawClient: client,
+    agentId: run.agentId,
+    userId: "system",
+    agentName: agent?.name ?? run.agentId,
+    sessionKey: run.sessionKey,
+    ...(run.sessionId ? { sessionId: run.sessionId } : {}),
+  });
+  if (recorded === null) {
+    throw new Error("its usage could not be recorded; keeping it to try again");
+  }
+  // `expectedSessionId` is in the gateway's `sessions.delete` schema but not
+  // in openclaw-node's options type: a new session under the same key since
+  // the usage was read had its usage not recorded, so it must not go.
+  const options: { deleteTranscript: boolean; expectedSessionId?: string } = {
+    deleteTranscript: true,
+    ...(run.sessionId ? { expectedSessionId: run.sessionId } : {}),
+  };
+  await client.sessions.delete(run.sessionKey, options);
+}
+
 /** Everything {@link import("@/lib/email-workflows/sweep").runReconciliationSweep} needs to run for real. */
-export function buildSweepDeps(client: SweepGatewayClient): SweepDeps {
+export function buildSweepDeps(client: OpenClawClient): SweepDeps {
   return {
     createPort: createEmailPort,
     runAgent: createOpenClawRunAgent({
@@ -103,6 +142,7 @@ export function buildSweepDeps(client: SweepGatewayClient): SweepDeps {
       loadAgentModel,
       waitForAgentReady: createAgentReadinessGate(client),
       isBudgetBlocked: async (agentId) => (await getExhaustedBlockingBudget(agentId)) !== null,
+      retireSession: (run) => retireInboxRun(client, run),
     }),
   };
 }

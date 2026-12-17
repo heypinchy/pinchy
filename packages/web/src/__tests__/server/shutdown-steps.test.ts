@@ -16,10 +16,10 @@ function makeFakeClient(readyState: number) {
 // these four have no `calls` entry of their own, so they are driven by index.
 // Named here so inserting a step is one edit rather than a hunt for magic
 // numbers.
-const STEP_OPENCLAW_DISCONNECT = 8;
-const STEP_WS_DRAIN = 9;
-const STEP_CLOSE_HTTP_SERVER = 10;
-const STEP_CLOSE_DB = 11;
+const STEP_OPENCLAW_DISCONNECT = 9;
+const STEP_WS_DRAIN = 10;
+const STEP_CLOSE_HTTP_SERVER = 11;
+const STEP_CLOSE_DB = 12;
 
 function makeDeps(overrides: Partial<ShutdownDeps> = {}, calls: string[] = []): ShutdownDeps {
   const wssClose = vi.fn((cb: () => void) => cb());
@@ -48,6 +48,9 @@ function makeDeps(overrides: Partial<ShutdownDeps> = {}, calls: string[] = []): 
     stopMemoryAuditWatcher: vi.fn(async () => {
       calls.push("stopMemoryAuditWatcher");
     }),
+    stopInboxBacklogRetry: vi.fn(() => {
+      calls.push("stopInboxBacklogRetry");
+    }),
     getOpenclawClient: vi.fn(() => null),
     wss: {
       clients: new Set(),
@@ -64,12 +67,12 @@ function makeDeps(overrides: Partial<ShutdownDeps> = {}, calls: string[] = []): 
 }
 
 describe("buildShutdownSteps (#263)", () => {
-  it("returns exactly 12 steps in the documented order", async () => {
+  it("returns exactly 13 steps in the documented order", async () => {
     const calls: string[] = [];
     const deps = makeDeps({}, calls);
     const steps = buildShutdownSteps(deps);
 
-    expect(steps).toHaveLength(12);
+    expect(steps).toHaveLength(13);
 
     for (const step of steps) {
       await step();
@@ -86,6 +89,7 @@ describe("buildShutdownSteps (#263)", () => {
       "stopKbIndexWorker",
       "stopUsagePoller",
       "stopMemoryAuditWatcher",
+      "stopInboxBacklogRetry",
       // disconnect + WS drain + closeHttpServer produce no `calls` entry by
       // default (getOpenclawClient -> null, no fake ws clients), so the next
       // recorded entries are:
@@ -115,6 +119,7 @@ describe("buildShutdownSteps (#263)", () => {
     expect(deps.stopAuditVerifyJob).toHaveBeenCalledTimes(1);
     expect(deps.stopUsagePoller).toHaveBeenCalledTimes(1);
     expect(deps.stopMemoryAuditWatcher).toHaveBeenCalledTimes(1);
+    expect(deps.stopInboxBacklogRetry).toHaveBeenCalledTimes(1);
     expect(client.disconnect).toHaveBeenCalledTimes(1);
     expect(deps.wss.close).toHaveBeenCalledTimes(1);
     expect(deps.closeHttpServer).toHaveBeenCalledTimes(1);

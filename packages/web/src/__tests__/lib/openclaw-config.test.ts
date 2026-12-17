@@ -593,6 +593,37 @@ describe("regenerateOpenClawConfig", () => {
     expect(config.gateway).not.toHaveProperty("uploads");
   });
 
+  it("keeps every chat a user can open out of OpenClaw's session cleanup", async () => {
+    // OpenClaw's session maintenance archives (2026.12) or deletes (2026.7–9)
+    // any session idle for 30 days, and archives the oldest past `maxEntries`.
+    // An archived session drops out of `sessions.list` and refuses `chat.send`,
+    // so a user's chat would vanish from Pinchy and stop taking messages. A
+    // chat is the user's data; it goes when they delete it, not when it idles.
+    // `preserveRecent` exempts interactive sessions from age, count and disk
+    // cleanup while cron, sub-agent and other runtime sessions stay disposable.
+    await regenerateOpenClawConfig();
+
+    const config = JSON.parse(writtenOpenClawConfig(mockedWriteFileSync));
+    expect(config.session.maintenance).toEqual({ preserveRecent: "36500d" });
+  });
+
+  it("re-pins the chat retention over an existing value and keeps the rest of maintenance", async () => {
+    mockedReadFileSync.mockReturnValue(
+      JSON.stringify({
+        gateway: { mode: "local", bind: "lan", auth: { token: "secret" } },
+        session: { maintenance: { preserveRecent: "7d", maxDiskBytes: "20gb" } },
+      })
+    );
+
+    await regenerateOpenClawConfig();
+
+    const config = JSON.parse(writtenOpenClawConfig(mockedWriteFileSync));
+    expect(config.session.maintenance).toEqual({
+      preserveRecent: "36500d",
+      maxDiskBytes: "20gb",
+    });
+  });
+
   it("writes each live agent's own settings, and none for a deleted one", async () => {
     mockedDb.select.mockReturnValue({
       from: mockFrom([
@@ -6156,6 +6187,22 @@ describe("seedRestartClassOverridesIfMissing", () => {
     expect(written.attachments).toEqual({ maxBytes: 1024, ttlHours: 48 });
   });
 
+  it("seeds the chat retention and keeps the rest of session and its maintenance", () => {
+    const existing = {
+      ...allOverridesCorrect(),
+      session: { notifyOnCreate: false, maintenance: { maxDiskBytes: "20gb" } },
+    };
+    mockedReadFileSync.mockReturnValue(JSON.stringify(existing));
+
+    expect(seedRestartClassOverridesIfMissing()).toBe(true);
+
+    const written = JSON.parse(String(findOpenClawConfigWrite(mockedWriteFileSync)![1]));
+    expect(written.session).toEqual({
+      notifyOnCreate: false,
+      maintenance: { maxDiskBytes: "20gb", preserveRecent: "36500d" },
+    });
+  });
+
   // One fixture per guard condition: every override correct except one. Each row
   // fails if its condition is dropped from the seed's skip check — a fixture
   // that misses two fields would stay green with either condition gone.
@@ -6182,6 +6229,7 @@ describe("seedRestartClassOverridesIfMissing", () => {
     },
     attachments: { ttlHours: 48 },
     memory: { search: { provider: "local", local: { modelPath: MEMORY_EMBEDDING_MODEL_PATH } } },
+    session: { maintenance: { preserveRecent: "36500d" } },
   });
   type Fixture = ReturnType<typeof allOverridesCorrect>;
   const onlyOneOverrideOff: Array<{
@@ -6238,6 +6286,14 @@ describe("seedRestartClassOverridesIfMissing", () => {
       field: "attachments.ttlHours",
       breakIt: (c) => (c.attachments.ttlHours = 12),
       expectFixed: (w) => expect(w.attachments.ttlHours).toBe(48),
+    },
+    {
+      // OpenClaw's session maintenance runs on the gateway's own writes. On an
+      // upgrade it can start on the old file and drop or archive a chat that
+      // idled 30 days before Pinchy regenerates the config.
+      field: "session.maintenance.preserveRecent",
+      breakIt: (c) => (c.session.maintenance.preserveRecent = "7d"),
+      expectFixed: (w) => expect(w.session.maintenance.preserveRecent).toBe("36500d"),
     },
     {
       field: "memory.search.local.modelPath",
@@ -6391,6 +6447,7 @@ describe("seedRestartClassOverridesIfMissing", () => {
       },
       attachments: { ttlHours: 48 },
       memory: { search: { provider: "local", local: { modelPath: MEMORY_EMBEDDING_MODEL_PATH } } },
+      session: { maintenance: { preserveRecent: "36500d" } },
     };
     mockedReadFileSync.mockReturnValue(JSON.stringify(existing));
 
