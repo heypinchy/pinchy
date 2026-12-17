@@ -42,6 +42,7 @@ describe("aggregateKbResults", () => {
       "cross-lingual",
       "freshness",
       "crowding",
+      "identifier",
     ]);
   });
 
@@ -183,7 +184,7 @@ describe("what the sweep writes is what the exporter reads", () => {
   });
 
   it("pins the coverage gap the published README states", () => {
-    // `data/README.md` tells readers, in print, that two of the eight axes
+    // `data/README.md` tells readers, in print, that three of the nine axes
     // have no gold questions and that their empty cells mean UNMEASURED. The
     // day someone writes those questions the sentence becomes false, and a
     // doc that says "nobody has measured this" about measured data is worse
@@ -191,7 +192,7 @@ describe("what the sweep writes is what the exporter reads", () => {
     const goldAxes = new Set<string>(GOLD_QA.map((g) => g.axis));
     const uncovered = KB_EVAL_AXES.filter((a) => !goldAxes.has(a));
 
-    expect(uncovered).toEqual(["freshness", "crowding"]);
+    expect(uncovered).toEqual(["freshness", "crowding", "identifier"]);
   });
 });
 

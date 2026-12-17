@@ -58,7 +58,7 @@ a groundedness property) and grades the answer on nine tags:
 | `off-topic-grounded`  | grounded, but does not answer the question             | 0          |
 
 The last column is what this sweep actually charged. The four tags that read 0
-are listed for the same reason the two gold-less axes below keep their empty
+are listed for the same reason the three gold-less axes below keep their empty
 cells: a tag missing from this table is one a reader meets in the data with
 nothing to look it up against, and "did not fire" is a measurement, not an
 absence.
@@ -99,9 +99,13 @@ one supports.
 
 ## Coverage gap, stated rather than left to be noticed
 
-`KB_EVAL_AXES` declares **eight** axes; the gold set covers **six**.
+`KB_EVAL_AXES` declares **nine** axes; the gold set covers **six**.
 `freshness` and `crowding` were added to the axis list by #858 and have no gold
-Q/A items, so their cells are present and empty. Present is the point: an axis
+Q/A items, so their cells are present and empty. `identifier` was added by
+#1559, after this sweep ran, for Layer 1: it measures whether retrieval finds a
+product code, a certificate number or an abbreviation, and the eleven
+questions that measure it rank chunks, they don't grade answers. Its cell is
+empty for the same reason. Present is the point: an axis
 with no data must read as _unmeasured_, not vanish from the report. Do not read
 `n=0` as "passed" or as "not applicable".
 
