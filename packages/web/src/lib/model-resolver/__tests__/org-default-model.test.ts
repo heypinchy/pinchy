@@ -14,6 +14,10 @@ vi.mock("@/lib/settings", () => ({
 vi.mock("@/lib/agent-model-validation", () => ({
   validateAgentModel: (m: string) => validateAgentModel(m),
 }));
+const getOllamaLocalModels = vi.fn<() => unknown[]>(() => []);
+vi.mock("@/lib/provider-models", () => ({
+  getOllamaLocalModels: () => getOllamaLocalModels(),
+}));
 vi.mock("@/lib/model-capabilities/cache", () => ({
   ensureModelCapabilityCacheLoaded: () => Promise.resolve(),
   modelCapabilityStatus: (m: string, c: string) => modelCapabilityStatus(m, c),
@@ -94,5 +98,48 @@ describe("resolveOrgDefaultModel", () => {
     const result = await resolveOrgDefaultModel(["tools", "vision"]);
 
     expect(result).toEqual({ kind: "use", model: "anthropic/claude-haiku-6" });
+  });
+
+  describe("a local Ollama model", () => {
+    // Local detection writes a capability row only for a model WITH vision, so a
+    // local model without it has no row and reads as "unknown". Ollama's own
+    // /api/show answer is the proof here: it is what the model picker listed,
+    // and what the per-template resolver for local Ollama already trusts.
+    const local = (id: string, caps: { vision: boolean; tools: boolean }) => ({
+      id,
+      name: id,
+      parameterSize: "1B",
+      capabilities: { ...caps, completion: true, thinking: false },
+    });
+
+    it("skips one Ollama reports without vision for an agent that needs vision", async () => {
+      getSetting.mockResolvedValue("ollama/llama3.2");
+      validateAgentModel.mockResolvedValue(null);
+      modelCapabilityStatus.mockReturnValue("unknown");
+      getOllamaLocalModels.mockReturnValue([
+        local("ollama/llama3.2", { vision: false, tools: true }),
+      ]);
+
+      const result = await resolveOrgDefaultModel(["tools", "vision"]);
+
+      expect(result).toEqual({
+        kind: "skipped",
+        model: "ollama/llama3.2",
+        reason: "ollama/llama3.2 lacks vision, which this agent needs",
+      });
+    });
+
+    it("uses one Ollama reports with every capability the agent needs", async () => {
+      getSetting.mockResolvedValue("ollama/qwen3-vl");
+      validateAgentModel.mockResolvedValue(null);
+      modelCapabilityStatus.mockReturnValue("unknown");
+      getOllamaLocalModels.mockReturnValue([
+        local("ollama/qwen3-vl", { vision: true, tools: true }),
+      ]);
+
+      const result = await resolveOrgDefaultModel(["tools", "vision", "long-context"]);
+
+      expect(result).toEqual({ kind: "use", model: "ollama/qwen3-vl" });
+    });
   });
 });

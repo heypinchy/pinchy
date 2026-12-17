@@ -4,6 +4,7 @@ import {
   ensureModelCapabilityCacheLoaded,
   modelCapabilityStatus,
 } from "@/lib/model-capabilities/cache";
+import { getOllamaLocalModels } from "@/lib/provider-models";
 import type { ModelCapability } from "./types";
 
 /**
@@ -46,7 +47,7 @@ export async function resolveOrgDefaultModel(
   if (requiredCapabilities.length > 0) {
     await ensureModelCapabilityCacheLoaded();
     const missing = requiredCapabilities.filter(
-      (cap) => modelCapabilityStatus(model, cap) === "unsupported"
+      (cap) => capabilityStatus(model, cap) === "unsupported"
     );
     if (missing.length > 0) {
       return {
@@ -58,4 +59,22 @@ export async function resolveOrgDefaultModel(
   }
 
   return { kind: "use", model };
+}
+
+/**
+ * A local Ollama model gets a capability row only when detection found vision
+ * (setOllamaLocalVisionModels), so one without vision reads as "unknown" there.
+ * For vision and tools, Ollama's own /api/show answer is the proof: the list it
+ * came from is the one `validateAgentModel` just fetched, and the per-template
+ * resolver for local Ollama trusts it too. Long context has no such answer.
+ */
+function capabilityStatus(
+  model: string,
+  cap: ModelCapability
+): ReturnType<typeof modelCapabilityStatus> {
+  if (cap !== "long-context") {
+    const local = getOllamaLocalModels().find((m) => m.id === model);
+    if (local) return local.capabilities[cap] ? "supported" : "unsupported";
+  }
+  return modelCapabilityStatus(model, cap);
 }
