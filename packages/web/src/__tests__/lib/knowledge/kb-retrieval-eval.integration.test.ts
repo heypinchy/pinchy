@@ -41,7 +41,7 @@ import type { CorpusDoc } from "../../../../eval/kb/corpus/manifest";
 import { KB_EVAL_CORPUS } from "../../../../eval/kb/corpus/manifest";
 import { GOLD_QUERIES } from "../../../../eval/kb/corpus/gold-queries";
 import { loadEmbeddings, type EmbeddingsFixture } from "../../../../eval/kb/embeddings-fixture";
-import type { GoldQuery } from "@/lib/eval/kb/types";
+import type { GoldQuery, KbEvalAxis } from "@/lib/eval/kb/types";
 
 const ORG_ID = "org-kb-eval";
 
@@ -53,26 +53,34 @@ const ORG_ID = "org-kb-eval";
  * tolerates normal noise (e.g. an HNSW `ef_search` tweak nudging candidate
  * order by one rank).
  *
- * Observed aggregate (n=32): recallAt10 = 1.0, mrr = 0.9375, ndcgAt10 = 0.9539.
+ * Observed aggregate (n=42): recallAt10 = 1.0, mrr = 0.9365, ndcgAt10 = 0.9481.
  *
- * Observed per-axis (n=4 each):
- *   happy         recall 1.0  mrr 1.0   ndcg 1.0
- *   path-citation recall 1.0  mrr 0.75  ndcg 0.8155
- *   dedup         recall 1.0  mrr 1.0   ndcg 1.0
- *   multi-hop     recall 1.0  mrr 1.0   ndcg 1.0
- *   distractor    recall 1.0  mrr 1.0   ndcg 1.0
- *   cross-lingual recall 1.0  mrr 0.75  ndcg 0.8155
- *   freshness     recall 1.0  mrr 1.0   ndcg 1.0
- *   crowding      recall 1.0  mrr 1.0   ndcg 1.0
+ * Observed per-axis (n=4 each, identifier n=10):
+ *   happy         recall 1.0  mrr 1.0    ndcg 1.0
+ *   path-citation recall 1.0  mrr 0.875  ndcg 0.9077
+ *   dedup         recall 1.0  mrr 1.0    ndcg 0.9492
+ *   multi-hop     recall 1.0  mrr 1.0    ndcg 1.0
+ *   distractor    recall 1.0  mrr 1.0    ndcg 1.0
+ *   cross-lingual recall 1.0  mrr 0.75   ndcg 0.8155
+ *   freshness     recall 1.0  mrr 1.0    ndcg 1.0
+ *   crowding      recall 1.0  mrr 1.0    ndcg 1.0
+ *   identifier    recall 1.0  mrr 0.8833 ndcg 0.9131
+ *
+ * Before the lexical arm weighed rare terms and searched file paths, the same
+ * set scored mrr 0.9008 / ndcg 0.9254, with identifier at mrr 0.7833 and
+ * path-citation at 0.75: a long question naming a product code matched no
+ * chunk lexically (every word had to appear in one chunk), and a code that
+ * only names the file was invisible to it.
  *
  * recall@10 is a perfect 1.0 on EVERY axis, including cross-lingual — embeddinggemma-300m
  * bridges DE/EN cleanly on this corpus, so there is no cross-lingual retrieval
- * gap to flag. path-citation and cross-lingual are the only two axes below a
- * perfect MRR (both 0.75): the relevant chunk is always recalled, just not
- * always ranked strictly first (a same-topic sibling chunk edges into rank 1
- * on some queries). Expected noise on those harder axes, not a correctness
- * bug: recall is perfect, so nothing relevant is ever missed, only sometimes
- * out-ranked.
+ * gap to flag. cross-lingual is the axis furthest below a perfect MRR: the
+ * relevant chunk is always recalled, just not always ranked strictly first (the
+ * same policy in the other language edges into rank 1). Expected on that axis,
+ * not a correctness bug: recall is perfect, so nothing relevant is ever missed,
+ * only sometimes out-ranked. The one identifier query below rank 2 is German
+ * ("Konformitätserklärung") over an English declaration: the code finds the
+ * product, the vector arm has to find the document type.
  *
  * freshness (#858) scores a perfect 1.0 because the archived 2013 cert is
  * seeded `archived` (via statusForPath, so this exercises the real ingest
@@ -85,23 +93,30 @@ const ORG_ID = "org-kb-eval";
  *
  * WHY per-axis floors matter (this is what gives the gate teeth): a ranking
  * regression confined to ONE axis — a relevant chunk still recalled in top-10
- * but shoved from rank 1 to rank 5+ — barely moves the n=32 aggregate MRR and
+ * but shoved from rank 1 to rank 5+ — barely moves the n=42 aggregate MRR and
  * would slip past an aggregate-only assertion. Asserting a per-axis MRR floor
  * on every axis catches a single-axis collapse the aggregate hides.
  *
- * Floor derivation (all strictly below the corresponding observed minimum):
+ * Floor derivation (all strictly below the corresponding observed value; one
+ * query slipping from rank 1 to rank 2 costs 0.012 aggregate MRR, 0.125 on a
+ * four-query axis, 0.05 on identifier):
  *   RECALL_FLOOR         = 0.9   (observed aggregate + per-axis min both 1.0)
- *   MRR_FLOOR            = 0.7   (observed aggregate 0.9375)
- *   NDCG_FLOOR           = 0.85  (observed aggregate 0.9539)
+ *   MRR_FLOOR            = 0.9   (observed aggregate 0.9365)
+ *   NDCG_FLOOR           = 0.9   (observed aggregate 0.9481)
  *   PER_AXIS_RECALL_FLOOR= 0.9   (observed per-axis min 1.0)
- *   PER_AXIS_MRR_FLOOR   = 0.6   (observed per-axis min 0.75, on path-citation
- *                                 & cross-lingual; 0.6 leaves headroom below)
+ *   PER_AXIS_MRR_FLOOR   = 0.6   (observed per-axis min 0.75, on cross-lingual;
+ *                                 0.6 leaves headroom for one slipped query)
+ *   identifier MRR       = 0.8   (observed 0.8833; the lexical arm before rare
+ *                                 terms and paths scored 0.7833, which this
+ *                                 catches, while one slipped query, 0.8333,
+ *                                 passes)
  */
 const RECALL_FLOOR = 0.9;
-const MRR_FLOOR = 0.7;
-const NDCG_FLOOR = 0.85;
+const MRR_FLOOR = 0.9;
+const NDCG_FLOOR = 0.9;
 const PER_AXIS_RECALL_FLOOR = 0.9;
 const PER_AXIS_MRR_FLOOR = 0.6;
+const AXIS_MRR_FLOORS: Partial<Record<KbEvalAxis, number>> = { identifier: 0.8 };
 
 /**
  * Seeds the corpus and returns the mapping from the manifest's stable
@@ -197,14 +212,15 @@ it("achieves recall@10 and MRR floors over the gold set", async () => {
   // Assert EVERY axis clears its floor so a single-axis collapse can't hide.
   for (const [axis, score] of Object.entries(agg.perAxis)) {
     if (score.n === 0) continue; // no queries on this axis today, but guard it
+    const mrrFloor = AXIS_MRR_FLOORS[axis as KbEvalAxis] ?? PER_AXIS_MRR_FLOOR;
     expect(
       score.recallAt10,
       `axis ${axis}: recall@10 ${score.recallAt10} below floor ${PER_AXIS_RECALL_FLOOR}`
     ).toBeGreaterThanOrEqual(PER_AXIS_RECALL_FLOOR);
     expect(
       score.mrr,
-      `axis ${axis}: MRR ${score.mrr} below floor ${PER_AXIS_MRR_FLOOR}`
-    ).toBeGreaterThanOrEqual(PER_AXIS_MRR_FLOOR);
+      `axis ${axis}: MRR ${score.mrr} below floor ${mrrFloor}`
+    ).toBeGreaterThanOrEqual(mrrFloor);
   }
 });
 

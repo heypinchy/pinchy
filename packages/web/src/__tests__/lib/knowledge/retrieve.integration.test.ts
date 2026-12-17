@@ -17,13 +17,13 @@
  * distance ~0.006), which deterministically ranks second-closest to a query
  * vector on axis 0 — closer than orthogonal, farther than identical.
  */
-import { eq } from "drizzle-orm";
+import { eq, sql } from "drizzle-orm";
 import { describe, expect, it, vi } from "vitest";
 
 import { db } from "@/db";
 import { kbChunks, kbDocuments } from "@/db/schema";
 import { EMBEDDING_DIMENSIONS } from "@/lib/knowledge/constants";
-import { retrieve, type RetrieveDeps } from "@/lib/knowledge/retrieve";
+import { CHUNK_PATH_TSVECTOR, retrieve, type RetrieveDeps } from "@/lib/knowledge/retrieve";
 import type { ChunkLocator } from "@/lib/knowledge/locator";
 import { OFFICE_ARTIFACT_FORMAT_VERSION } from "@/lib/knowledge/office-artifacts";
 
@@ -64,6 +64,8 @@ interface SeedChunk {
   locator?: ChunkLocator | null;
   /** `kb_documents.artifact_format_version`: null, as every row written before it was recorded has it, unless set. */
   artifactFormatVersion?: number | null;
+  /** Fixed chunk id, for a test about ordering that must not depend on a random UUID. */
+  chunkId?: string;
 }
 
 async function seedChunk(seed: SeedChunk): Promise<{ documentId: string; chunkId: string }> {
@@ -81,6 +83,7 @@ async function seedChunk(seed: SeedChunk): Promise<{ documentId: string; chunkId
   const [chunk] = await db
     .insert(kbChunks)
     .values({
+      ...(seed.chunkId ? { id: seed.chunkId } : {}),
       documentId: doc.id,
       orgId: ORG_ID,
       sourcePath: seed.sourcePath,
@@ -597,5 +600,171 @@ describe("an Office document whose chunks came from an earlier artifact format",
     const ids = (await retrieve(ORG_ID, ["/data"], "vacation policy", deps)).map((r) => r.chunkId);
 
     for (const other of others) expect(ids).toContain(other.chunkId);
+  });
+});
+
+describe("the lexical arm", () => {
+  // Each test keeps the vector arm shallow (small candidateK) and gives the
+  // chunk under test an orthogonal embedding, the way a customer corpus of
+  // thousands of chunks buries it below the vector arm's cut-off. Then only
+  // the lexical arm can bring it into the results, and the test measures that
+  // arm alone.
+  async function seedVectorNeighbours(count: number): Promise<string[]> {
+    const ids: string[] = [];
+    for (let i = 0; i < count; i++) {
+      const { chunkId } = await seedChunk({
+        sourcePath: `/data/neighbour-${i}.md`,
+        text: `Cafeteria menu for week ${i}.`,
+        embedding: blend(0, 0.9, 10 + i, 0.1),
+      });
+      ids.push(chunkId);
+    }
+    return ids;
+  }
+
+  it("finds a long question by the one rare term it hinges on, though no chunk holds every word", async () => {
+    await seedVectorNeighbours(2);
+    const statement = await seedChunk({
+      sourcePath: "/data/suppliers/surface-treatment-statement.md",
+      text: "All stainless parts are passivated in nitric acid. Passivation follows ASTM A967.",
+      embedding: oneHot(200),
+    });
+
+    const { deps } = fakeDeps();
+    const results = await retrieve(
+      ORG_ID,
+      ["/data"],
+      "Could you check for me whether the supplier confirmed the passivation of the parts they delivered last month?",
+      deps,
+      { candidateK: 2 }
+    );
+
+    expect(results.map((r) => r.chunkId)).toContain(statement.chunkId);
+  });
+
+  it("does not let chunks that share only everyday words of the question into the lexical ranking", async () => {
+    const neighbours = await seedVectorNeighbours(2);
+    const statement = await seedChunk({
+      sourcePath: "/data/suppliers/surface-treatment-statement.md",
+      text: "Passivation of stainless parts follows ASTM A967.",
+      embedding: oneHot(200),
+    });
+    // Ordinary chunks that repeat the question's common words. In a real
+    // corpus these words are in thousands of chunks; here 12 of 15 hold them.
+    const ordinary: string[] = [];
+    for (let i = 0; i < 12; i++) {
+      const { chunkId } = await seedChunk({
+        sourcePath: `/data/deliveries/note-${i}.md`,
+        text: `The supplier delivered the parts last month, delivery note ${i}.`,
+        embedding: oneHot(300 + i),
+      });
+      ordinary.push(chunkId);
+    }
+
+    const { deps } = fakeDeps();
+    const results = await retrieve(
+      ORG_ID,
+      ["/data"],
+      "Did the supplier confirm the passivation of the parts they delivered last month?",
+      deps,
+      { candidateK: 2, k: 8 }
+    );
+
+    const ids = results.map((r) => r.chunkId);
+    expect(ids).toContain(statement.chunkId);
+    for (const n of neighbours) expect(ids).toContain(n);
+    for (const o of ordinary) expect(ids).not.toContain(o);
+  });
+
+  it("finds a document by a product code that appears only in its file name or folder", async () => {
+    await seedVectorNeighbours(2);
+    const declaration = await seedChunk({
+      sourcePath: "/data/suppliers/kestrel-seals/KS-4410-C/declaration-of-conformity.md",
+      text: "We declare that the product contains no substance of very high concern above 0.1 %.",
+      embedding: oneHot(200),
+    });
+    const sds = await seedChunk({
+      sourcePath: "/data/suppliers/vela-chem/VC-118_SDS.md",
+      text: "Flash point 62 °C, closed cup.",
+      embedding: oneHot(201),
+    });
+
+    const { deps } = fakeDeps();
+    const byFolder = await retrieve(ORG_ID, ["/data"], "KS-4410-C REACH", deps, { candidateK: 2 });
+    const byFileName = await retrieve(ORG_ID, ["/data"], "VC-118 flash point", deps, {
+      candidateK: 2,
+    });
+
+    expect(byFolder.map((r) => r.chunkId)).toContain(declaration.chunkId);
+    expect(byFileName.map((r) => r.chunkId)).toContain(sds.chunkId);
+  });
+
+  it("matches a code written without its hyphen to the hyphenated code in the text", async () => {
+    await seedVectorNeighbours(2);
+    const datasheet = await seedChunk({
+      sourcePath: "/data/suppliers/kestrel-seals/datasheet.md",
+      // The tokenizer reads "KS-4410-C" as "ks", "-4410", "c": the number
+      // keeps the hyphen as a sign.
+      text: "Seal KS-4410-C: FKM compound, rated from -20 °C to 200 °C.",
+      embedding: oneHot(200),
+    });
+
+    const { deps } = fakeDeps();
+    const results = await retrieve(ORG_ID, ["/data"], "temperature range of seal 4410", deps, {
+      candidateK: 2,
+    });
+
+    expect(results.map((r) => r.chunkId)).toContain(datasheet.chunkId);
+  });
+
+  it("breaks a tie in the fused score by the vector ranking, not by a random chunk id", async () => {
+    // Each chunk is rank 1 in exactly one arm, so both fuse to 1/(rrfK+1).
+    // The ids are chosen so the old id tiebreak would put the lexical hit first.
+    const semantic = await seedChunk({
+      chunkId: "ffffffff-ffff-4fff-bfff-ffffffffffff",
+      sourcePath: "/data/semantic.md",
+      text: "Unrelated wording entirely.",
+      embedding: oneHot(0),
+    });
+    const lexical = await seedChunk({
+      chunkId: "00000000-0000-4000-8000-000000000000",
+      sourcePath: "/data/lexical.md",
+      text: "Heat number H-77812 inspection certificate.",
+      embedding: oneHot(200),
+    });
+
+    const { deps } = fakeDeps();
+    const results = await retrieve(ORG_ID, ["/data"], "H-77812", deps, { candidateK: 1 });
+
+    expect(results.map((r) => r.chunkId)).toEqual([semantic.chunkId, lexical.chunkId]);
+    expect(results[0].score).toBe(results[1].score);
+  });
+
+  it("keeps the lexical arm inside the agent's folders", async () => {
+    await seedVectorNeighbours(2);
+    const hidden = await seedChunk({
+      sourcePath: "/hr/salaries/H-77812.md",
+      text: "Heat number H-77812 inspection certificate.",
+      embedding: oneHot(200),
+    });
+
+    const { deps } = fakeDeps();
+    const results = await retrieve(ORG_ID, ["/data"], "H-77812", deps, { candidateK: 2 });
+
+    expect(results.map((r) => r.chunkId)).not.toContain(hidden.chunkId);
+  });
+
+  it("reaches file names and folders through their index, not by reading every chunk", async () => {
+    // The path search is an expression index; the planner uses it only for
+    // the identical expression. A drift between the query and the migration
+    // would still return correct results, just by scanning the whole table.
+    const plan = await db.transaction(async (tx) => {
+      await tx.execute(sql`SET LOCAL enable_seqscan = off`);
+      return tx.execute<{ "QUERY PLAN": string }>(
+        sql`EXPLAIN SELECT 1 FROM kb_chunks c WHERE ${CHUNK_PATH_TSVECTOR} @@ 'ks'::tsquery`
+      );
+    });
+
+    expect(plan.map((r) => r["QUERY PLAN"]).join("\n")).toContain("idx_kb_chunks_path_tsv");
   });
 });

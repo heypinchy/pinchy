@@ -283,10 +283,11 @@ Disconnecting the last Telegram bot already unlinks all users. Deleting the agen
 
 ### Database migrations
 
-The migrations `0084`–`0085` run automatically on startup — no manual steps.
+The migrations `0084`–`0086` run automatically on startup — no manual steps.
 
 - `0084` — `mcp` as an allowed `type` on `integration_connections`, for [MCP integrations](/guides/connect-mcp/). Additive.
 - `0085` — no schema change. It removes the integration permissions and Telegram bot settings, bot token included, that deleted agents left behind before this version. That includes the personal agents of users you deactivated. The agents' history and audit entries stay. This can't be undone without a database backup.
+- `0086` — a search index over the file names and folders of indexed documents, so the knowledge base finds [a product code that only appears in a path](/guides/create-knowledge-base-agent/#product-codes-file-names-and-folders). Additive. The documents aren't indexed again: building it reads the existing passages once, a few seconds for 300,000 of them, and that first start waits for it.
 
 ## Upgrading from v0.10.3 to v0.11.0
 

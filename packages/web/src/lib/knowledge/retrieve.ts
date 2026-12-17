@@ -3,20 +3,36 @@
  * full-text search, fused with Reciprocal Rank Fusion (RRF).
  *
  * Both arms independently rank the same org/status/path-scoped candidate
- * set of kb_chunks — the vector arm by cosine distance (`<=>`) against the
- * query embedding, the FTS arm by `ts_rank` against a `plainto_tsquery`
- * match on the generated `tsv` column — and are fused by summing
- * `1 / (rrfK + rank)` per chunk across whichever arm(s) it appears in. A
- * chunk that only shows up in one arm still contributes a (smaller) score,
- * so a strong lexical match with an unrelated embedding (or vice versa)
- * isn't dropped just because the other signal missed it.
+ * set of kb_chunks and are fused by summing `1 / (rrfK + rank)` per chunk
+ * across whichever arm(s) it appears in. A chunk that only shows up in one
+ * arm still contributes a (smaller) score, so a strong lexical match with an
+ * unrelated embedding (or vice versa) isn't dropped just because the other
+ * signal missed it. Equal fused scores fall back to the vector ranking.
+ *
+ * - The vector arm ranks by cosine distance (`<=>`) against the query
+ *   embedding.
+ * - The lexical arm matches a chunk that contains ANY of the query's terms,
+ *   in its text or in its file name and folders, and ranks it by the summed
+ *   rarity (BM25 idf) of the terms it contains; lexical-terms.ts holds the
+ *   weighting and the pruning rule. A product code that only names the file
+ *   (`KS-4410-C/declaration-of-conformity.md`) is found that way, and so is
+ *   the one rare term of a long question that no chunk contains word for
+ *   word. English and German stopwords are dropped, and a number matches
+ *   with and without the hyphen the tokenizer keeps as its sign
+ *   (`KS-4410-C` holds `-4410`; a question about "4410" finds it).
  *
  * The embedder is dependency-injected (prod wires `embedTexts`, ./embeddings.ts)
  * so the integration suite stays hermetic — no Ollama required.
  */
-import { sql } from "drizzle-orm";
+import { sql, type SQL } from "drizzle-orm";
 
 import { db } from "@/db";
+import {
+  LEXICAL_COMMON_TERM_DF,
+  LEXICAL_RELATIVE_CUTOFF,
+  planLexicalTerms,
+  type PlannedLexicalTerm,
+} from "./lexical-terms";
 import { readFromSupersededArtifact } from "./office-format-upgrade";
 import { buildPathFilter } from "./path-filter";
 
@@ -81,6 +97,46 @@ const DEFAULT_CANDIDATE_K = 50;
 const DEFAULT_RRF_K = 60;
 const DEFAULT_MAX_CHUNKS_PER_DOC = 3;
 
+/**
+ * A chunk's file name and folders as a tsvector. Slashes, underscores and
+ * dots become spaces first, so `KS-4410-C/VC-118_SDS.md` tokenizes the way a
+ * question naming those codes does; the whole path would otherwise be one
+ * unsearchable token. Must stay identical to the expression of the
+ * `idx_kb_chunks_path_tsv` index (drizzle/0086_kb_chunk_path_search.sql), or
+ * the planner cannot use it.
+ */
+export const CHUNK_PATH_TSVECTOR = sql`to_tsvector('simple', regexp_replace(c.source_path, '[/_.]+', ' ', 'g'))`;
+
+/**
+ * Dictionaries whose stopword lists are dropped from the query. Questions
+ * arrive in German, English, Slovenian and Polish; Postgres ships stopword
+ * lists for the first two only. Common words in the others still weigh
+ * almost nothing, because they are in most chunks.
+ */
+const STOPWORD_DICTIONARIES = "{english_stem,german_stem}";
+
+/** `text` as one quoted tsquery operand, escaped so any lexeme stays a single operand. */
+function tsqueryOperand(text: SQL): SQL {
+  return sql`'''' || replace(replace(${text}, chr(92), chr(92) || chr(92)), '''', '''''') || ''''`;
+}
+
+/**
+ * The tsquery for one query lexeme. Cast verbatim (`::tsquery`) rather than
+ * through `to_tsquery`, which would tokenize the lexeme again. A number also
+ * matches with the opposite sign: the tokenizer reads the hyphen in
+ * `KS-4410-C` as the sign of `-4410`, and "4410" must still find it.
+ */
+function lexemeQuery(lex: SQL): SQL {
+  const flipped = sql`CASE WHEN left(${lex}, 1) = '-' THEN substr(${lex}, 2) ELSE '-' || ${lex} END`;
+  return sql`(${tsqueryOperand(lex)} || CASE WHEN ${lex} ~ '^-?[0-9]+$' THEN ' | ' || ${tsqueryOperand(flipped)} ELSE '' END)::tsquery`;
+}
+
+interface LexicalTermRow extends Record<string, unknown> {
+  lexeme: string;
+  df: number;
+  n: number;
+}
+
 interface RetrieveRow extends Record<string, unknown> {
   chunk_id: string;
   document_id: string;
@@ -133,6 +189,12 @@ export async function retrieve(
     // are found. SET LOCAL scopes the setting to this transaction only.
     await tx.execute(sql`SET LOCAL hnsw.iterative_scan = 'relaxed_order'`);
 
+    const terms = await planQueryTerms(tx, query, orgId, baseFilter);
+    const ftsArm =
+      terms.length === 0
+        ? sql`SELECT NULL::text AS chunk_id, NULL::bigint AS rank WHERE false`
+        : lexicalArm(terms, baseFilter, candidateK);
+
     const rows = await tx.execute<RetrieveRow>(sql`
       WITH vector_arm AS (
         -- The index-eligible \`ORDER BY embedding <=> qvec ... LIMIT\` runs in the
@@ -152,37 +214,32 @@ export async function retrieve(
           LIMIT ${candidateK}
         ) t
       ),
-      fts_arm AS (
-        SELECT c.id AS chunk_id,
-               ROW_NUMBER() OVER (
-                 ORDER BY ts_rank(c.tsv, plainto_tsquery('simple', ${query})) DESC
-               ) AS rank
-        FROM kb_chunks c
-        JOIN kb_documents d ON d.id = c.document_id
-        WHERE ${baseFilter} AND c.tsv @@ plainto_tsquery('simple', ${query})
-        ORDER BY rank
-        LIMIT ${candidateK}
-      ),
+      fts_arm AS (${ftsArm}),
       combined AS (
-        SELECT chunk_id, rank FROM vector_arm
+        SELECT chunk_id, rank, rank AS vector_rank FROM vector_arm
         UNION ALL
-        SELECT chunk_id, rank FROM fts_arm
+        SELECT chunk_id, rank, NULL FROM fts_arm
       ),
       fused AS (
-        SELECT chunk_id, SUM(1.0 / (${rrfK} + rank)) AS score
+        SELECT chunk_id, SUM(1.0 / (${rrfK} + rank)) AS score,
+               MIN(vector_rank) AS vector_rank
         FROM combined
         GROUP BY chunk_id
       ),
       -- Crowding control (#858): rank each document's chunks within the fused
-      -- set so the WHERE below can keep only its best maxChunksPerDoc. The
-      -- chunk_id tiebreak makes equal-score ordering deterministic. Partitioned
-      -- by document_id, so per-path ACL duplicates (distinct documents by
-      -- design) each keep their own budget.
+      -- set so the WHERE below can keep only its best maxChunksPerDoc.
+      -- Partitioned by document_id, so per-path ACL duplicates (distinct
+      -- documents by design) each keep their own budget.
+      --
+      -- Equal fused scores are common (rank 1 in one arm ties rank 1 in the
+      -- other) and are broken by the vector ranking: the semantic match first,
+      -- then a lexical-only hit. chunk_id comes last only to keep the order
+      -- total; on its own it would order ties by a random UUID.
       ranked AS (
-        SELECT f.chunk_id, f.score,
+        SELECT f.chunk_id, f.score, f.vector_rank,
                ROW_NUMBER() OVER (
                  PARTITION BY c.document_id
-                 ORDER BY f.score DESC, f.chunk_id
+                 ORDER BY f.score DESC, f.vector_rank NULLS LAST, f.chunk_id
                ) AS doc_rank
         FROM fused f
         JOIN kb_chunks c ON c.id = f.chunk_id
@@ -196,7 +253,7 @@ export async function retrieve(
       FROM ranked r
       JOIN kb_chunks c ON c.id = r.chunk_id
       WHERE r.doc_rank <= ${maxChunksPerDoc}
-      ORDER BY r.score DESC, r.chunk_id
+      ORDER BY r.score DESC, r.vector_rank NULLS LAST, r.chunk_id
       LIMIT ${k}
     `);
 
@@ -209,4 +266,93 @@ export async function retrieve(
       score: Number(row.score),
     }));
   });
+}
+
+type Tx = Parameters<Parameters<typeof db.transaction>[0]>[0];
+
+/**
+ * Splits the query into lexemes the way the `tsv` column was built, drops
+ * stopwords, and counts in how many chunks of the search's scope each one
+ * occurs, in the text or the path. The count stops at
+ * {@link LEXICAL_COMMON_TERM_DF}: a term that common is dropped anyway, and
+ * counting it to the end would read every chunk that contains it.
+ *
+ * Counting within the scope, not the whole organisation, is what keeps the
+ * pruning in planLexicalTerms exact: a term counted at all is in a chunk this
+ * search can return, so the best lexical score is at least its weight.
+ */
+async function planQueryTerms(
+  tx: Tx,
+  query: string,
+  orgId: string,
+  baseFilter: SQL
+): Promise<PlannedLexicalTerm[]> {
+  const rows = await tx.execute<LexicalTermRow>(sql`
+    WITH lexemes AS (
+      SELECT DISTINCT lex
+      FROM unnest(tsvector_to_array(to_tsvector('simple', ${query}))) AS lex
+      WHERE NOT EXISTS (
+        SELECT 1 FROM unnest(${STOPWORD_DICTIONARIES}::regdictionary[]) AS dict
+        WHERE ts_lexize(dict, lex) = '{}'
+      )
+    )
+    SELECT l.lex AS lexeme,
+           (SELECT count(*) FROM (
+              SELECT 1
+              FROM kb_chunks c
+              JOIN kb_documents d ON d.id = c.document_id
+              WHERE ${baseFilter} AND (c.tsv @@ q.tq OR ${CHUNK_PATH_TSVECTOR} @@ q.tq)
+              LIMIT ${LEXICAL_COMMON_TERM_DF}
+            ) matching)::int AS df,
+           (SELECT count(*) FROM kb_chunks WHERE org_id = ${orgId})::int AS n
+    FROM lexemes l
+    CROSS JOIN LATERAL (SELECT ${lexemeQuery(sql`l.lex`)} AS tq) q
+  `);
+  if (rows.length === 0) return [];
+  return planLexicalTerms(
+    rows.map((r) => ({ lexeme: r.lexeme, df: Number(r.df) })),
+    Number(rows[0].n)
+  );
+}
+
+/**
+ * The lexical arm: candidates are the chunks containing a term that can carry
+ * a chunk over the cutoff, found through the GIN indexes on `tsv` and on the
+ * path; every planned term then adds its weight to the candidates that
+ * contain it. Chunks below LEXICAL_RELATIVE_CUTOFF × the best score are left
+ * out. Ties share a rank, so two equally good matches fuse to the same score.
+ */
+function lexicalArm(terms: PlannedLexicalTerm[], baseFilter: SQL, candidateK: number): SQL {
+  const termsJson = JSON.stringify(
+    terms.map((t) => ({ lex: t.lexeme, idf: t.idf, gen: t.generatesCandidates }))
+  );
+  return sql`
+    WITH lexical_terms AS (
+      SELECT t.idf, t.gen, ${lexemeQuery(sql`t.lex`)} AS tq
+      FROM jsonb_to_recordset(${termsJson}::jsonb) AS t(lex text, idf float8, gen boolean)
+    ),
+    candidate_query AS (
+      SELECT string_agg('(' || tq::text || ')', ' | ')::tsquery AS tq
+      FROM lexical_terms WHERE gen
+    ),
+    candidates AS MATERIALIZED (
+      SELECT c.id AS chunk_id, c.tsv, ${CHUNK_PATH_TSVECTOR} AS path_tsv
+      FROM kb_chunks c
+      JOIN kb_documents d ON d.id = c.document_id
+      CROSS JOIN candidate_query cq
+      WHERE ${baseFilter} AND (c.tsv @@ cq.tq OR ${CHUNK_PATH_TSVECTOR} @@ cq.tq)
+    ),
+    scored AS (
+      SELECT ca.chunk_id,
+             SUM(CASE WHEN ca.tsv @@ lt.tq OR ca.path_tsv @@ lt.tq THEN lt.idf ELSE 0 END) AS score
+      FROM candidates ca
+      CROSS JOIN lexical_terms lt
+      GROUP BY ca.chunk_id
+    )
+    SELECT chunk_id, RANK() OVER (ORDER BY score DESC) AS rank
+    FROM (SELECT chunk_id, score, max(score) OVER () AS best FROM scored) s
+    WHERE score >= ${LEXICAL_RELATIVE_CUTOFF}::float8 * best
+    ORDER BY score DESC, chunk_id
+    LIMIT ${candidateK}
+  `;
 }

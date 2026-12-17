@@ -603,6 +603,13 @@
       "when": 1796109529395,
       "tag": "0085_purge_deleted_agent_leftovers",
       "breakpoints": true
+    },
+    {
+      "idx": 86,
+      "version": "7",
+      "when": 1797499388589,
+      "tag": "0086_kb_chunk_path_search",
+      "breakpoints": true
     }
   ]
 }

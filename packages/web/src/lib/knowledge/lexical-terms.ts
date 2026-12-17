@@ -1,0 +1,87 @@
+/**
+ * Term planning for the lexical (full-text) arm of knowledge-base retrieval.
+ *
+ * The arm matches a chunk when it contains ANY of the query's terms, not all
+ * of them: a long question ("one of our customers in the dairy sector wants to
+ * know whether …") never has every word in one chunk, and an AND query then
+ * matches nothing at all. OR alone floods, though, so each term is weighted by
+ * how rare it is in the organisation's corpus (BM25 idf) and a chunk scores the
+ * sum of the weights of the terms it contains. The rare term a question hinges
+ * on — a product code, a certificate number, "passivation" — outweighs every
+ * common word around it.
+ *
+ * This module only does the arithmetic; retrieve.ts counts the document
+ * frequencies and runs the match. Kept pure so the pruning rule below is
+ * unit-tested on its own.
+ */
+
+/**
+ * A term found in at least this many chunks is dropped from the lexical arm
+ * entirely. It tells chunks apart too weakly to be worth its cost: counting
+ * and scoring it touches every chunk that contains it, and at the corpus sizes
+ * we index (hundreds of thousands of chunks) that is the difference between a
+ * few milliseconds and tens of seconds. Document frequencies are counted only
+ * up to this value, which bounds the counting cost too.
+ */
+export const LEXICAL_COMMON_TERM_DF = 2000;
+
+/**
+ * A chunk stays in the lexical ranking only if its score reaches this fraction
+ * of the best chunk's score. Matching one or two everyday words of a long
+ * question is not a lexical hit; without the cutoff those chunks would take
+ * lexical rank 2, 3, … and, fused with any vector rank, outrank the semantic
+ * arm's best answer. 0.7 measured best on the KB eval gold set; anything from
+ * 0.5 to 0.9 beat the old AND query.
+ */
+export const LEXICAL_RELATIVE_CUTOFF = 0.7;
+
+export interface LexicalTermFrequency {
+  lexeme: string;
+  /** Chunks in the organisation whose text or path contains the term, counted up to {@link LEXICAL_COMMON_TERM_DF}. */
+  df: number;
+}
+
+export interface PlannedLexicalTerm {
+  lexeme: string;
+  idf: number;
+  /**
+   * Whether a chunk containing this term is a candidate for the lexical arm.
+   * False for the low-weight tail whose weights, all added together, cannot
+   * reach the cutoff: a chunk with only those terms would be cut anyway, so
+   * looking for it is wasted work (MaxScore pruning). Such a term still adds
+   * its weight to a chunk that some other term brought in.
+   */
+  generatesCandidates: boolean;
+}
+
+/**
+ * Weights the query terms and decides which of them search for candidates.
+ * `n` is the number of chunks in the organisation. Terms no chunk contains,
+ * and terms too common to be useful, are dropped; an empty result means the
+ * lexical arm has nothing to contribute and only the vector arm ranks.
+ */
+export function planLexicalTerms(terms: LexicalTermFrequency[], n: number): PlannedLexicalTerm[] {
+  const weighted = terms
+    .filter((t) => t.df > 0 && t.df < LEXICAL_COMMON_TERM_DF)
+    .map((t) => ({
+      lexeme: t.lexeme,
+      idf: Math.log(1 + (Math.max(n, t.df) - t.df + 0.5) / (t.df + 0.5)),
+    }));
+  if (weighted.length === 0) return [];
+
+  // Every chunk the arm keeps scores at least cutoff × best, and the best chunk
+  // scores at least the largest single idf (some chunk contains that term). A
+  // chunk containing only terms whose weights sum to less than that can never
+  // be kept, so those terms need not look for chunks.
+  const threshold = LEXICAL_RELATIVE_CUTOFF * Math.max(...weighted.map((t) => t.idf));
+  const ascending = [...weighted].sort((a, b) => a.idf - b.idf);
+  const tail = new Set<string>();
+  let tailWeight = 0;
+  for (const t of ascending) {
+    if (tailWeight + t.idf >= threshold) break;
+    tailWeight += t.idf;
+    tail.add(t.lexeme);
+  }
+
+  return weighted.map((t) => ({ ...t, generatesCandidates: !tail.has(t.lexeme) }));
+}

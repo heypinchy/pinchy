@@ -37,8 +37,12 @@ The gate lives in the integration test suite under
 `test:db` (and therefore the `vitest-integration` CI job) already picks up —
 no separate CI job needed for this layer. It asserts a recall@10 / MRR floor
 over the gold set, plus a per-axis check (`happy`, `path-citation`, `dedup`,
-`multi-hop`, `distractor`, `cross-lingual`) so a regression on one behavior
-doesn't hide behind an aggregate average.
+`multi-hop`, `distractor`, `cross-lingual`, `freshness`, `crowding`,
+`identifier`) so a regression on one behavior doesn't hide behind an aggregate
+average. `identifier` covers questions that name a product code, a standard or
+a certificate number, often in a long natural-language question or with the
+code only in the file name or folder (`suppliers/kestrel-seals/KS-4410-C/…`);
+it has its own MRR floor because that is where the lexical arm earns its keep.
 
 **Dedup axis note:** the original plan assumed near-duplicate chunks across
 paths should collapse in retrieval. That premise was wrong —
