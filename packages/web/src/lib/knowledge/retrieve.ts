@@ -360,9 +360,9 @@ type Tx = Parameters<Parameters<typeof db.transaction>[0]>[0];
  * search can return, so the best lexical score is at least its weight.
  *
  * It also splits the query into words, at whitespace, slashes, commas and
- * semicolons, and each word into lexemes the same two ways, so the codes of
- * the question are planned per word (codeCandidates): `VC-118-02` is three
- * lexemes but one code.
+ * semicolons, and each word into lexemes the same two ways, in the order the
+ * word holds them, so the codes of the question are planned per word
+ * (codeCandidates): `VC-118-02` is three lexemes but one code.
  */
 async function planQueryTerms(
   tx: Tx,
@@ -390,10 +390,12 @@ async function planQueryTerms(
         ORDER BY lex
       ) AS lexemes,
       (SELECT coalesce(jsonb_agg(lexes), '[]'::jsonb) FROM (
-        SELECT tsvector_to_array(to_tsvector('simple', w)) AS lexes FROM words
-        UNION ALL
-        SELECT tsvector_to_array(to_tsvector('simple',
-          regexp_replace(w, ${PATH_WORD_SEPARATORS}, ' ', 'g'))) FROM words
+        SELECT ARRAY(SELECT u.lexeme FROM unnest(v.tsv) AS u ORDER BY u.positions[1]) AS lexes
+        FROM words
+        CROSS JOIN LATERAL (VALUES
+          (to_tsvector('simple', w)),
+          (to_tsvector('simple', regexp_replace(w, ${PATH_WORD_SEPARATORS}, ' ', 'g')))
+        ) AS v(tsv)
       ) w) AS words
   `);
   const lexemes = selectQueryLexemes(split.lexemes);
@@ -443,11 +445,23 @@ async function planQueryTerms(
 }
 
 /**
- * How many chunks in the search's scope hold every lexeme of each group, in
- * their text or path, keyed by the group's lexemes joined with a space. Found
- * through the group's rarest lexeme, whose indexes the planner can use, and
- * counted up to `commonTermDf` like a single term. A group's lexemes are
- * already counted one by one, so a group can only be rarer than its rarest.
+ * The tsquery naming a code: its lexemes, from a jsonb array, side by side in
+ * that order (`'vc' <-> '-118' <-> '-02'`), each with its sign flipped too
+ * (lexemeQuery). Holding them apart is not naming it: the data sheet for
+ * VC-118-05 holds "02" in "Rev. 02", or in a date.
+ */
+function codePhrase(lexes: SQL): SQL {
+  return sql`(SELECT string_agg('(' || ${lexemeQuery(sql`x.l`)}::text || ')', ' <-> ' ORDER BY x.ord)::tsquery
+              FROM jsonb_array_elements_text(${lexes}) WITH ORDINALITY AS x(l, ord))`;
+}
+
+/**
+ * How many chunks in the search's scope name each code of several lexemes,
+ * in their text or path (codePhrase), keyed by its lexemes joined with a
+ * space. Found through the code's rarest counted lexeme, whose indexes the
+ * planner can use, and counted up to `commonTermDf` like a single term. A
+ * code's lexemes are already counted one by one, so a code can only be rarer
+ * than its rarest.
  */
 async function countChunksHoldingAll(
   tx: Tx,
@@ -460,7 +474,7 @@ async function countChunksHoldingAll(
   const groupsJson = JSON.stringify(
     groups.map((lexes) => ({
       key: lexes.join(" "),
-      rarest: lexes.reduce((a, b) => (df.get(b)! < df.get(a)! ? b : a)),
+      rarest: lexes.filter((l) => df.has(l)).reduce((a, b) => (df.get(b)! < df.get(a)! ? b : a)),
       lexes,
     }))
   );
@@ -472,14 +486,12 @@ async function countChunksHoldingAll(
               JOIN kb_documents d ON d.id = c.document_id
               WHERE ${baseFilter}
                 AND (c.tsv @@ q.rarest OR ${CHUNK_PATH_TSVECTOR} @@ q.rarest)
-                AND (c.tsv || ${CHUNK_PATH_TSVECTOR}) @@ q.all_lexes
+                AND (c.tsv @@ q.phrase OR ${CHUNK_PATH_TSVECTOR} @@ q.phrase)
               LIMIT ${commonTermDf}
             ) matching)::int AS df
     FROM jsonb_to_recordset(${groupsJson}::jsonb) AS g(key text, rarest text, lexes jsonb)
     CROSS JOIN LATERAL (
-      SELECT ${lexemeQuery(sql`g.rarest`)} AS rarest,
-             (SELECT string_agg('(' || ${lexemeQuery(sql`l`)}::text || ')', ' & ')::tsquery
-              FROM jsonb_array_elements_text(g.lexes) AS l) AS all_lexes
+      SELECT ${lexemeQuery(sql`g.rarest`)} AS rarest, ${codePhrase(sql`g.lexes`)} AS phrase
     ) q
   `);
   return new Map(rows.map((r) => [r.key, Number(r.df)]));
@@ -529,9 +541,10 @@ function commonTermsArm(
  * contain it. Chunks below LEXICAL_RELATIVE_CUTOFF × the best score are left
  * out, unless they name exactly one of the question's codes and reach that
  * fraction of the best chunk naming that code alone. A chunk names a code
- * when it holds every lexeme of it (planCodes): a sheet for VC-118-05 holds
- * `vc` and `-118` but does not name VC-118-02. Ties share a rank, so two
- * equally good matches fuse to the same score.
+ * when it holds its lexemes side by side (codePhrase), a lexeme too common to
+ * weigh too: a sheet for VC-118-05 holds `vc` and `-118`, and maybe a "02"
+ * elsewhere, but does not name VC-118-02. Ties share a rank, so two equally
+ * good matches fuse to the same score.
  *
  * When more chunks tie than candidateK admits, the ones nearest the query
  * vector get in. Ties are common: every chunk under a folder named after the
@@ -558,7 +571,7 @@ function lexicalArm(
       FROM jsonb_to_recordset(${termsJson}::jsonb) AS t(lex text, idf float8, gen boolean)
     ),
     code_groups AS (
-      SELECT g.ord AS code, ARRAY(SELECT jsonb_array_elements_text(g.lexes)) AS lexes
+      SELECT g.ord AS code, ${codePhrase(sql`g.lexes`)} AS tq
       FROM jsonb_array_elements(${JSON.stringify(codes)}::jsonb) WITH ORDINALITY AS g(lexes, ord)
     ),
     candidate_query AS (
@@ -575,8 +588,7 @@ function lexicalArm(
     ),
     scored AS (
       SELECT ca.chunk_id, ca.dist,
-             SUM(CASE WHEN ca.tsv @@ lt.tq OR ca.path_tsv @@ lt.tq THEN lt.idf ELSE 0 END) AS score,
-             array_agg(lt.lex) FILTER (WHERE ca.tsv @@ lt.tq OR ca.path_tsv @@ lt.tq) AS matched
+             SUM(CASE WHEN ca.tsv @@ lt.tq OR ca.path_tsv @@ lt.tq THEN lt.idf ELSE 0 END) AS score
       FROM candidates ca
       CROSS JOIN lexical_terms lt
       GROUP BY ca.chunk_id, ca.dist
@@ -584,8 +596,9 @@ function lexicalArm(
     coded AS (
       SELECT sc.chunk_id, sc.dist, sc.score,
              ARRAY(SELECT cg.code FROM code_groups cg
-                   WHERE cg.lexes <@ sc.matched ORDER BY cg.code) AS codes
+                   WHERE ca.tsv @@ cg.tq OR ca.path_tsv @@ cg.tq ORDER BY cg.code) AS codes
       FROM scored sc
+      JOIN candidates ca ON ca.chunk_id = sc.chunk_id
     )
     SELECT chunk_id, RANK() OVER (ORDER BY score DESC) AS rank
     FROM (

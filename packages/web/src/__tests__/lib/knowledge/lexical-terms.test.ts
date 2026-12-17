@@ -17,9 +17,9 @@ const byLexeme = (plan: ReturnType<typeof planLexicalTerms>) =>
 
 /**
  * The codes of a question whose words split into `words`, the way
- * retrieve.ts plans them. `together` is how many chunks hold all the terms of
- * a word of several terms, keyed by those terms joined with a space; a single
- * term's count is its own df.
+ * retrieve.ts plans them. `together` is how many chunks name a code of several
+ * terms, keyed by its terms in order, joined with a space; a single term's
+ * count is its own df.
  */
 function codesOf(
   words: string[][],
@@ -29,10 +29,11 @@ function codesOf(
 ): string[][] {
   const terms = planLexicalTerms(frequencies, n);
   const df = new Map(frequencies.map((f) => [f.lexeme, f.df]));
-  const candidates = codeCandidates(words, terms).map((lexemes) => ({
-    lexemes,
-    df: lexemes.length === 1 ? df.get(lexemes[0])! : together[lexemes.join(" ")],
-  }));
+  const candidates = codeCandidates(words, terms).map((lexemes) => {
+    const key = lexemes.join(" ");
+    if (lexemes.length > 1 && !(key in together)) throw new Error(`no count for "${key}"`);
+    return { lexemes, df: lexemes.length === 1 ? df.get(lexemes[0])! : together[key] };
+  });
   return planCodes(candidates, terms, n);
 }
 
@@ -129,23 +130,6 @@ describe("planLexicalTerms", () => {
     // Three similar idfs: each alone clears the cutoff relative to the best,
     // so each must be able to bring a chunk in.
     expect([...plan.values()].every((t) => t.generatesCandidates)).toBe(true);
-  });
-
-  it("keeps a term too common to search for candidates adding weight to the chunks others bring in", () => {
-    const plan = byLexeme(
-      planLexicalTerms(
-        [
-          { lexeme: "-4410", df: 2 },
-          { lexeme: "1.4404", df: 3 },
-          { lexeme: "svhc", df: 2 },
-          { lexeme: "2", df: 600 },
-        ],
-        1000
-      )
-    );
-
-    expect(plan.get("2")!.generatesCandidates).toBe(false);
-    expect(plan.get("2")!.idf).toBeGreaterThan(0);
   });
 });
 
@@ -270,12 +254,12 @@ describe("which terms count as codes", () => {
         { lexeme: "c", df: 40 },
       ],
       1000,
-      { "-02 -118 vc": 2, "-4410 c ks": 2 }
+      { "vc -118 -02": 2, "ks -4410 c": 2 }
     );
 
     expect(codes).toEqual([
-      ["-02", "-118", "vc"],
-      ["-4410", "c", "ks"],
+      ["ks", "-4410", "c"],
+      ["vc", "-118", "-02"],
     ]);
   });
 
@@ -292,10 +276,10 @@ describe("which terms count as codes", () => {
         { lexeme: "-4410", df: 2 },
       ],
       10000,
-      { "-02 -118 vc": 2 }
+      { "vc -118 -02": 2 }
     );
 
-    expect(codes).toEqual([["-02", "-118", "vc"], ["-4410"]]);
+    expect(codes).toEqual([["-4410"], ["vc", "-118", "-02"]]);
   });
 
   it("doesn't count a date as a code, though it has two numbers in it", () => {
@@ -309,7 +293,7 @@ describe("which terms count as codes", () => {
         { lexeme: "-4410", df: 2 },
       ],
       10000,
-      { "-03 2024": 150 }
+      { "2024 -03": 150 }
     );
 
     expect(codes).toEqual([["-4410"]]);
@@ -324,7 +308,7 @@ describe("which terms count as codes", () => {
         { lexeme: "-02", df: 400 },
       ],
       10000,
-      { "-02 -118 vc": 0 }
+      { "vc -118 -02": 0 }
     );
 
     expect(codes).toEqual([]);
@@ -344,14 +328,51 @@ describe("codeCandidates", () => {
 
   it("leaves a word out that has no digit in it", () => {
     expect(codeCandidates([["datasheet"], ["vc", "-118", "-02"]], terms)).toEqual([
-      ["-02", "-118", "vc"],
+      ["vc", "-118", "-02"],
     ]);
   });
 
-  it("keeps only the terms of a word that are searched for", () => {
-    // "en" is in no chunk or too common: planLexicalTerms dropped it, and a
-    // chunk need not hold it to name the code.
-    expect(codeCandidates([["en", "vc", "-118", "-02"]], terms)).toEqual([["-02", "-118", "vc"]]);
+  it("keeps a part of a code too common to search for, so a sibling part number doesn't stand in for it", () => {
+    // Dates and revisions put "-02" in thousands of chunks, and planLexicalTerms
+    // drops it. Without it, the data sheet for VC-118-05 would name VC-118-02.
+    const common = planLexicalTerms(
+      [
+        { lexeme: "vc", df: 3 },
+        { lexeme: "-118", df: 3 },
+        { lexeme: "-02", df: LEXICAL_COMMON_TERM_DF },
+      ],
+      100000
+    );
+
+    expect(common.map((t) => t.lexeme)).not.toContain("-02");
+    expect(codeCandidates([["vc", "-118", "-02"]], common)).toEqual([["vc", "-118", "-02"]]);
+  });
+
+  it("leaves the noun out of a code written into a German compound", () => {
+    // "1.4404-Rohr" is a 1.4404 tube: a data sheet naming 1.4404 names it,
+    // whether or not it says "Rohr".
+    const compounds = planLexicalTerms(
+      [
+        { lexeme: "1.4404", df: 3 },
+        { lexeme: "rohr", df: 3 },
+        { lexeme: "ks", df: 3 },
+        { lexeme: "-4410", df: 3 },
+        { lexeme: "c", df: 3 },
+        { lexeme: "c-konformitätserklärung", df: 3 },
+        { lexeme: "konformitätserklärung", df: 3 },
+      ],
+      1000
+    );
+
+    expect(
+      codeCandidates(
+        [
+          ["1.4404", "rohr"],
+          ["ks", "-4410", "c-konformitätserklärung", "c", "konformitätserklärung"],
+        ],
+        compounds
+      )
+    ).toEqual([["1.4404"], ["ks", "-4410", "c"]]);
   });
 
   it("lists a code once when two words of the question split the same way", () => {
@@ -359,11 +380,11 @@ describe("codeCandidates", () => {
       codeCandidates(
         [
           ["vc", "-118", "-02"],
-          ["-02", "vc", "-118"],
+          ["vc", "-118", "-02"],
         ],
         terms
       )
-    ).toEqual([["-02", "-118", "vc"]]);
+    ).toEqual([["vc", "-118", "-02"]]);
   });
 
   it("keeps a term with a digit that no word holds as a code of its own", () => {
@@ -391,5 +412,25 @@ describe("codeCandidates", () => {
     );
 
     expect(codeCandidates([["-4410"], ["2", "-1"]], withTail)).toEqual([["-4410"]]);
+  });
+
+  it("plans no more codes than a question has terms, those with the rarest part first", () => {
+    // A pasted list of dates or line items has a code candidate on every line,
+    // and each one costs a count. The rarest parts are the likeliest codes.
+    const many = planLexicalTerms(
+      Array.from({ length: LEXICAL_MAX_QUERY_TERMS + 5 }, (_, i) => ({
+        lexeme: `-${1000 + i}`,
+        df: i + 1,
+      })),
+      100000
+    );
+    const codes = codeCandidates(
+      many.map((t) => [t.lexeme]),
+      many
+    );
+
+    expect(codes).toHaveLength(LEXICAL_MAX_QUERY_TERMS);
+    expect(codes).toContainEqual(["-1000"]);
+    expect(codes).not.toContainEqual([`-${1000 + LEXICAL_MAX_QUERY_TERMS}`]);
   });
 });
