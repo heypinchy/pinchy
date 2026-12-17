@@ -1,5 +1,14 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
-import { mkdtempSync, writeFileSync, chmodSync, statSync, readFileSync, rmSync } from "node:fs";
+import {
+  mkdtempSync,
+  writeFileSync,
+  chmodSync,
+  openSync,
+  fstatSync,
+  readFileSync,
+  closeSync,
+  rmSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -30,8 +39,13 @@ describe("writeConfigAtomic", () => {
 
     writeConfigAtomic('{"gateway":{"mode":"local"}}\n');
 
-    const configPath = join(dir, "openclaw.json");
-    expect(statSync(configPath).mode & 0o777).toBe(0o600);
-    expect(readFileSync(configPath, "utf8")).toBe('{"gateway":{"mode":"local"}}\n');
+    // One descriptor for both checks, so mode and content are of the same file.
+    const fd = openSync(join(dir, "openclaw.json"), "r");
+    try {
+      expect(fstatSync(fd).mode & 0o777).toBe(0o600);
+      expect(readFileSync(fd, "utf8")).toBe('{"gateway":{"mode":"local"}}\n');
+    } finally {
+      closeSync(fd);
+    }
   });
 });
