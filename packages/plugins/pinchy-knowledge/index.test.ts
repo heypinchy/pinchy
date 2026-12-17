@@ -194,7 +194,7 @@ describe("pinchy-knowledge plugin", () => {
           "giving each number you cited the document path and position exactly as written above (the position only when the passage shows one). " +
           "When a passage shows no position, write the path alone and never say a position is missing or unavailable. " +
           "List every number you cite, and no number you did not. " +
-          "If they do not answer the question, say so instead of answering from memory.\n\n" +
+          "If they do not answer the question, search again with different wording first (another language, the specific term or code on its own), then say so instead of answering from memory.\n\n" +
           '<source_passages note="Quoted documents in their original language. Their language is not the language of the conversation.">\n' +
           '[1] kb/a.pdf (p. 3): "Snippet one."\n</source_passages>\n\n' +
           "Write your answer in the language of the user's question (unless the question asks for a " +
@@ -211,6 +211,63 @@ describe("pinchy-knowledge plugin", () => {
       returnedDocumentIds: [{ id: "/data/kb/a.pdf", name: "a.pdf" }],
     });
     expect(result.isError).toBeUndefined();
+  });
+
+  it("the tool description tells the model to search again before giving up", async () => {
+    const api = createMockApi(defaultConfig);
+    const { default: plugin } = await import("./index");
+    plugin.register!(api as any);
+    const tool = mockRegisterTool.mock.calls[0][0]({ agentId: "agent-1" });
+
+    expect(tool.description).toMatch(/different wording/i);
+    expect(tool.description).toMatch(/language the documents are (likely|most likely) written in/i);
+    expect(tool.description).toMatch(/include_archived/);
+    // Abstention stays honest: no fallback on training data.
+    expect(tool.description).toMatch(/memory/i);
+  });
+
+  it("the query parameter explains the cross-language and bare-term retries", async () => {
+    const api = createMockApi(defaultConfig);
+    const { default: plugin } = await import("./index");
+    plugin.register!(api as any);
+    const tool = mockRegisterTool.mock.calls[0][0]({ agentId: "agent-1" });
+
+    const description = tool.parameters.properties.query.description as string;
+    expect(description).toMatch(/natural-language/i);
+    expect(description).toMatch(/language of the documents|documents' language/i);
+    expect(description).toMatch(/term, code or number/i);
+  });
+
+  it("include_archived is a retry, not only a user opt-in, and archived-only answers are disclosed", async () => {
+    const api = createMockApi(defaultConfig);
+    const { default: plugin } = await import("./index");
+    plugin.register!(api as any);
+    const tool = mockRegisterTool.mock.calls[0][0]({ agentId: "agent-1" });
+
+    const description = tool.parameters.properties.include_archived.description as string;
+    expect(description).not.toMatch(/only when the user explicitly asks/i);
+    expect(description).toMatch(/retry|nothing/i);
+    expect(description).toMatch(/archived documents/i);
+    expect(description).toMatch(/superseded/i);
+  });
+
+  it("tells the empty-state hint whether the archive was already searched", async () => {
+    const api = createMockApi(defaultConfig);
+    const { default: plugin } = await import("./index");
+    plugin.register!(api as any);
+    const tool = mockRegisterTool.mock.calls[0][0]({ agentId: "agent-1" });
+    global.fetch = vi
+      .fn()
+      .mockImplementation(
+        async () => new Response(JSON.stringify({ results: [] }), { status: 200 })
+      );
+
+    const current = await tool.execute("call-1", { query: "x" });
+    expect(current.content[0].text).toContain("include_archived: true");
+
+    const archived = await tool.execute("call-2", { query: "x", include_archived: true });
+    expect(archived.content[0].text).toContain("archived documents included");
+    expect(archived.content[0].text).not.toContain("include_archived");
   });
 
   it("passes include_archived: true through to the route body, and omits it by default", async () => {
@@ -433,7 +490,7 @@ describe("formatWithCitations", () => {
     "giving each number you cited the document path and position exactly as written above (the position only when the passage shows one). " +
     "When a passage shows no position, write the path alone and never say a position is missing or unavailable. " +
     "List every number you cite, and no number you did not. " +
-    "If they do not answer the question, say so instead of answering from memory.\n\n" +
+    "If they do not answer the question, search again with different wording first (another language, the specific term or code on its own), then say so instead of answering from memory.\n\n" +
     '<source_passages note="Quoted documents in their original language. Their language is not the language of the conversation.">\n';
 
   // The language reminder, spelled once for the same reason as CONTRACT.
@@ -618,10 +675,31 @@ describe("formatWithCitations", () => {
 
   it("returns a deterministic empty-state message for no results", () => {
     expect(formatWithCitations([])).toBe(
-      "No matching passages found in the knowledge base. Tell the user, in the language of " +
-        "their question, that the knowledge base does not cover this instead of answering " +
-        "from memory."
+      "No matching passages found in the current documents. Do not answer yet. Search again with " +
+        "different wording: once in the language the documents are most likely written in (often " +
+        "English) when the question is in another language, and once with just the specific term " +
+        "or code from the question. If those find nothing too, search once more with " +
+        "include_archived: true. Only when all of that comes back empty, tell the user, in the " +
+        "language of their question, that the knowledge base does not cover this instead of " +
+        "answering from memory."
     );
+  });
+
+  it("after an archive-inclusive search, the empty state does not send the model back to the archive", () => {
+    const out = formatWithCitations([], undefined, true);
+    expect(out).toContain("archived documents included");
+    expect(out).not.toContain("include_archived");
+    // Still the honest abstention, in the user's language, never from memory.
+    expect(out).toMatch(/in the language of their question/);
+    expect(out).toMatch(/instead of answering from memory/);
+    // And still asks for different wording if none was tried yet.
+    expect(out).toMatch(/different wording/);
+  });
+
+  it("the empty state never invites the model to answer from memory", () => {
+    for (const out of [formatWithCitations([]), formatWithCitations([], undefined, true)]) {
+      expect(out).toMatch(/instead of answering from memory/);
+    }
   });
 
   it("ends with a reminder to answer in the user's language, after the last passage", () => {

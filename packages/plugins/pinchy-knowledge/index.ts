@@ -182,7 +182,11 @@ const CITATION_CONTRACT =
   "giving each number you cited the document path and position exactly as written above (the position only when the passage shows one). " +
   "When a passage shows no position, write the path alone and never say a position is missing or unavailable. " +
   "List every number you cite, and no number you did not. " +
-  "If they do not answer the question, say so instead of answering from memory.";
+  // Leads with "search again": a weak first result is usually a query that
+  // missed (another language, another word), not a document that is absent.
+  // "say so instead of answering from memory" stays the end of the sentence,
+  // so abstention is still the only alternative to a grounded answer.
+  "If they do not answer the question, search again with different wording first (another language, the specific term or code on its own), then say so instead of answering from memory.";
 
 /**
  * Which language the answer is written in, stated after the passages (#1296).
@@ -277,11 +281,33 @@ function quotedQuestion(prompt: string): string {
  * The other half of grounding, and the half a template is least likely to
  * spell out: an empty retrieval is a fact about the corpus, not an invitation
  * to fall back on training data.
+ *
+ * But one empty result is not yet a fact about the corpus. Questions arrive in
+ * German, Slovenian or Polish against documents that are mostly English, and
+ * archived folders are left out of search by default. A usage analysis of a
+ * customer's agent found false "not found" answers and users asking the same
+ * question again and again. So the first empty result sends the model on to
+ * different wording and then to the archive, and only the last one abstains.
+ * The first sentence says "current documents" because that is what was
+ * searched; the model otherwise has no way to know an archive exists.
  */
 const NO_RESULTS =
-  "No matching passages found in the knowledge base. Tell the user, in the language of " +
-  "their question, that the knowledge base does not cover this instead of answering " +
-  "from memory.";
+  "No matching passages found in the current documents. Do not answer yet. Search again with " +
+  "different wording: once in the language the documents are most likely written in (often " +
+  "English) when the question is in another language, and once with just the specific term " +
+  "or code from the question. If those find nothing too, search once more with " +
+  "include_archived: true. Only when all of that comes back empty, tell the user, in the " +
+  "language of their question, that the knowledge base does not cover this instead of " +
+  "answering from memory.";
+
+/** The empty state after a search that already included the archive: nowhere left to widen. */
+const NO_RESULTS_ARCHIVE_INCLUDED =
+  "No matching passages found in the knowledge base, archived documents included. If you " +
+  "have not yet searched with different wording — in the language the documents are most " +
+  "likely written in (often English) when the question is in another language, or with just " +
+  "the specific term or code from the question — do that first. Only when those find nothing " +
+  "too, tell the user, in the language of their question, that the knowledge base does not " +
+  "cover this instead of answering from memory.";
 
 /**
  * Render retrieval results as a numbered, citable source list so the model
@@ -307,10 +333,11 @@ const NO_RESULTS =
  */
 export function formatWithCitations(
   results: KnowledgeSearchResult[],
-  question?: AskedQuestion
+  question?: AskedQuestion,
+  includedArchived = false
 ): string {
   if (results.length === 0) {
-    return NO_RESULTS;
+    return includedArchived ? NO_RESULTS_ARCHIVE_INCLUDED : NO_RESULTS;
   }
   const sources = results
     .map((result, index) => {
@@ -444,18 +471,19 @@ const plugin = {
           name: "knowledge_search",
           label: "Search Knowledge Base",
           description:
-            "Search the organization's indexed documents for passages relevant to a question. Use this FIRST for any question about document content, before reaching for file tools: it returns numbered passages together with their document path and, where the document has one, a position (page, slide, section heading, rows), which is what makes an answer citable. Reading a file directly gives you no such anchor, so anything found that way cannot be cited. Cite the returned numbers inline in your answer.",
+            "Search the organization's indexed documents for passages relevant to a question. Use this FIRST for any question about document content, before reaching for file tools: it returns numbered passages together with their document path and, where the document has one, a position (page, slide, section heading, rows), which is what makes an answer citable. Reading a file directly gives you no such anchor, so anything found that way cannot be cited. Cite the returned numbers inline in your answer. If a search finds nothing useful, do not give up and do not answer from memory: search again with different wording (once in the language the documents are most likely written in, often English, and once with the specific term or code from the question on its own), then once with include_archived. Say so when the answer is only in archived documents.",
           parameters: {
             type: "object",
             properties: {
               query: {
                 type: "string",
-                description: "Natural-language search query",
+                description:
+                  "Natural-language search query. A specific term, code or number from the question also works on its own, as a second query. When the question is in a different language than the documents (often English), also try a query in the language of the documents.",
               },
               include_archived: {
                 type: "boolean",
                 description:
-                  "Also search archived documents (OLD/Archive folders). By default only current documents are searched — set this only when the user explicitly asks for archived or historical material.",
+                  "Also search archived documents (OLD/Archive folders). By default only current documents are searched, so a superseded document does not outrank the current one. Set it when the user asks for archived or historical material, and as a last retry when searches without it found nothing. What only this search finds comes from archived documents: tell the user so, and that it may be superseded.",
               },
             },
             required: ["query"],
@@ -518,7 +546,8 @@ const plugin = {
                     type: "text",
                     text: formatWithCitations(
                       results,
-                      ctx.sessionKey ? askedQuestions.get(ctx.sessionKey) : undefined
+                      ctx.sessionKey ? askedQuestions.get(ctx.sessionKey) : undefined,
+                      includeArchived
                     ),
                   },
                 ],

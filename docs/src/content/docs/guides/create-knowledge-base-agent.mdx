@@ -245,6 +245,8 @@ Citation accuracy isn't just a goal here — it's tested. Every change to the kn
 
 If the indexed documents don't contain the answer, the agent says so instead of guessing. If only part of a question is answered by the sources, it answers what's supported and flags what's missing rather than padding the rest.
 
+It doesn't give up on the first miss, though. A question in Polish against English documents, or a user's wording that isn't the document's, can make one search come back empty while the answer is there. So before the agent says it can't find something, it searches a few more times with different wording: once in the language the documents are most likely written in, and once with just the specific term or code from your question. Only if those find nothing does it tell you the knowledge base doesn't cover it.
+
 ### Cross-language
 
 The agent answers in the language you asked in, even if the source documents are written in a different language. Ask in Polish about a German test report and you get a Polish answer. The quote and the document title stay in German, as they appear in the file you open. If you ask for a different language ("Bitte auf Englisch: …"), you get that one.
@@ -263,7 +265,7 @@ Only the folders inside the folder the agent is granted count. If the granted fo
 
 Date and year folders like `2013/` or `Q3/` are **not** treated as archives: those are almost always live structure, not an archive. A file only counts as archived because of the folder it lives in, never because its own name contains one of those words. The German `alt` doesn't count either: in a folder name it means "alternative" just as often (`Logo alt/`). If your old material sits in a folder called `Alt/`, rename it to `Archiv/`.
 
-If you genuinely need to search the archive too — "find me the 2013 certificate" — that's still possible: the agent can opt into including archived documents for a specific search. Everyday questions just won't surface stale material on their own. The **Index** section shows how many of the documents the last run read sit in archive folders, so you can check that the ones you expect are recognised as archived.
+If you genuinely need to search the archive too — "find me the 2013 certificate" — that's still possible: ask for it, and the agent includes archived documents in that search. And when everyday searches find nothing, the agent looks in the archive once before it says the knowledge base doesn't cover your question. If the answer turns up only there, it tells you so, names the archived document and says it may be superseded, instead of presenting it as current. Everyday questions still don't surface stale material on their own. The **Index** section shows how many of the documents the last run read sit in archive folders, so you can check that the ones you expect are recognised as archived.
 
 ### One binder can't crowd out the datasheet
 
