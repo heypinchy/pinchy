@@ -279,8 +279,10 @@ export async function retrieve(
 type Tx = Parameters<Parameters<typeof db.transaction>[0]>[0];
 
 /**
- * Splits the query into lexemes the way the `tsv` column was built, drops
- * stopwords, and counts in how many chunks of the search's scope each one
+ * Splits the query into lexemes twice, the way the `tsv` column was built
+ * and the way a path is split, so a file name typed word for word
+ * ("VC-118_SDS.pdf", one token to the tokenizer) still meets the path's
+ * words. Then it drops stopwords and counts in how many chunks of the search's scope each one
  * occurs, in the text or the path. The count stops at
  * {@link LEXICAL_COMMON_TERM_DF}: a term that common is dropped anyway, and
  * counting it to the end would read every chunk that contains it.
@@ -298,7 +300,10 @@ async function planQueryTerms(
   const rows = await tx.execute<LexicalTermRow>(sql`
     WITH lexemes AS (
       SELECT DISTINCT lex
-      FROM unnest(tsvector_to_array(to_tsvector('simple', ${query}))) AS lex
+      FROM unnest(tsvector_to_array(
+        to_tsvector('simple', ${query})
+        || to_tsvector('simple', regexp_replace(${query}, ${PATH_WORD_SEPARATORS}, ' ', 'g'))
+      )) AS lex
       WHERE NOT EXISTS (
         SELECT 1 FROM unnest(${STOPWORD_DICTIONARIES}::regdictionary[]) AS dict
         WHERE ts_lexize(dict, lex) = '{}'

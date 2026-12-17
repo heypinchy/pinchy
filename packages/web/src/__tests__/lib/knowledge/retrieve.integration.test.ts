@@ -699,6 +699,35 @@ describe("the lexical arm", () => {
     expect(byFileName.map((r) => r.chunkId)).toContain(sds.chunkId);
   });
 
+  it("finds a file named word for word in the question, though its text never names the code", async () => {
+    await seedVectorNeighbours(2);
+    // Ids chosen so a tie between the two would put the wrong sheet first.
+    const sds = await seedChunk({
+      chunkId: "ffffffff-ffff-4fff-bfff-ffffffffffff",
+      sourcePath: "/data/suppliers/vela-chem/VC-118_SDS.md",
+      text: "Flash point 62 °C, closed cup.",
+      embedding: oneHot(200),
+    });
+    const otherSds = await seedChunk({
+      chunkId: "00000000-0000-4000-8000-000000000000",
+      sourcePath: "/data/suppliers/orrin/OR-560_SDS.md",
+      text: "Flash point 75 °C, closed cup.",
+      embedding: oneHot(201),
+    });
+
+    const { deps } = fakeDeps();
+    // The tokenizer reads "VC-118_SDS.md" as one file-name token, which no
+    // path holds: the index splits paths into vc, -118, sds, md.
+    const ids = (
+      await retrieve(ORG_ID, ["/data"], "VC-118_SDS.md flash point", deps, { candidateK: 2 })
+    ).map((r) => r.chunkId);
+
+    expect(ids).toContain(sds.chunkId);
+    expect(ids.indexOf(sds.chunkId)).toBeLessThan(
+      ids.includes(otherSds.chunkId) ? ids.indexOf(otherSds.chunkId) : Infinity
+    );
+  });
+
   it("keeps a dotted code in a folder name whole: a material number, a certificate type", async () => {
     await seedVectorNeighbours(2);
     const millCert = await seedChunk({
