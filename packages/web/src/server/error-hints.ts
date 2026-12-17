@@ -73,15 +73,26 @@ export const CONTEXT_OVERFLOW_HINT =
 export const CONTEXT_OVERFLOW_MESSAGE =
   "This conversation is too long for the model's context window.";
 
-export function getErrorHint(errorText: string, userRole: string): string | null {
+/**
+ * `canEditAgent` says whether the viewer may change this agent's model: an admin
+ * always, and the owner of a personal agent too (`canWriteAgent`). It decides
+ * the hints that send someone to the agent settings (a refusal, a retired
+ * model); the provider-account hints stay admin-only because the provider
+ * settings are. Callers that don't know default to the role.
+ */
+export function getErrorHint(
+  errorText: string,
+  userRole: string,
+  canEditAgent: boolean = userRole === "admin"
+): string | null {
   if (PROVIDER_REFUSAL_PATTERN.test(errorText)) {
-    return userRole === "admin" ? PROVIDER_REFUSAL_HINT_ADMIN : PROVIDER_REFUSAL_HINT_MEMBER;
+    return canEditAgent ? PROVIDER_REFUSAL_HINT_ADMIN : PROVIDER_REFUSAL_HINT_MEMBER;
   }
 
   // Retirement first, same reasoning as context-overflow: specific, and must
   // not fall through to the generic/provider branches.
   if (matchesRetirement(errorText)) {
-    return userRole === "admin" ? MODEL_RETIRED_HINT_ADMIN : MODEL_RETIRED_HINT_MEMBER;
+    return canEditAgent ? MODEL_RETIRED_HINT_ADMIN : MODEL_RETIRED_HINT_MEMBER;
   }
 
   // Context-overflow next: it's specific, role-independent, and must not fall

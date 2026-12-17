@@ -11,6 +11,7 @@ import type { SessionCache } from "@/server/session-cache";
 import type { ActiveRun, ActiveRuns } from "@/server/active-runs";
 import { followUpDepsFor, reAbortStartedRun } from "@/server/abort-runs";
 import { getErrorHint, presentProviderError, cannedProviderMessage } from "@/server/error-hints";
+import { canWriteAgent } from "@/lib/agent-access";
 import { classifyModelError } from "@/server/model-error-classifier";
 import {
   classifyAgentError,
@@ -55,6 +56,25 @@ const THINKING_HEARTBEAT_MS = 15_000;
 export const GENERIC_RUN_FAILURE_MESSAGE = "Something went wrong. Please try again.";
 
 const WS_OPEN = 1;
+
+/** The agent fields a run needs; ownership decides who may change its model. */
+type AgentForErrorHint = {
+  id: string;
+  name: string;
+  model?: string | null;
+  isPersonal?: boolean | null;
+  ownerId?: string | null;
+};
+
+// Whether the viewer may change this agent's model — the admin, or the owner of
+// a personal agent — which decides if an error hint points at the agent settings.
+function canEditAgent(agent: AgentForErrorHint, userId: string, userRole: string): boolean {
+  return canWriteAgent(
+    { id: agent.id, isPersonal: Boolean(agent.isPersonal), ownerId: agent.ownerId ?? null },
+    userId,
+    userRole
+  );
+}
 
 export interface StreamPipeDeps {
   openclawClient: OpenClawClient;
@@ -112,7 +132,7 @@ export class StreamPipe {
   async pipe(
     clientWs: WebSocket,
     stream: AsyncIterable<ChatChunk>,
-    agent: { id: string; name: string; model?: string | null },
+    agent: AgentForErrorHint,
     sessionKey: string,
     initialMessageId: string
   ): Promise<void> {
@@ -528,7 +548,7 @@ export class StreamPipe {
               // unclassified error (#611 follow-up). The audit + durable-persist
               // keep the raw text.
               providerError: presentProviderError(chunk.text, agent.model ?? undefined),
-              hint: getErrorHint(chunk.text, userRole),
+              hint: getErrorHint(chunk.text, userRole, canEditAgent(agent, userId, userRole)),
               messageId,
               ...(modelUnavailable ? { modelUnavailable } : {}),
               ...(liveSideEffects ? { sideEffects: true } : {}),
@@ -712,7 +732,7 @@ export class StreamPipe {
           type: "error",
           agentName: agent.name,
           providerError,
-          hint: getErrorHint(providerError, userRole),
+          hint: getErrorHint(providerError, userRole, canEditAgent(agent, userId, userRole)),
           messageId,
           ...(sideEffects ? { sideEffects: true } : {}),
         });
@@ -1178,7 +1198,7 @@ export class StreamPipe {
    * `transient` class, where it lets the banner name the actual cause.
    */
   private async persistDurableChatError(args: {
-    agent: { id: string; name: string; model?: string | null };
+    agent: AgentForErrorHint;
     sessionKey: string;
     clientMessageId?: string;
     runId?: string;
@@ -1257,7 +1277,7 @@ export class StreamPipe {
    */
   private async surfaceRunFailure(args: {
     clientWs: WebSocket;
-    agent: { id: string; name: string; model?: string | null };
+    agent: AgentForErrorHint;
     sessionKey: string;
     /** The pipe's own, scoped to its run (#1301) — not the router's. */
     broadcastForRun: StreamPipeDeps["broadcastForRun"];
@@ -1267,7 +1287,7 @@ export class StreamPipe {
     runId?: string;
     runStartedAt: Date;
   }): Promise<void> {
-    const { userRole } = this.deps;
+    const { userRole, userId } = this.deps;
     const { broadcastForRun } = args;
     const errorClass = classifyAgentError(args.providerError);
     // Server-side, unconditional: log + umbrella audit for EVERY thrown run
@@ -1343,7 +1363,7 @@ export class StreamPipe {
       // above. `getErrorHint` only ever returns canned strings or null, so it's
       // safe to derive off the raw text.
       providerError: safeMessage,
-      hint: getErrorHint(args.providerError, userRole),
+      hint: getErrorHint(args.providerError, userRole, canEditAgent(args.agent, userId, userRole)),
       messageId: args.messageId,
       ...(modelUnavailable ? { modelUnavailable } : {}),
       ...(sideEffects ? { sideEffects: true } : {}),
@@ -1365,7 +1385,7 @@ export class StreamPipe {
    * class) — see `chat-dispatch-retry.ts`.
    */
   async writeAgentErrorAudit(args: {
-    agent: { id: string; name: string; model?: string | null };
+    agent: AgentForErrorHint;
     errorClass: AgentErrorClass;
     providerError: string;
     /**

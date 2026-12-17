@@ -363,3 +363,31 @@ describe("provider refusal → honest 'the provider declined' message and a way 
     expect(PROVIDER_REFUSAL_HINT_MEMBER).not.toMatch(/fallback/i);
   });
 });
+
+describe("hints for someone who can change the agent's model without being an admin", () => {
+  const refusal =
+    "The provider refused this request (category: bio). Revise the request and try again.";
+  const retired = '410 "qwen3-vl:235b-instruct was retired at 2026-06-16 00:00:00 -0700 PDT"';
+
+  it("points the owner of a personal agent at the agent settings for a refusal", () => {
+    expect(getErrorHint(refusal, "member", true)).toBe(PROVIDER_REFUSAL_HINT_ADMIN);
+  });
+
+  it("points the owner of a personal agent at the agent settings for a retired model", () => {
+    expect(getErrorHint(retired, "member", true)).toBe(MODEL_RETIRED_HINT_ADMIN);
+  });
+
+  it("still tells a member without write access to ask an administrator", () => {
+    expect(getErrorHint(refusal, "member", false)).toBe(PROVIDER_REFUSAL_HINT_MEMBER);
+    expect(getErrorHint(retired, "member", false)).toBe(MODEL_RETIRED_HINT_MEMBER);
+  });
+
+  it("keeps provider-account hints admin-only even when the agent is editable", () => {
+    expect(getErrorHint("API key invalid", "member", true)).not.toBe(PROVIDER_SETTINGS_HINT);
+  });
+
+  it("defaults to the role when nobody says whether the agent is editable", () => {
+    expect(getErrorHint(refusal, "admin")).toBe(PROVIDER_REFUSAL_HINT_ADMIN);
+    expect(getErrorHint(refusal, "member")).toBe(PROVIDER_REFUSAL_HINT_MEMBER);
+  });
+});
