@@ -143,6 +143,31 @@ describe("DefaultAgentModelSettings", () => {
     expect(screen.queryByText(/loading/i)).not.toBeInTheDocument();
   });
 
+  it("recovers when a reload after a provider change works", async () => {
+    apiGetMock.mockRejectedValue(new Error("boom"));
+    const { rerender } = render(<DefaultAgentModelSettings providersVersion={0} />);
+    expect(await screen.findByRole("alert")).toHaveTextContent(/couldn't load/i);
+
+    mockLoad({ model: "anthropic/claude-haiku-5-5", problem: null });
+    rerender(<DefaultAgentModelSettings providersVersion={1} />);
+
+    expect(await screen.findByText(/every new agent starts on this model/i)).toBeInTheDocument();
+    expect(screen.queryByText(/couldn't load/i)).not.toBeInTheDocument();
+  });
+
+  it("keeps a working card when a later reload fails", async () => {
+    mockLoad({ model: "anthropic/claude-haiku-5-5", problem: null });
+    const { rerender } = render(<DefaultAgentModelSettings providersVersion={0} />);
+    expect(await screen.findByText(/every new agent starts on this model/i)).toBeInTheDocument();
+
+    apiGetMock.mockRejectedValue(new Error("boom"));
+    rerender(<DefaultAgentModelSettings providersVersion={1} />);
+    await waitFor(() => expect(apiGetMock).toHaveBeenCalledTimes(4));
+
+    expect(screen.getByText(/every new agent starts on this model/i)).toBeInTheDocument();
+    expect(screen.queryByText(/couldn't load/i)).not.toBeInTheDocument();
+  });
+
   it("says so when the settings cannot be loaded", async () => {
     apiGetMock.mockRejectedValue(new Error("boom"));
     render(<DefaultAgentModelSettings />);

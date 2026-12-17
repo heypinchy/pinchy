@@ -57,6 +57,7 @@ export function DefaultAgentModelSettings({
       .then(([current, models]) => {
         setState(current);
         setProviders(models.providers);
+        setLoadFailed(false);
       })
       .catch(() => {
         if (!controller.signal.aborted) setLoadFailed(true);
@@ -92,7 +93,9 @@ export function DefaultAgentModelSettings({
         <CardTitle>Default model for new agents</CardTitle>
       </CardHeader>
       <CardContent className="space-y-4">
-        {loadFailed ? (
+        {/* A failed reload after a provider change keeps the card that works;
+            the error only stands in for a card that never loaded. */}
+        {loadFailed && !state ? (
           <p role="alert" className="text-sm text-destructive">
             We couldn&apos;t load the default model. Reload the page to try again.
           </p>

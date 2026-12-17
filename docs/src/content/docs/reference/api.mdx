@@ -1610,7 +1610,7 @@ Each model carries an optional `compatible` boolean and an `incompatibleReason` 
 
 Capability flags for every model in the catalog. Used to gate model selection against the capabilities a template needs.
 
-**Response:** a map keyed by `<provider>/<modelId>`. Each value lists the model's capabilities as booleans.
+**Response:** a map keyed by `<provider>/<modelId>`. Each value lists the model's capabilities as booleans. For a model whose capabilities Pinchy detected rather than looked up in its catalog, such as a local Ollama model, only `vision` is present: detection does not tell whether the model handles tools or long context, so those two keys are left out.
 
 ```json
 {
