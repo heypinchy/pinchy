@@ -79,6 +79,21 @@ describe("restoreArchivedChats", () => {
     expect(client.request).toHaveBeenCalledTimes(1);
   });
 
+  // Only user chats come back. An inbox run is one session per processed email,
+  // and an idle Control-UI session is not a chat: both stay archived.
+  it.each([
+    ["an inbox run", "agent:agent-1:inbox:ledger-5", "age-retention"],
+    ["a Control-UI session", "agent:agent-1:main", "stale-dashboard"],
+    ["a direct key without a user", "agent:agent-1:direct:", "age-retention"],
+  ])("leaves %s archived", async (_label, key, reason) => {
+    const client = fakeClient({ "agent-1": [{ ...archived(1, reason), key }] });
+
+    const result = await restoreArchivedChats(client, async () => agentsList);
+
+    expect(client.request).not.toHaveBeenCalled();
+    expect(result).toEqual({ restored: 0, failed: 0 });
+  });
+
   // Somebody archived these on purpose (or we cannot tell): leave them alone.
   it.each([["manual"], ["restart-recovery"], [undefined], ["something-new"]])(
     "leaves a chat archived for reason %s",
@@ -142,9 +157,18 @@ describe("restoreArchivedChats", () => {
       new Error("Session changed. Refresh the session list.")
     );
 
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+
     const result = await restoreArchivedChats(client, async () => agentsList);
 
     expect(result).toEqual({ restored: 0, failed: 1 });
+    // The reason is what makes a restore refused on every reconnect diagnosable.
+    expect(warn).toHaveBeenCalledWith(
+      "[restore-archived-chats]",
+      expect.stringContaining("agent:agent-1:direct:user-1:chat-1"),
+      "Session changed. Refresh the session list."
+    );
+    warn.mockRestore();
     expect(appendAuditLog.mock.calls[0][0]).toMatchObject({
       outcome: "failure",
       detail: { restored: 0, failed: 1 },

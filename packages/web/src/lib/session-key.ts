@@ -18,8 +18,10 @@ export function directSessionKey(agentId: string, userId: string, chatId?: strin
  * Keyed by the `processed_emails` ledger row so run ↔ ledger correlation is
  * one string comparison, and deliberately NOT in the `:direct:` namespace —
  * chat listing keys on `:direct:`, so an inbox run can never surface as a user
- * conversation. Sessions in this namespace are throwaway: OpenClaw's daily
- * session reset garbage-collects them.
+ * conversation. Sessions in this namespace are throwaway, but OpenClaw does
+ * not treat `inbox:` as disposable and Pinchy keeps interactive sessions
+ * forever (`session.maintenance.preserveRecent`): the run adapter deletes
+ * each one once its run is over (`retireSession`).
  */
 export function inboxSessionKey(agentId: string, ledgerId: string): string {
   return `agent:${agentId}:inbox:${ledgerId}`;

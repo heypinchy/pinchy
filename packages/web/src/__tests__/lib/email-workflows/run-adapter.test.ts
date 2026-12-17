@@ -62,6 +62,7 @@ function makeAdapter(
     loadAgentModel?: (agentId: string) => Promise<string | null>;
     waitForAgentReady?: (agentId: string) => Promise<boolean>;
     isBudgetBlocked?: (agentId: string) => Promise<boolean>;
+    retireSession?: (run: { agentId: string; sessionKey: string }) => Promise<void>;
     timeoutMs?: number;
   } = {}
 ) {
@@ -72,6 +73,7 @@ function makeAdapter(
     loadAgentModel: overrides.loadAgentModel ?? (async () => "ollama-cloud/gemini-3-flash"),
     waitForAgentReady: overrides.waitForAgentReady ?? (async () => true),
     isBudgetBlocked: overrides.isBudgetBlocked ?? (async () => false),
+    ...(overrides.retireSession ? { retireSession: overrides.retireSession } : {}),
     ...(overrides.timeoutMs !== undefined ? { timeoutMs: overrides.timeoutMs } : {}),
   });
 }
@@ -355,5 +357,95 @@ describe("createOpenClawRunAgent — blocking budget", () => {
       },
     })({ workflow, email, ledgerId: "l" });
     expect(result.status).toBe("done");
+  });
+});
+
+describe("createOpenClawRunAgent — retiring the run session", () => {
+  // Pinchy keeps interactive sessions forever (session.maintenance.preserveRecent),
+  // and OpenClaw's maintenance only treats cron/hook/subagent/heartbeat keys as
+  // disposable. An inbox run is neither, so nothing else ever removes it: one
+  // session per processed email would pile up without this.
+  const sessionKey = inboxSessionKey("agent-1", "ledger-5");
+
+  it("retires the session once the run produced its report", async () => {
+    const client = makeClient();
+    client.chat.mockReturnValueOnce(stream({ type: "text", text: reportText(), runId: "r" }));
+    const retireSession = vi.fn().mockResolvedValue(undefined);
+
+    await makeAdapter(client, { retireSession })({ workflow, email, ledgerId: "ledger-5" });
+
+    expect(retireSession).toHaveBeenCalledExactlyOnceWith({ agentId: "agent-1", sessionKey });
+  });
+
+  it("retires the session of a run that failed for good", async () => {
+    const client = makeClient();
+    client.chat.mockReturnValueOnce(
+      stream(
+        { type: "error", text: "provider exploded", runId: "r" },
+        { type: "done", text: "", runId: "r" }
+      )
+    );
+    const retireSession = vi.fn().mockResolvedValue(undefined);
+
+    await expect(
+      makeAdapter(client, { retireSession })({ workflow, email, ledgerId: "ledger-5" })
+    ).rejects.toThrow("provider exploded");
+    expect(retireSession).toHaveBeenCalledExactlyOnceWith({ agentId: "agent-1", sessionKey });
+  });
+
+  it("keeps the session of a deferred run, which may run again in it", async () => {
+    const client = makeClient();
+    client.chat.mockReturnValue(
+      stream(
+        { type: "error", text: "Knowledge Base has used its monthly budget.", runId: "r" },
+        { type: "done", text: "", runId: "r" }
+      )
+    );
+    const retireSession = vi.fn().mockResolvedValue(undefined);
+    const blocked = vi.fn().mockResolvedValueOnce(false).mockResolvedValue(true);
+
+    await expect(
+      makeAdapter(client, { retireSession, isBudgetBlocked: blocked })({
+        workflow,
+        email,
+        ledgerId: "ledger-5",
+      })
+    ).rejects.toBeInstanceOf(RunDeferredError);
+    expect(retireSession).not.toHaveBeenCalled();
+  });
+
+  it("does not retire anything when the run never started", async () => {
+    const client = makeClient();
+    const retireSession = vi.fn().mockResolvedValue(undefined);
+
+    await expect(
+      makeAdapter(client, { retireSession, waitForAgentReady: async () => false })({
+        workflow,
+        email,
+        ledgerId: "ledger-5",
+      })
+    ).rejects.toBeInstanceOf(RunDeferredError);
+    expect(retireSession).not.toHaveBeenCalled();
+  });
+
+  it("returns the report even when retiring the session fails", async () => {
+    const client = makeClient();
+    client.chat.mockReturnValueOnce(stream({ type: "text", text: reportText(), runId: "r" }));
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const retireSession = vi.fn().mockRejectedValue(new Error("gateway gone"));
+
+    const result = await makeAdapter(client, { retireSession })({
+      workflow,
+      email,
+      ledgerId: "ledger-5",
+    });
+
+    expect(result.status).toBe("done");
+    expect(warn).toHaveBeenCalledWith(
+      "[inbox-run]",
+      expect.stringContaining(sessionKey),
+      "gateway gone"
+    );
+    warn.mockRestore();
   });
 });

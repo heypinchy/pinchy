@@ -13,7 +13,8 @@ import { stripFinalEnvelope } from "@/server/silent-reply-buffer";
  * Native capabilities only, on the current OpenClaw pin — no version bump:
  * - Isolation via the session model: each run lives at
  *   `agent:<id>:inbox:<ledgerId>` (see {@link inboxSessionKey}), so it never
- *   surfaces as a user chat and the daily session reset garbage-collects it.
+ *   surfaces as a user chat. Once the run is over the session is retired
+ *   ({@link OpenClawRunAgentDeps.retireSession}): nothing else removes it.
  * - The task rides in as a normal chat turn; the agent reads the full email
  *   itself through its email tools, so its own permissions govern the run.
  * - The result comes back as the final assistant text ending in one fenced
@@ -50,6 +51,16 @@ export interface OpenClawRunAgentDeps {
    * pinchy-audit's runtime gate. Both must defer the email, never fail it.
    */
   isBudgetBlocked: (agentId: string) => Promise<boolean>;
+  /**
+   * Removes the run's session once the run is over: it produced a report or
+   * failed for good. Not called for a deferred run, which may run again in the
+   * same session. Pinchy keeps interactive sessions forever
+   * (`session.maintenance.preserveRecent`) and OpenClaw's maintenance only
+   * treats cron, hook, sub-agent and heartbeat keys as disposable, so without
+   * this every processed email would leave a session behind. A failure here is
+   * logged and never changes the run's result.
+   */
+  retireSession?: (run: { agentId: string; sessionKey: string }) => Promise<void>;
   /** Watchdog for a single turn; default 5 minutes. */
   timeoutMs?: number;
 }
@@ -84,8 +95,10 @@ export function createOpenClawRunAgent(deps: OpenClawRunAgentDeps): RunAgent {
     if (await budgetBlocks(deps, workflow.agentId)) {
       throw budgetDeferral(workflow.agentId);
     }
+    const sessionKey = inboxSessionKey(workflow.agentId, ledgerId);
+    let result: RunAgentResult;
     try {
-      return await runTurns(deps.client, workflow, email, ledgerId, model, timeoutMs);
+      result = await runTurns(deps.client, workflow, email, ledgerId, model, timeoutMs);
     } catch (err) {
       // The runtime gate refuses a turn as an error chunk or as replacement
       // text with no report — neither names the budget in a form worth
@@ -93,9 +106,31 @@ export function createOpenClawRunAgent(deps: OpenClawRunAgentDeps): RunAgent {
       if (!(err instanceof RunDeferredError) && (await budgetBlocks(deps, workflow.agentId))) {
         throw budgetDeferral(workflow.agentId);
       }
+      if (!(err instanceof RunDeferredError)) {
+        await retire(deps, workflow.agentId, sessionKey);
+      }
       throw err;
     }
+    await retire(deps, workflow.agentId, sessionKey);
+    return result;
   };
+}
+
+async function retire(
+  deps: OpenClawRunAgentDeps,
+  agentId: string,
+  sessionKey: string
+): Promise<void> {
+  if (!deps.retireSession) return;
+  try {
+    await deps.retireSession({ agentId, sessionKey });
+  } catch (err) {
+    console.warn(
+      "[inbox-run]",
+      `could not remove the run session ${sessionKey}:`,
+      err instanceof Error ? err.message : String(err)
+    );
+  }
 }
 
 async function budgetBlocks(deps: OpenClawRunAgentDeps, agentId: string): Promise<boolean> {

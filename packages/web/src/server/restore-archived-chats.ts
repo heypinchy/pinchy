@@ -7,6 +7,7 @@ import { agents } from "@/db/schema";
 import { appendAuditLog, type AuditLogEntry } from "@/lib/audit";
 import { recordAuditFailure } from "@/lib/audit-deferred";
 import { listAgentSessions } from "@/lib/chats/list-agent-sessions";
+import { directSessionUserId } from "@/lib/session-key";
 
 /**
  * The reasons OpenClaw's own session maintenance gives when it archives a
@@ -43,7 +44,8 @@ export interface RestoreArchivedChatsResult {
 }
 
 /**
- * Bring back the chats OpenClaw's session maintenance archived.
+ * Bring back the user chats (`agent:<id>:direct:<user>…`) OpenClaw's session
+ * maintenance archived.
  *
  * Until Pinchy pinned the retention, OpenClaw archived a session 30 days after
  * its last message, or once an install held more sessions than the cap, and a
@@ -83,6 +85,9 @@ export async function restoreArchivedChats(
       const reason = row.archiveReason;
       if (row.archivedAt == null || typeof reason !== "string") continue;
       if (!MAINTENANCE_ARCHIVE_REASONS.has(reason)) continue;
+      // User chats only. An inbox run (one per processed email) or an idle
+      // Control-UI session archived by maintenance is not a chat anyone lost.
+      if (!directSessionUserId(row.key)) continue;
       try {
         await client.request("sessions.patch", {
           key: row.key,
@@ -96,8 +101,13 @@ export async function restoreArchivedChats(
         });
         restored++;
         reasons[reason] = (reasons[reason] ?? 0) + 1;
-      } catch {
+      } catch (err) {
         failed++;
+        console.warn(
+          "[restore-archived-chats]",
+          `could not restore ${row.key}:`,
+          err instanceof Error ? err.message : String(err)
+        );
       }
     }
     if (restored === 0 && failed === 0) continue;

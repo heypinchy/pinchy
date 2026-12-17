@@ -8,12 +8,17 @@
 // The readiness gate carries a load-bearing decision — see the guard below.
 import { describe, it, expect, vi, beforeEach } from "vitest";
 
-const { mockAgentFindFirst } = vi.hoisted(() => ({
+const { mockAgentFindFirst, mockRecordUsage } = vi.hoisted(() => ({
   mockAgentFindFirst: vi.fn(),
+  mockRecordUsage: vi.fn(),
 }));
 
 vi.mock("@/db", () => ({
   db: { query: { agents: { findFirst: mockAgentFindFirst } } },
+}));
+
+vi.mock("@/lib/usage-per-turn", () => ({
+  recordSessionTurnsUsage: mockRecordUsage,
 }));
 
 import { createEmailPort } from "@/lib/email-workflows/port";
@@ -21,6 +26,7 @@ import {
   buildSweepDeps,
   createAgentReadinessGate,
   loadAgentModel,
+  retireInboxRun,
 } from "@/server/inbox-sweep-deps";
 
 /** The slice of the gateway client the sweep's deps actually touch. */
@@ -155,5 +161,115 @@ describe("buildSweepDeps", () => {
 
     expect(deps.createPort).toBe(createEmailPort);
     expect(typeof deps.runAgent).toBe("function");
+  });
+
+  it("retires each finished run's session", async () => {
+    mockAgentFindFirst.mockResolvedValue({ model: "ollama-cloud/m", name: "Inbox Agent" });
+    mockRecordUsage.mockResolvedValue(1);
+    const report = '```json\n{"status":"no_action","title":"t","content":"c"}\n```';
+    const client = makeClient({
+      chat: vi.fn().mockReturnValue(
+        (async function* () {
+          yield { type: "text", text: report, runId: "r" };
+        })()
+      ),
+      agents: {
+        list: vi.fn().mockResolvedValue({ agents: [{ id: "agent-1", name: "Inbox Agent" }] }),
+      },
+      sessions: { delete: vi.fn().mockResolvedValue({ ok: true }) },
+    });
+    const deps = buildSweepDeps(client);
+
+    await deps.runAgent({
+      workflow: {
+        id: "wf",
+        agentId: "agent-1",
+        connectionId: "c",
+        name: "w",
+        filter: {},
+        action: "a",
+        recipientUserIds: [],
+      },
+      email: {
+        providerMessageId: "m",
+        from: "f@x.test",
+        to: [],
+        subject: "s",
+        folder: "INBOX",
+        attachments: [],
+        receivedAt: new Date(0),
+      },
+      ledgerId: "ledger-5",
+    });
+
+    expect(client.sessions.delete).toHaveBeenCalledWith("agent:agent-1:inbox:ledger-5", {
+      deleteTranscript: true,
+    });
+  });
+});
+
+describe("retireInboxRun", () => {
+  const run = { agentId: "agent-1", sessionKey: "agent:agent-1:inbox:ledger-5" };
+
+  function sessionsClient() {
+    return {
+      ...makeClient(),
+      sessions: { delete: vi.fn().mockResolvedValue({ ok: true }) },
+    } as unknown as Parameters<typeof retireInboxRun>[0];
+  }
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mockAgentFindFirst.mockResolvedValue({ name: "Inbox Agent" });
+  });
+
+  it("records the run's usage, then deletes the session and its transcript", async () => {
+    // The usage poller is the only other place an inbox run's tokens are
+    // counted, and it cannot see a session that is gone: record first.
+    const order: string[] = [];
+    mockRecordUsage.mockImplementation(async () => {
+      order.push("record");
+      return 2;
+    });
+    const client = sessionsClient();
+    vi.mocked(client.sessions.delete).mockImplementation(async () => {
+      order.push("delete");
+      return { ok: true };
+    });
+
+    await retireInboxRun(client, run);
+
+    expect(mockRecordUsage).toHaveBeenCalledWith(
+      expect.objectContaining({
+        openclawClient: client,
+        agentId: "agent-1",
+        userId: "system",
+        agentName: "Inbox Agent",
+        sessionKey: run.sessionKey,
+      })
+    );
+    expect(client.sessions.delete).toHaveBeenCalledWith(run.sessionKey, {
+      deleteTranscript: true,
+    });
+    expect(order).toEqual(["record", "delete"]);
+  });
+
+  it("keeps the session when its usage could not be recorded", async () => {
+    // Deleting it would lose the cost for good; kept, the poller retries.
+    mockRecordUsage.mockResolvedValue(null);
+    const client = sessionsClient();
+
+    await expect(retireInboxRun(client, run)).rejects.toThrow(/usage/);
+    expect(client.sessions.delete).not.toHaveBeenCalled();
+  });
+
+  it("falls back to the agent id when the agent row is gone", async () => {
+    mockAgentFindFirst.mockResolvedValue(undefined);
+    mockRecordUsage.mockResolvedValue(0);
+    const client = sessionsClient();
+
+    await retireInboxRun(client, run);
+
+    expect(mockRecordUsage).toHaveBeenCalledWith(expect.objectContaining({ agentName: "agent-1" }));
   });
 });

@@ -20,6 +20,7 @@ import { getExhaustedBlockingBudget } from "@/lib/budgets";
 import { createEmailPort } from "@/lib/email-workflows/port";
 import { createOpenClawRunAgent } from "@/lib/email-workflows/run-adapter";
 import type { SweepDeps } from "@/lib/email-workflows/sweep";
+import { recordSessionTurnsUsage } from "@/lib/usage-per-turn";
 import { dispatchableAgentIds, waitForAgentInRuntime } from "@/server/agent-readiness";
 
 /** The slice of the gateway client the sweep's dependencies need. */
@@ -94,8 +95,37 @@ export function createAgentReadinessGate(
   };
 }
 
+/**
+ * Removes a finished inbox run's session, transcript included.
+ *
+ * Its usage is recorded first: the usage poller is the only other place an
+ * inbox run's tokens are counted, and it cannot read a session that is gone.
+ * When that recording fails, the session stays (the poller retries it) and the
+ * call throws, so the run adapter logs it.
+ */
+export async function retireInboxRun(
+  client: OpenClawClient,
+  run: { agentId: string; sessionKey: string }
+): Promise<void> {
+  const agent = await db.query.agents.findFirst({
+    where: eq(agents.id, run.agentId),
+    columns: { name: true },
+  });
+  const recorded = await recordSessionTurnsUsage({
+    openclawClient: client,
+    agentId: run.agentId,
+    userId: "system",
+    agentName: agent?.name ?? run.agentId,
+    sessionKey: run.sessionKey,
+  });
+  if (recorded === null) {
+    throw new Error("its usage could not be recorded; keeping it for the usage poller");
+  }
+  await client.sessions.delete(run.sessionKey, { deleteTranscript: true });
+}
+
 /** Everything {@link import("@/lib/email-workflows/sweep").runReconciliationSweep} needs to run for real. */
-export function buildSweepDeps(client: SweepGatewayClient): SweepDeps {
+export function buildSweepDeps(client: OpenClawClient): SweepDeps {
   return {
     createPort: createEmailPort,
     runAgent: createOpenClawRunAgent({
@@ -103,6 +133,7 @@ export function buildSweepDeps(client: SweepGatewayClient): SweepDeps {
       loadAgentModel,
       waitForAgentReady: createAgentReadinessGate(client),
       isBudgetBlocked: async (agentId) => (await getExhaustedBlockingBudget(agentId)) !== null,
+      retireSession: (run) => retireInboxRun(client, run),
     }),
   };
 }
