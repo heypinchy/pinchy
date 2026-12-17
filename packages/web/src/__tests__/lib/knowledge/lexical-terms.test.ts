@@ -405,6 +405,32 @@ describe("codeCandidates", () => {
     ]);
   });
 
+  it("leaves out a common word joined in front of a number rare enough to find the data sheet alone", () => {
+    // "Edelstahl-1.4404" is a 1.4404 stainless steel; the data sheet says
+    // "1.4404" and may never say "Edelstahl".
+    const material = planLexicalTerms(
+      [
+        { lexeme: "edelstahl", df: 300 },
+        { lexeme: "-1.4404", df: 12 },
+      ],
+      5000
+    );
+
+    expect(codeCandidates([["edelstahl", "-1.4404"]], material)).toEqual([["-1.4404"]]);
+  });
+
+  it("keeps a common word joined in front of a number too common to search for", () => {
+    const hardness = planLexicalTerms(
+      [
+        { lexeme: "werkstoff", df: 300 },
+        { lexeme: "-70", df: LEXICAL_COMMON_TERM_DF },
+      ],
+      100000
+    );
+
+    expect(codeCandidates([["werkstoff", "-70"]], hardness)).toEqual([["werkstoff", "-70"]]);
+  });
+
   it("leaves out the compound term the tokenizer adds for a code written into a German compound", () => {
     // "PX250-Rohr" is "px250-rohr", "px250" and "rohr" to the tokenizer. A data
     // sheet for PX250 holds neither "px250-rohr" nor "rohr".
@@ -418,6 +444,12 @@ describe("codeCandidates", () => {
     );
 
     expect(codeCandidates([["px250-rohr", "px250", "rohr"]], compound)).toEqual([["px250"]]);
+  });
+
+  it("keeps a file name the tokenizer reads as one term, with no parts beside it", () => {
+    const file = planLexicalTerms([{ lexeme: "vc-118_sds.pdf", df: 2 }], 1000);
+
+    expect(codeCandidates([["vc-118_sds.pdf"]], file)).toEqual([["vc-118_sds.pdf"]]);
   });
 
   it("keeps a part a code repeats, so a sibling holding it once doesn't name it", () => {

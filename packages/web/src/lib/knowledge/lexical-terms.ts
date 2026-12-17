@@ -132,21 +132,39 @@ export function planLexicalTerms(
 }
 
 /**
+ * How much a code has to weigh to be planned: LEXICAL_RELATIVE_CUTOFF of the
+ * question's rarest term (planCodes). A term short of it is too common to
+ * pick out a data sheet on its own.
+ */
+function codeWeight(terms: PlannedLexicalTerm[]): number {
+  return LEXICAL_RELATIVE_CUTOFF * Math.max(...terms.map((t) => t.idf));
+}
+
+/**
  * The terms of a question's word that belong to the code in it, in order.
  * German writes a code into a compound ("1.4404-Rohr", "PX250-Rohr",
  * "KS-4410-C-Konformitätserklärung"), and the noun is not part of the code: a
  * data sheet names 1.4404 whether or not it says "Rohr". So a code leaves out
- * the compound terms the tokenizer adds beside their parts ("px250-rohr"; a
- * signed number like "-118" starts with its hyphen and stays), and the words
- * after its last number, but for a short one like the "C" of KS-4410-C. The
- * letters in front of a number stay, however long: "EPDM-70" without "EPDM"
- * is the "-70" of NBR-70 too.
+ * the compound terms the tokenizer adds beside their parts ("px250-rohr"
+ * beside "px250"; a signed number like "-118" starts with its hyphen, and a
+ * file name like "vc-118_sds.pdf" has no parts beside it, so both stay), and the words
+ * after its last number, but for a short one like the "C" of KS-4410-C.
+ *
+ * The words in front of a number stay, unless the number weighs enough to be
+ * a code on its own (`weighs`, the cutoff planCodes applies) and they don't:
+ * "Edelstahl-1.4404" is the 1.4404 a data sheet names without "Edelstahl",
+ * while "EPDM-70" without "EPDM" is the "-70" of NBR-70 too, and EPDM is as
+ * rare as 70 or rarer.
  */
-function codeParts(word: string[]): string[] {
-  const parts = word.filter((lexeme) => !lexeme.includes("-", 1));
+function codeParts(word: string[], weighs: (lexeme: string) => boolean): string[] {
+  const parts = word.filter((l) => !l.includes("-", 1) || !word.includes(l.split("-")[0]));
   let lastNumber = parts.length - 1;
   while (lastNumber >= 0 && !hasDigit(parts[lastNumber])) lastNumber--;
-  return parts.filter((lexeme, i) => i <= lastNumber || lexeme.length <= 3);
+  const code = parts.filter((lexeme, i) => i <= lastNumber || lexeme.length <= 3);
+  if (!code.some((lexeme) => hasDigit(lexeme) && weighs(lexeme))) return code;
+  let first = 0;
+  while (first < code.length && !hasDigit(code[first]) && !weighs(code[first])) first++;
+  return code.slice(first);
 }
 
 /**
@@ -178,10 +196,14 @@ function codeParts(word: string[]): string[] {
  * question always plans the same codes.
  */
 export function codeCandidates(words: string[][], terms: PlannedLexicalTerm[]): string[][] {
+  if (terms.length === 0) return [];
   const generating = new Map(terms.filter((t) => t.generatesCandidates).map((t) => [t.lexeme, t]));
+  const weight = codeWeight(terms);
+  const idfOf = new Map(terms.map((t) => [t.lexeme, t.idf]));
+  const weighs = (lexeme: string) => (idfOf.get(lexeme) ?? 0) >= weight;
   const inSomeWord = new Set(words.flat());
   const groups = [
-    ...words.map(codeParts),
+    ...words.map((word) => codeParts(word, weighs)),
     ...[...generating.keys()]
       .filter((lexeme) => hasDigit(lexeme) && !inSomeWord.has(lexeme))
       .map((lexeme) => [lexeme]),
@@ -213,8 +235,8 @@ export function planCodes(
   n: number
 ): string[][] {
   if (terms.length === 0) return [];
-  const threshold = LEXICAL_RELATIVE_CUTOFF * Math.max(...terms.map((t) => t.idf));
-  return candidates.filter((c) => c.df > 0 && idf(c.df, n) >= threshold).map((c) => c.lexemes);
+  const weight = codeWeight(terms);
+  return candidates.filter((c) => c.df > 0 && idf(c.df, n) >= weight).map((c) => c.lexemes);
 }
 
 /**

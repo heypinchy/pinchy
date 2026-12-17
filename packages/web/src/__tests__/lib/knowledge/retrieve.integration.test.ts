@@ -1018,12 +1018,14 @@ describe("the lexical arm", () => {
 
   it("keeps the letters in front of a code's number, so a sibling with the same number doesn't stand in", async () => {
     // "70" is a hardness, in five chunks, which a threshold of five makes too
-    // common to search for. EPDM-70 is "epdm" and "-70" to the tokenizer.
+    // common to search for. EPDM-70 is "epdm" and "-70" to the tokenizer. The
+    // sheet for NBR-70 holds both, apart, and weighs as much as the sheet for
+    // EPDM-70; only naming the code side by side tells them apart.
     const seeded = await seedTwoCodes(
       "Seals: EPDM-70 for water, FKM-75 for oil.",
       ["EPDM-70: ethylene propylene seal.", "FKM-75: fluorocarbon seal."],
       [
-        "NBR-70: nitrile seal.",
+        "NBR-70: nitrile seal, a substitute for EPDM.",
         "Shore hardness 70, batch 1.",
         "Shore hardness 70, batch 2.",
         "Shore hardness 70, batch 3.",
@@ -1042,6 +1044,33 @@ describe("the lexical arm", () => {
     expect(ids).toContain(seeded.first);
     expect(ids).toContain(seeded.second);
     expect(ids).not.toContain(seeded.others[0]);
+  });
+
+  it("keeps both data sheets for two material numbers with a common word joined in front", async () => {
+    // "Edelstahl" is in more chunks than the material numbers, so they find
+    // the data sheets alone; neither sheet says "Edelstahl-1.4404".
+    const seeded = await seedTwoCodes(
+      "Lagerware: Edelstahl 1.4404 und Edelstahl 1.4571.",
+      [
+        "1.4404: kohlenstoffarmer Molybdänstahl.",
+        "Werkstoff 1.4571 (Edelstahl): titanstabilisiert.",
+      ],
+      Array.from({ length: 6 }, (_, i) => `Edelstahl reinigen, Hinweis ${i + 1}.`)
+    );
+
+    const { deps } = fakeDeps();
+    const ids = (
+      await retrieve(
+        ORG_ID,
+        ["/data"],
+        "Worin unterscheiden sich Edelstahl-1.4404 und Edelstahl-1.4571?",
+        deps,
+        { candidateK: 10, k: 20 }
+      )
+    ).map((r) => r.chunkId);
+
+    expect(ids).toContain(seeded.first);
+    expect(ids).toContain(seeded.second);
   });
 
   it("keeps both data sheets for two codes with letters and digits written into German compounds", async () => {
