@@ -7,7 +7,7 @@ Pinchy handles your LLM provider API keys — Anthropic, OpenAI, Ollama Cloud, a
 
 ## Source of truth: PostgreSQL
 
-API keys are stored in PostgreSQL, encrypted with AES-256-GCM. The encryption key normally comes from the `ENCRYPTION_KEY` environment variable. If you leave it unset, Pinchy auto-generates one at first start and persists it in the `pinchy-secrets` Docker volume so it survives restarts — production deployments should still set `ENCRYPTION_KEY` explicitly so the key is part of your backup/restore story rather than tied to a single volume.
+API keys, and the gateway token Pinchy shares with OpenClaw, are stored in PostgreSQL, encrypted with AES-256-GCM. Up to v0.11 the gateway token was stored in plaintext; the first start after an upgrade encrypts it. The encryption key normally comes from the `ENCRYPTION_KEY` environment variable. If you leave it unset, Pinchy auto-generates one at first start and persists it in the `pinchy-secrets` Docker volume so it survives restarts — production deployments should still set `ENCRYPTION_KEY` explicitly so the key is part of your backup/restore story rather than tied to a single volume.
 
 Each row is encrypted with its own nonce and authenticated separately. A single decryption failure (e.g., a corrupted row) does not hide every other integration's credentials — the others stay readable.
 

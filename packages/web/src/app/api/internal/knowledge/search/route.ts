@@ -9,7 +9,7 @@ import { knowledgeSearchSchema } from "@/lib/schemas/knowledge-base";
 import { db } from "@/db";
 import { activeAgents, type AgentPluginConfig } from "@/db/schema";
 import { grantedDataPaths } from "@/lib/agent-granted-paths";
-import { retrieve, type RetrievedChunk } from "@/lib/knowledge/retrieve";
+import { hasSearchableContent, retrieve, type RetrievedChunk } from "@/lib/knowledge/retrieve";
 import { embedTexts } from "@/lib/knowledge/embeddings";
 import { kbEmbedderAvailable, kbEmbeddingConfig } from "@/lib/knowledge/kb-embedder";
 import { DEFAULT_ORG_ID } from "@/lib/knowledge/constants";
@@ -132,6 +132,7 @@ export async function POST(request: NextRequest) {
   }
 
   let chunks: RetrievedChunk[];
+  let searchable = true;
   try {
     chunks = await retrieve(
       DEFAULT_ORG_ID,
@@ -142,6 +143,10 @@ export async function POST(request: NextRequest) {
       },
       { includeArchived }
     );
+    // An empty result is either a miss or an empty corpus (no folder granted,
+    // nothing indexed yet). The agent retries on a miss and must stop on an
+    // empty corpus, so only the empty case pays for the second look.
+    if (chunks.length === 0) searchable = await hasSearchableContent(DEFAULT_ORG_ID, allowedPaths);
   } catch (err) {
     // safeProviderError scrubs emails and caps length — the underlying error
     // could in principle echo request content (e.g. a misconfigured Ollama
@@ -190,6 +195,11 @@ export async function POST(request: NextRequest) {
       citationPath: toCitationPath(chunk.sourcePath),
       locator: chunk.locator,
       docName: basename(chunk.sourcePath),
+      // The status, not a guess from the path: see RetrievedChunk.archived.
+      archived: chunk.archived,
     })),
+    // False only when nothing was found AND nothing under the granted paths is
+    // indexed: the tool then tells the model to stop instead of retrying.
+    searchable,
   });
 }

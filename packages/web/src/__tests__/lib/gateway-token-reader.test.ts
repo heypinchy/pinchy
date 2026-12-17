@@ -292,7 +292,7 @@ describe("getOrCreateGatewayToken", () => {
     // the files say now, never from the short-lived stand-in readGatewayToken
     // keeps for validating requests.
     vi.doMock("@/lib/settings", () => ({
-      getSetting: vi.fn().mockResolvedValue(null),
+      getSettingIfDecryptable: vi.fn().mockResolvedValue({ value: null }),
       setSetting: vi.fn().mockResolvedValue(undefined),
     }));
     try {

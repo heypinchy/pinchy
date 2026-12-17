@@ -55,6 +55,8 @@ interface SourceTotals {
   chat: SourceBucket;
   system: SourceBucket;
   plugin: SourceBucket;
+  /** Absent from an API that predates knowledge-base indexing costs. */
+  indexing?: SourceBucket;
 }
 
 interface SummaryResponse {
@@ -302,6 +304,7 @@ export function UsageDashboard({
   const chatBucket = bucketTotals(summary?.totals?.chat);
   const systemBucket = bucketTotals(summary?.totals?.system);
   const pluginBucket = bucketTotals(summary?.totals?.plugin);
+  const indexingBucket = bucketTotals(summary?.totals?.indexing);
 
   const chartData = buildChartData(timeseries?.data);
 
@@ -317,6 +320,7 @@ export function UsageDashboard({
     { label: "Chat Tokens", bucket: chatBucket },
     { label: "System Tokens", bucket: systemBucket },
     { label: "Plugin Tokens", bucket: pluginBucket },
+    { label: "Indexing / OCR", bucket: indexingBucket },
   ].filter((s) => s.bucket.tokens > 0);
   const showBreakdown = Boolean(summary?.totals) && sourceCards.length >= 2;
 

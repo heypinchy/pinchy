@@ -80,6 +80,8 @@ vi.mock("@/lib/agent-access", () => ({
   assertAgentAccess: vi.fn(() => {}),
   effectiveVisibility: (v: string) => v,
   isPersonalAgentPausedFor: vi.fn().mockResolvedValue(false),
+  canWriteAgent: (a: { isPersonal?: boolean; ownerId?: string | null }, u: string, r: string) =>
+    r === "admin" || Boolean(a.isPersonal && a.ownerId === u),
 }));
 
 vi.mock("@/lib/enterprise", () => ({
