@@ -102,7 +102,7 @@ Anthropic bills Haiku 5.5 by prompt length: $0.10 input / $0.50 output per milli
 
 Anthropic's safety filters sometimes decline harmless questions, and the small models decline more often than the large ones. That makes a cheap everyday model hard to use for work like lab or medical questions: every refusal ends the turn. You can give such requests a second try on a stronger model, so a cheap model handles most of the traffic and the expensive one only steps in when it has to.
 
-Open **Settings → AI Provider** and pick a model under **When the provider refuses**. From then on, when a provider declines a chat request, Pinchy sends the same request once more to that model. The user sees the answer from the second model, not the refusal, and a note under it says which model wrote it and that the agent's own model declined. The note shows while the chat is open; after a reload, the audit trail is the record. If the second model declines too, the user sees that refusal.
+Open **Settings → AI Provider** and pick a model under **When the provider refuses**. From then on, when a provider declines a chat request, Pinchy sends the same request once more to that model. The user sees the answer from the second model, not the refusal, and a note under it says which model wrote it and that the agent's own model declined. The note stays while the chat is open, also when you come back to the window; after a page reload, the audit trail is the record. If the second model declines too, the user sees that refusal.
 
 Pinchy only sends a request a second time when that is safe:
 

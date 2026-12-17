@@ -116,6 +116,11 @@ Route: `GET/PUT /api/settings/providers/refusal-fallback`, audited as
 - Whether the refused assistant turn stays in the context the fallback model
   sees is not verified. If it does, the fallback model reads "the provider
   refused" before answering. A live check against Haiku 5.5 is still open.
+- The "Answered by …" note in the chat lives only on the client: the
+  `model_switch` frame is not stored. It survives a history re-pull (window
+  focus, poke, reconnect), which carries it to the answer with the same text
+  (`carryAnsweredByOverHistory`), but not a page reload. The audit trail is
+  the lasting record.
 - Channels other than the web chat (Telegram, email workflows) do not get the
   fallback: they do not pass through `client-router.ts`. The native OpenClaw
   path below would cover them.

@@ -115,4 +115,97 @@ describe("useWsRuntime — model_switch", () => {
       reason: "provider_refusal",
     });
   });
+
+  // Returning to the window re-pulls the history and adopts the server's copy
+  // (requestHistoryCatchup). The server does not know which model answered, so
+  // the note has to carry over to the same answer in the adopted list.
+  it("keeps the note when the chat adopts the server history on window focus", () => {
+    const hook = renderHook(() => useWsRuntime("agent-1"));
+    const ws = wsInstances[0]!;
+    act(() => ws.simulateOpen());
+    act(() => ws.simulateMessage({ type: "history", messages: [], sessionKnown: false }));
+    act(() => sendText(hook.result, "Does listeria grow in the fridge?"));
+    act(() => ws.simulateMessage({ type: "ack", clientMessageId: "x" }));
+    act(() =>
+      ws.simulateMessage({
+        type: "model_switch",
+        messageId: "srv-1",
+        fromModel: "anthropic/claude-haiku-5-5",
+        toModel: "anthropic/claude-sonnet-5",
+        reason: "provider_refusal",
+      })
+    );
+    act(() =>
+      ws.simulateMessage({ type: "chunk", messageId: "srv-1", content: "Listeria grows at 4 °C." })
+    );
+    act(() => ws.simulateMessage({ type: "done", messageId: "srv-1" }));
+    act(() => ws.simulateMessage({ type: "complete" }));
+
+    ws.send.mockClear();
+    act(() => {
+      window.dispatchEvent(new Event("focus"));
+    });
+    expect(ws.send.mock.calls.some(([raw]) => JSON.parse(raw as string).type === "history")).toBe(
+      true
+    );
+    act(() =>
+      ws.simulateMessage({
+        type: "history",
+        sessionKnown: true,
+        messages: [
+          { role: "user", content: "Does listeria grow in the fridge?" },
+          { role: "assistant", content: "Listeria grows at 4 °C." },
+        ],
+      })
+    );
+
+    const msgs = messagesOf(hook.result.current.runtime);
+    const answer = msgs[msgs.length - 1]!;
+    expect(answer.role).toBe("assistant");
+    expect(JSON.stringify(answer.content)).toContain("Listeria grows");
+    expect(answer.metadata?.custom?.answeredBy).toEqual({
+      fromModel: "anthropic/claude-haiku-5-5",
+      toModel: "anthropic/claude-sonnet-5",
+      reason: "provider_refusal",
+    });
+  });
+
+  it("does not put the note on a different answer the server history holds", () => {
+    const hook = renderHook(() => useWsRuntime("agent-1"));
+    const ws = wsInstances[0]!;
+    act(() => ws.simulateOpen());
+    act(() => ws.simulateMessage({ type: "history", messages: [], sessionKnown: false }));
+    act(() => sendText(hook.result, "Does listeria grow in the fridge?"));
+    act(() =>
+      ws.simulateMessage({
+        type: "model_switch",
+        messageId: "srv-1",
+        fromModel: "anthropic/claude-haiku-5-5",
+        toModel: "anthropic/claude-sonnet-5",
+        reason: "provider_refusal",
+      })
+    );
+    act(() =>
+      ws.simulateMessage({ type: "chunk", messageId: "srv-1", content: "Listeria grows at 4 °C." })
+    );
+    act(() => ws.simulateMessage({ type: "done", messageId: "srv-1" }));
+    act(() => ws.simulateMessage({ type: "complete" }));
+
+    act(() => {
+      window.dispatchEvent(new Event("focus"));
+    });
+    act(() =>
+      ws.simulateMessage({
+        type: "history",
+        sessionKnown: true,
+        messages: [
+          { role: "user", content: "Does listeria grow in the fridge?" },
+          { role: "assistant", content: "Something else entirely." },
+        ],
+      })
+    );
+
+    const msgs = messagesOf(hook.result.current.runtime);
+    expect(msgs[msgs.length - 1]!.metadata?.custom?.answeredBy).toBeUndefined();
+  });
 });

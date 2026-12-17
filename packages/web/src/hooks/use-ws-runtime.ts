@@ -420,6 +420,36 @@ export function preserveRicherLocalOverOversizedHistory(
 }
 
 /**
+ * Carry the "Answered by …" note (#1558) over to the adopted server history.
+ *
+ * The server never stores which model wrote an answer — the `model_switch`
+ * frame is live-only — so every history adoption (window focus, poke,
+ * reconnect) would drop it. Same TAIL-anchored pairing as
+ * preserveRicherLocalOverOversizedHistory, for the same reason (a client-only
+ * greeting at index 0). A local note moves only onto an assistant message with
+ * the same text, so a misaligned pairing loses the note rather than putting it
+ * on an answer another model wrote. The audit trail stays the lasting record;
+ * a full page reload starts without it.
+ */
+export function carryAnsweredByOverHistory(
+  historyMessages: WsMessage[],
+  prevMessages: WsMessage[]
+): WsMessage[] {
+  if (!prevMessages.some((m) => m.answeredBy)) return historyMessages;
+
+  const prev = stripTrailingPlaceholder(prevMessages);
+  const offset = prev.length - historyMessages.length;
+
+  return historyMessages.map((serverMsg, i) => {
+    if (serverMsg.role !== "assistant" || serverMsg.answeredBy) return serverMsg;
+    const local = prev[i + offset];
+    if (!local?.answeredBy || local.role !== "assistant" || local.error) return serverMsg;
+    if (local.content.trim() !== serverMsg.content.trim()) return serverMsg;
+    return { ...serverMsg, answeredBy: local.answeredBy };
+  });
+}
+
+/**
  * Lift the upload ids the server recovered for a history-rebuilt user turn
  * (#1195) into the message's `attachmentIds`, so the retry affordance that
  * survives a reload can re-send the files with the text.
@@ -1642,6 +1672,12 @@ export function useWsRuntime(
           if (preserved !== historyMessages) {
             historyMessages.length = 0;
             historyMessages.push(...preserved);
+          }
+          // Same reference-inequality guard as above.
+          const annotated = carryAnsweredByOverHistory(historyMessages, messagesRef.current);
+          if (annotated !== historyMessages) {
+            historyMessages.length = 0;
+            historyMessages.push(...annotated);
           }
 
           // Read BEFORE the two anchoring blocks below, both of which APPEND an
