@@ -121,18 +121,6 @@ const PER_AXIS_RECALL_FLOOR = 0.9;
 const PER_AXIS_MRR_FLOOR = 0.6;
 const AXIS_MRR_FLOORS: Partial<Record<KbEvalAxis, number>> = { identifier: 0.76 };
 
-/**
- * Seeds the corpus and returns the mapping from the manifest's stable
- * logical chunk id (e.g. "it-equipment-policy#c1", what `GoldQuery.
- * relevantChunkIds` reference) to the DB-generated `kb_chunks.id` UUID that
- * `retrieve()` actually returns — the two are seeded 1:1 but are NOT the
- * same string, so scoring needs this map to translate retrieved DB ids back
- * to logical ids before comparing against the gold set.
- *
- * The DB id is derived from the logical id (see {@link stableChunkId}), not
- * random: retrieve() breaks its last ties on the chunk id, and a random one
- * would let a floor pass on one run and fail on the next.
- */
 /** A name-based (version 5) UUID for a logical chunk id: the same id on every run. */
 function stableChunkId(logicalId: string): string {
   const hash = createHash("sha1").update(`pinchy-kb-eval:${logicalId}`).digest();
@@ -142,6 +130,18 @@ function stableChunkId(logicalId: string): string {
   return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
 }
 
+/**
+ * Seeds the corpus and returns the mapping from the manifest's stable
+ * logical chunk id (e.g. "it-equipment-policy#c1", what `GoldQuery.
+ * relevantChunkIds` reference) to the `kb_chunks.id` UUID that
+ * `retrieve()` actually returns — the two are seeded 1:1 but are NOT the
+ * same string, so scoring needs this map to translate retrieved DB ids back
+ * to logical ids before comparing against the gold set.
+ *
+ * The DB id is derived from the logical id (see {@link stableChunkId}), not
+ * random: retrieve() breaks its last ties on the chunk id, and a random one
+ * would let a floor pass on one run and fail on the next.
+ */
 async function seedCorpus(
   corpus: CorpusDoc[],
   embeddings: EmbeddingsFixture

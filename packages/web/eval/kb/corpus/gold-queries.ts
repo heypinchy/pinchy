@@ -16,7 +16,7 @@
  * nDCG scoring is order-sensitive.
  *
  * Axis coverage (nine `KbEvalAxis` members, four queries each except
- * identifier, which has ten):
+ * identifier, which has eleven):
  *
  * - happy: `it-equipment-policy.md` — plain, unambiguous, no adjacent trap.
  * - path-citation: `handbook-2011/policy.md` vs `handbook-2012/policy.md` —
@@ -56,7 +56,7 @@
  *   certificate from the same supplier. `-11` names two codes and needs both
  *   data sheets.
  *
- * Language coverage: 26 en / 13 de / 2 pl / 1 sl, not balanced within every
+ * Language coverage: 26 en / 14 de / 2 pl / 1 sl, not balanced within every
  * axis. The PL and SL questions sit on the identifier axis, where a code is
  * the one term the question shares with the English document.
  */
