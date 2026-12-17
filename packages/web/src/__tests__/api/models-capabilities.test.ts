@@ -24,6 +24,16 @@ vi.mock("@/db", () => ({
           longContext: true,
           tools: true,
         },
+        {
+          // Ollama's detection reads vision from the model; it writes
+          // tools/longContext as false without knowing them.
+          provider: "ollama",
+          modelId: "qwen2.5vl:7b",
+          vision: true,
+          longContext: false,
+          tools: false,
+          source: "detected",
+        },
       ]),
     }),
   },
@@ -58,4 +68,10 @@ it("keys its browser cache to the session (#1286)", async () => {
   const res = await GET(mockReq(), {} as never);
   expect(res.headers.get("cache-control")).toBe("private, max-age=60");
   expect(res.headers.get("vary")).toBe("Cookie");
+});
+
+it("reports only vision for a detected model: its tools and long context are unknown", async () => {
+  const res = await GET(mockReq(), {} as never);
+  const json = await res.json();
+  expect(json["ollama/qwen2.5vl:7b"]).toEqual({ vision: true });
 });

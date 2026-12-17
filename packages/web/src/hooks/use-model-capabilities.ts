@@ -1,9 +1,9 @@
 "use client";
 
 import { useState, useEffect, useCallback } from "react";
-import type { ModelCapabilities } from "@/lib/model-capabilities/types";
+import type { ReportedModelCapabilities } from "@/lib/model-capabilities/types";
 
-export type ModelCapabilityMap = Record<string, ModelCapabilities>;
+export type ModelCapabilityMap = Record<string, ReportedModelCapabilities>;
 
 let moduleCache: ModelCapabilityMap | undefined;
 let inflight: Promise<ModelCapabilityMap> | null = null;

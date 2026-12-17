@@ -104,6 +104,13 @@ vi.mock("@/lib/path-validation", () => ({
   ),
 }));
 
+// The org-wide default model has its own tests (org-default-model.test.ts,
+// create-agent-service.test.ts); here no default is set, so creation takes the
+// template-hint / provider-default path these tests pin.
+vi.mock("@/lib/model-resolver/org-default-model", () => ({
+  resolveOrgDefaultModel: vi.fn().mockResolvedValue({ kind: "unset" }),
+}));
+
 vi.mock("@/lib/settings", () => ({
   getSetting: vi.fn().mockResolvedValue("anthropic"),
   // recalculateTelegramAllowStores (triggered as a side effect) batches

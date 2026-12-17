@@ -95,6 +95,17 @@ vi.mock("@/components/knowledge-index-schedule-settings", () => ({
   ),
 }));
 
+vi.mock("@/components/default-agent-model-settings", () => ({
+  DefaultAgentModelSettings: (props: { providersVersion?: number }) => (
+    <div
+      data-testid="mock-default-agent-model-settings"
+      data-providers-version={props.providersVersion}
+    >
+      Default model for new agents
+    </div>
+  ),
+}));
+
 vi.mock("@/components/email-delivery-settings", () => ({
   EmailDeliverySettings: () => <div data-testid="mock-email-delivery-settings">Email delivery</div>,
 }));
@@ -287,6 +298,15 @@ describe("Settings Page", () => {
       expect(screen.getByTestId("mock-email-delivery-settings")).toBeInTheDocument();
     });
 
+    it("puts the default model for new agents in the AI Provider tab", async () => {
+      setupAdminFetchMocks();
+      vi.mocked(useSearchParams).mockReturnValue(readonlySearchParams("tab=provider"));
+
+      render(<SettingsPage isAdmin={isCurrentTestAdmin} />);
+
+      expect(await screen.findByTestId("mock-default-agent-model-settings")).toBeInTheDocument();
+    });
+
     it("should render AI Provider, Users, Context, and Profile tabs", async () => {
       setupAdminFetchMocks();
 
@@ -428,6 +448,20 @@ describe("Settings Page", () => {
 
       await waitFor(() => {
         expect(providerLoads()).toBe(before + 1);
+      });
+    });
+
+    it("tells the default-model card that the providers changed", async () => {
+      setupAdminFetchMocks();
+
+      render(<SettingsPage isAdmin={isCurrentTestAdmin} />);
+
+      const card = await screen.findByTestId("mock-default-agent-model-settings");
+      expect(card.dataset.providersVersion).toBe("0");
+      act(() => capturedProviderProps.onSuccess!());
+
+      await waitFor(() => {
+        expect(card.dataset.providersVersion).toBe("1");
       });
     });
   });
@@ -604,6 +638,7 @@ describe("Settings Page", () => {
 
       expect(screen.queryByTestId("mock-member-access-settings")).not.toBeInTheDocument();
       expect(screen.queryByTestId("mock-email-delivery-settings")).not.toBeInTheDocument();
+      expect(screen.queryByTestId("mock-default-agent-model-settings")).not.toBeInTheDocument();
     });
 
     it("should show Context and Profile tabs but not Provider or Users", () => {

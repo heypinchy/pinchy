@@ -12,3 +12,13 @@ export type ModelCapabilities = {
   longContext: boolean;
   tools: boolean;
 };
+
+/**
+ * What `GET /api/models/capabilities` reports per model. Vision is always
+ * there. Tools and long context are left out for a model whose capabilities
+ * Pinchy detected rather than curated (`models.source = "detected"`, e.g. a
+ * local Ollama model): detection only reads vision, so a stored `false` there
+ * means "not known", and the server treats it so (`modelCapabilityStatus`).
+ */
+export type ReportedModelCapabilities = Pick<ModelCapabilities, "vision"> &
+  Partial<Omit<ModelCapabilities, "vision">>;
