@@ -34,6 +34,10 @@ export async function listAgentSessions(
   options: { archived?: boolean } = {}
 ): Promise<RawSession[]> {
   const sessions: RawSession[] = [];
+  // Pages are offsets into a list OpenClaw sorts by last activity, so a chat
+  // that gets a message between two requests can come twice. The first copy
+  // wins; a duplicate would also give the chat list a duplicate React key.
+  const seen = new Set<string>();
   let offset = 0;
   for (let page = 0; page < MAX_PAGES; page++) {
     const result = (await client.sessions.list({
@@ -44,7 +48,8 @@ export async function listAgentSessions(
     })) as SessionsListPage;
     for (const s of Array.isArray(result?.sessions) ? result.sessions : []) {
       const key = (s as RawSession | null)?.key;
-      if (typeof key === "string" && key.split(":")[1] === agentId) {
+      if (typeof key === "string" && key.split(":")[1] === agentId && !seen.has(key)) {
+        seen.add(key);
         sessions.push(s as RawSession);
       }
     }

@@ -46,6 +46,19 @@ describe("listAgentSessions", () => {
     });
   });
 
+  it("lists a session only once when a newer message moves it across a page boundary", async () => {
+    // Pages are offsets into a list sorted by last activity: a chat that gets a
+    // message between two requests shifts the list, and one row comes twice.
+    const list = vi
+      .fn()
+      .mockResolvedValueOnce({ sessions: [session(1), session(2)], hasMore: true, nextOffset: 2 })
+      .mockResolvedValueOnce({ sessions: [session(2), session(3)], hasMore: false });
+
+    const sessions = await listAgentSessions({ sessions: { list } }, "agent-1");
+
+    expect(sessions.map((s) => s.key)).toEqual([session(1).key, session(2).key, session(3).key]);
+  });
+
   it("keeps only sessions whose key names this agent", async () => {
     const list = vi
       .fn()
