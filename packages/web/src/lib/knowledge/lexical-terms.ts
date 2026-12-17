@@ -42,6 +42,33 @@ export const LEXICAL_COMMON_TERM_DF = 2000;
  */
 export const LEXICAL_RELATIVE_CUTOFF = 0.7;
 
+/**
+ * The most distinct words of one question the lexical arm looks up. Each one
+ * costs a count over the chunks that contain it, so a question pasted
+ * together with a whole email would otherwise cost hundreds of them.
+ */
+export const LEXICAL_MAX_QUERY_TERMS = 64;
+
+/**
+ * The query words worth looking up, at most {@link LEXICAL_MAX_QUERY_TERMS}.
+ * Past the cap, codes go first (any word with a digit in it, the term a
+ * supplier question hinges on), then the longest words, which tend to be the
+ * rarest. Ties go alphabetically, so the same question always looks up the
+ * same words.
+ */
+export function selectQueryLexemes(lexemes: string[]): string[] {
+  if (lexemes.length <= LEXICAL_MAX_QUERY_TERMS) return lexemes;
+  const hasDigit = (l: string) => /[0-9]/.test(l);
+  return [...lexemes]
+    .sort(
+      (a, b) =>
+        Number(hasDigit(b)) - Number(hasDigit(a)) ||
+        b.length - a.length ||
+        (a < b ? -1 : a > b ? 1 : 0)
+    )
+    .slice(0, LEXICAL_MAX_QUERY_TERMS);
+}
+
 export interface LexicalTermFrequency {
   lexeme: string;
   /** Chunks in the organisation whose text or path contains the term, counted up to {@link LEXICAL_COMMON_TERM_DF}. */

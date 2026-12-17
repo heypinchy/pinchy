@@ -32,6 +32,7 @@ import {
   LEXICAL_RELATIVE_CUTOFF,
   commonTermsFallback,
   planLexicalTerms,
+  selectQueryLexemes,
   type PlannedLexicalTerm,
 } from "./lexical-terms";
 import { readFromSupersededArtifact } from "./office-format-upgrade";
@@ -126,6 +127,12 @@ export const CHUNK_PATH_TSVECTOR = sql`to_tsvector('simple', regexp_replace(c.so
  * arrive in German, English, Slovenian and Polish; Postgres ships stopword
  * lists for the first two only. Common words in the others still weigh
  * almost nothing, because they are in most chunks.
+ *
+ * The lists ignore case, so a few words a question can mean as names go too:
+ * "IT" (the department) is the English "it", "CAN" (the bus) is "can", and
+ * "Die" in "Die-cast" is the German article. Written as part of a code, the
+ * rest still matches: "Die-cast" keeps "die-cast" and "cast", "CAN-2.0"
+ * keeps "-2.0". "IT" standing alone is lost.
  */
 const STOPWORD_DICTIONARIES = "{english_stem,german_stem}";
 
@@ -297,8 +304,9 @@ type Tx = Parameters<Parameters<typeof db.transaction>[0]>[0];
  * Splits the query into lexemes twice, the way the `tsv` column was built
  * and the way a path is split, so a file name typed word for word
  * ("VC-118_SDS.pdf", one token to the tokenizer) still meets the path's
- * words. Then it drops stopwords and counts in how many chunks of the search's scope each one
- * occurs, in the text or the path. The count stops at
+ * words. Then it drops stopwords, keeps at most LEXICAL_MAX_QUERY_TERMS of
+ * them (selectQueryLexemes) and counts in how many chunks of the search's
+ * scope each one occurs, in the text or the path. The count stops at
  * {@link LEXICAL_COMMON_TERM_DF}: a term that common is dropped anyway, and
  * counting it to the end would read every chunk that contains it.
  *
@@ -313,17 +321,23 @@ async function planQueryTerms(
   baseFilter: SQL,
   commonTermDf: number
 ): Promise<{ terms: PlannedLexicalTerm[]; commonTerms: string[] }> {
+  const lexemeRows = await tx.execute<{ lex: string }>(sql`
+    SELECT DISTINCT lex
+    FROM unnest(tsvector_to_array(
+      to_tsvector('simple', ${query})
+      || to_tsvector('simple', regexp_replace(${query}, ${PATH_WORD_SEPARATORS}, ' ', 'g'))
+    )) AS lex
+    WHERE NOT EXISTS (
+      SELECT 1 FROM unnest(${STOPWORD_DICTIONARIES}::regdictionary[]) AS dict
+      WHERE ts_lexize(dict, lex) = '{}'
+    )
+  `);
+  const lexemes = selectQueryLexemes(lexemeRows.map((r) => r.lex));
+  if (lexemes.length === 0) return { terms: [], commonTerms: [] };
+
   const rows = await tx.execute<LexicalTermRow>(sql`
     WITH lexemes AS (
-      SELECT DISTINCT lex
-      FROM unnest(tsvector_to_array(
-        to_tsvector('simple', ${query})
-        || to_tsvector('simple', regexp_replace(${query}, ${PATH_WORD_SEPARATORS}, ' ', 'g'))
-      )) AS lex
-      WHERE NOT EXISTS (
-        SELECT 1 FROM unnest(${STOPWORD_DICTIONARIES}::regdictionary[]) AS dict
-        WHERE ts_lexize(dict, lex) = '{}'
-      )
+      SELECT lex FROM jsonb_array_elements_text(${JSON.stringify(lexemes)}::jsonb) AS lex
     )
     SELECT l.lex AS lexeme,
            (SELECT count(*) FROM (

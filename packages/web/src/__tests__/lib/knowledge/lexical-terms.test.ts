@@ -3,7 +3,9 @@ import { describe, expect, it } from "vitest";
 import {
   LEXICAL_COMMON_TERM_DF,
   LEXICAL_RELATIVE_CUTOFF,
+  LEXICAL_MAX_QUERY_TERMS,
   commonTermsFallback,
+  selectQueryLexemes,
   planLexicalTerms,
 } from "@/lib/knowledge/lexical-terms";
 
@@ -157,5 +159,27 @@ describe("commonTermsFallback", () => {
 
   it("finds nothing to match when no chunk contains any word of the question", () => {
     expect(commonTermsFallback([{ lexeme: "vacaton", df: 0 }], LEXICAL_COMMON_TERM_DF)).toEqual([]);
+  });
+});
+
+describe("selectQueryLexemes", () => {
+  it("keeps every word of an ordinary question", () => {
+    expect(selectQueryLexemes(["temperature", "-4410", "seal"]).sort()).toEqual(
+      ["-4410", "seal", "temperature"].sort()
+    );
+  });
+
+  it("keeps the codes and then the longest words of a question pasted with too many words", () => {
+    const filler = Array.from(
+      { length: 2 * LEXICAL_MAX_QUERY_TERMS },
+      (_, i) => `aword${String.fromCharCode(97 + (i % 26))}${"x".repeat(i % 5)}`
+    );
+    const words = [...new Set(filler)];
+    const picked = selectQueryLexemes([...words, "vc118", "-3.1", "zebrafinches"]);
+
+    expect(picked).toHaveLength(LEXICAL_MAX_QUERY_TERMS);
+    expect(picked).toContain("vc118");
+    expect(picked).toContain("-3.1");
+    expect(picked).toContain("zebrafinches");
   });
 });

@@ -850,6 +850,34 @@ describe("the lexical arm", () => {
     for (const half of halfMatches) expect(ids).not.toContain(half);
   });
 
+  it("still searches by the code when a question comes pasted with a whole email around it", async () => {
+    await seedVectorNeighbours(2);
+    const sds = await seedChunk({
+      sourcePath: "/data/suppliers/vela-chem/sds.md",
+      text: "Velaclean VC118: flash point 62 °C.",
+      embedding: oneHot(200),
+    });
+
+    // More distinct words than the arm looks up, each longer than the code.
+    const letter = (n: number) => String.fromCharCode(97 + (n % 26));
+    const email = Array.from(
+      { length: 100 },
+      (_, i) => `correspondence${letter(i)}${letter(i / 26)}`
+    ).join(" ");
+    const { deps } = fakeDeps();
+    const results = await retrieve(
+      ORG_ID,
+      ["/data"],
+      `${email} What is the flash point of VC118?`,
+      deps,
+      {
+        candidateK: 2,
+      }
+    );
+
+    expect(results.map((r) => r.chunkId)).toContain(sds.chunkId);
+  });
+
   it("matches a code written without its hyphen to the hyphenated code in the text", async () => {
     await seedVectorNeighbours(2);
     const datasheet = await seedChunk({
