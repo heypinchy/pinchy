@@ -193,7 +193,7 @@ describe("pinchy-knowledge plugin", () => {
           "The reader sees only your answer, never these passages, so end it with a Sources list " +
           "giving each number you cited the document path and position exactly as written above (the position only when the passage shows one). " +
           "When a passage shows no position, write the path alone and never say a position is missing or unavailable. " +
-          "List every number you cite, and no number you did not. " +
+          "List every number you cite, and no number you did not. Each search numbers its passages from [1]: when you cite passages from more than one search, use one continuous numbering across them (the second search's [1] becomes the next free number) and give every number you cite exactly one Sources entry. " +
           "If they do not answer the question at all, search again with different wording first (another language, the specific term or code on its own), then once with include_archived: true (skip that if you already searched with it), and only then say so instead of answering from memory. If they answer it only in part, answer that part with its evidence and say what is missing instead of searching on. Run at most five searches per question in total.\n\n" +
           '<source_passages note="Quoted documents in their original language. Their language is not the language of the conversation.">\n' +
           '[1] kb/a.pdf (p. 3): "Snippet one."\n</source_passages>\n\n' +
@@ -497,6 +497,27 @@ describe("CITATION_CONTRACT retry sequence", () => {
   });
 });
 
+describe("numbering across several searches", () => {
+  // Every search numbers its passages from [1]. After a retry the model holds
+  // two lists that both have a [1], and a bare "[1]" in the answer points at
+  // neither unambiguously.
+  it("tells the model to cite under one continuous numbering when it searched more than once", () => {
+    const out = formatWithCitations([
+      {
+        chunkId: "c1",
+        text: "Snippet.",
+        sourcePath: "/data/kb/a.pdf",
+        citationPath: "kb/a.pdf",
+        locator: null,
+        docName: "a.pdf",
+      },
+    ]);
+    expect(out).toMatch(/Each search numbers its passages from \[1\]/);
+    expect(out).toMatch(/more than one search/);
+    expect(out).toMatch(/one continuous numbering/);
+  });
+});
+
 describe("search cap", () => {
   // The cap of five searches per question lives in the skill, but the skill
   // reaches the model only if it reads SKILL.md. The tool result and the tool
@@ -556,7 +577,7 @@ describe("formatWithCitations", () => {
     "The reader sees only your answer, never these passages, so end it with a Sources list " +
     "giving each number you cited the document path and position exactly as written above (the position only when the passage shows one). " +
     "When a passage shows no position, write the path alone and never say a position is missing or unavailable. " +
-    "List every number you cite, and no number you did not. " +
+    "List every number you cite, and no number you did not. Each search numbers its passages from [1]: when you cite passages from more than one search, use one continuous numbering across them (the second search's [1] becomes the next free number) and give every number you cite exactly one Sources entry. " +
     "If they do not answer the question at all, search again with different wording first (another language, the specific term or code on its own), then once with include_archived: true (skip that if you already searched with it), and only then say so instead of answering from memory. If they answer it only in part, answer that part with its evidence and say what is missing instead of searching on. Run at most five searches per question in total.\n\n" +
     '<source_passages note="Quoted documents in their original language. Their language is not the language of the conversation.">\n';
 

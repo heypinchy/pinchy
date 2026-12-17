@@ -60,4 +60,9 @@ describe("knowledge-search skill: search thoroughly before abstaining", () => {
     // English must still answer in the language the user wrote in.
     expect(body).toMatch(/language of a query[^.]*(no|not)[^.]*language of your answer/i);
   });
+
+  it("numbers citations continuously across several searches", () => {
+    expect(body).toMatch(/more than one search/i);
+    expect(body).toMatch(/one continuous numbering/i);
+  });
 });

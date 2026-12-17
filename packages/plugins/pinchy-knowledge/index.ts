@@ -192,6 +192,9 @@ const CITATION_CONTRACT =
   "giving each number you cited the document path and position exactly as written above (the position only when the passage shows one). " +
   "When a passage shows no position, write the path alone and never say a position is missing or unavailable. " +
   "List every number you cite, and no number you did not. " +
+  // Each search restarts at [1]. After a retry the model holds several lists that
+  // all have a [1], so it has to renumber into one sequence itself.
+  "Each search numbers its passages from [1]: when you cite passages from more than one search, use one continuous numbering across them (the second search's [1] becomes the next free number) and give every number you cite exactly one Sources entry. " +
   // The same sequence as NO_RESULTS, because this is the text the model meets
   // in normal operation: retrieval has no minimum score, so a miss is eight
   // irrelevant passages, not an empty result. Leads with "search again": a weak
