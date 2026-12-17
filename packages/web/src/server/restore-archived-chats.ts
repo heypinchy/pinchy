@@ -54,6 +54,10 @@ export interface RestoreArchivedChatsResult {
  * session id and lifecycle revision as guards: a chat that changed since the
  * listing is left for the next run.
  *
+ * OpenClaw sets a session's `updatedAt` to now when it un-archives it. The
+ * chat list orders by `lastInteractionAt` and falls back to `updatedAt` only
+ * for a session that has none, so just such a chat moves up the list.
+ *
  * Runs on every OpenClaw connect. Idempotent: a restored chat is no longer
  * listed as archived. One audit row per agent that had something to restore,
  * all sharing one `sweepId`.
