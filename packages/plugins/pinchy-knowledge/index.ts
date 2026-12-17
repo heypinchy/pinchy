@@ -182,11 +182,17 @@ const CITATION_CONTRACT =
   "giving each number you cited the document path and position exactly as written above (the position only when the passage shows one). " +
   "When a passage shows no position, write the path alone and never say a position is missing or unavailable. " +
   "List every number you cite, and no number you did not. " +
-  // Leads with "search again": a weak first result is usually a query that
-  // missed (another language, another word), not a document that is absent.
-  // "say so instead of answering from memory" stays the end of the sentence,
-  // so abstention is still the only alternative to a grounded answer.
-  "If they do not answer the question, search again with different wording first (another language, the specific term or code on its own), then say so instead of answering from memory.";
+  // The same sequence as NO_RESULTS, because this is the text the model meets
+  // in normal operation: retrieval has no minimum score, so a miss is eight
+  // irrelevant passages, not an empty result. Leads with "search again": a weak
+  // first result is usually a query that missed (another language, another
+  // word), not a document that is absent. "only then say so instead of
+  // answering from memory" stays the end of the sentence, so abstention is
+  // still the only alternative to a grounded answer. "At all" / "only in part"
+  // keep a partial answer from sending the model on searching: it answers what
+  // it has, with evidence, and names the gap (skill step 8).
+  "If they do not answer the question at all, search again with different wording first (another language, the specific term or code on its own), then once with include_archived: true (skip that if you already searched with it), and only then say so instead of answering from memory. " +
+  "If they answer it only in part, answer that part with its evidence and say what is missing instead of searching on.";
 
 /**
  * Which language the answer is written in, stated after the passages (#1296).

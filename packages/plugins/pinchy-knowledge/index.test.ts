@@ -194,7 +194,7 @@ describe("pinchy-knowledge plugin", () => {
           "giving each number you cited the document path and position exactly as written above (the position only when the passage shows one). " +
           "When a passage shows no position, write the path alone and never say a position is missing or unavailable. " +
           "List every number you cite, and no number you did not. " +
-          "If they do not answer the question, search again with different wording first (another language, the specific term or code on its own), then say so instead of answering from memory.\n\n" +
+          "If they do not answer the question at all, search again with different wording first (another language, the specific term or code on its own), then once with include_archived: true (skip that if you already searched with it), and only then say so instead of answering from memory. If they answer it only in part, answer that part with its evidence and say what is missing instead of searching on.\n\n" +
           '<source_passages note="Quoted documents in their original language. Their language is not the language of the conversation.">\n' +
           '[1] kb/a.pdf (p. 3): "Snippet one."\n</source_passages>\n\n' +
           "Write your answer in the language of the user's question (unless the question asks for a " +
@@ -461,6 +461,42 @@ describe("pinchy-knowledge plugin", () => {
   });
 });
 
+describe("CITATION_CONTRACT retry sequence", () => {
+  // A miss in normal operation is eight irrelevant passages, not an empty
+  // result, so the model meets the contract, not the empty-state text. The
+  // contract therefore has to carry the same sequence: rephrase, the archive
+  // once, then abstain.
+  const results = [
+    {
+      chunkId: "c1",
+      text: "Snippet.",
+      sourcePath: "/data/kb/a.pdf",
+      citationPath: "kb/a.pdf",
+      locator: null,
+      docName: "a.pdf",
+    },
+  ];
+
+  it("sends the model to the archive before it abstains", () => {
+    const out = formatWithCitations(results);
+    const contract = out.slice(0, out.indexOf("<source_passages"));
+    expect(contract).toMatch(/different wording/);
+    expect(contract).toContain("include_archived: true");
+    expect(contract.indexOf("different wording")).toBeLessThan(
+      contract.indexOf("include_archived: true")
+    );
+    expect(contract.indexOf("include_archived: true")).toBeLessThan(
+      contract.indexOf("instead of answering from memory")
+    );
+  });
+
+  it("answers a partial answer with its evidence instead of searching on", () => {
+    const out = formatWithCitations(results);
+    expect(out).toMatch(/only in part, answer that part with its evidence/);
+    expect(out).toMatch(/say what is missing/);
+  });
+});
+
 describe("formatWithCitations", () => {
   const results: KnowledgeSearchResult[] = [
     {
@@ -490,7 +526,7 @@ describe("formatWithCitations", () => {
     "giving each number you cited the document path and position exactly as written above (the position only when the passage shows one). " +
     "When a passage shows no position, write the path alone and never say a position is missing or unavailable. " +
     "List every number you cite, and no number you did not. " +
-    "If they do not answer the question, search again with different wording first (another language, the specific term or code on its own), then say so instead of answering from memory.\n\n" +
+    "If they do not answer the question at all, search again with different wording first (another language, the specific term or code on its own), then once with include_archived: true (skip that if you already searched with it), and only then say so instead of answering from memory. If they answer it only in part, answer that part with its evidence and say what is missing instead of searching on.\n\n" +
     '<source_passages note="Quoted documents in their original language. Their language is not the language of the conversation.">\n';
 
   // The language reminder, spelled once for the same reason as CONTRACT.
