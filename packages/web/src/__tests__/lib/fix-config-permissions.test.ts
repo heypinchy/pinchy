@@ -345,26 +345,41 @@ describe("fix_config_permissions — workspace bootstrap file ownership (#1095)"
 });
 
 describe("fix_config_permissions — behaviour carried over from start-openclaw.sh", () => {
-  it("makes openclaw.json writable by Pinchy (mode 666)", () => {
-    chmodSync(join(stateDir, "openclaw.json"), 0o600);
+  it("hands openclaw.json to the pinchy uid instead of opening it to everyone", () => {
+    // OpenClaw (root) rewrites the file root:0600 on every internal reload, and
+    // Pinchy (uid 999) has to read and write it. Up to v0.11 the repair was
+    // `chmod 666`, which left the file holding the gateway token writable by
+    // every uid on the volume — OpenClaw's own `security audit` reports it as
+    // fs.config.perms_writable. Root ignores mode bits, so ownership by the
+    // pinchy uid with 0600 serves both sides and nobody else.
+    const file = join(stateDir, "openclaw.json");
+    chmodSync(file, 0o666);
 
     runFix();
 
-    expect(statSync(join(stateDir, "openclaw.json")).mode & 0o777).toBe(0o666);
+    expect(readFileSync(chownLog, "utf8").split("\n")).toContain(
+      `${PINCHY_UID}:${PINCHY_GID} ${file}`
+    );
+    expect(statSync(file).mode & 0o777).toBe(0o600);
   });
 
-  it("leaves an openclaw.json that is already 0666 untouched", () => {
+  it("leaves an openclaw.json that is already pinchy-owned and 0600 untouched", () => {
     // OpenClaw 2026.9 watches openclaw.json with a 300 ms debounce that every
-    // event restarts — attribute events included. An ungated chmod fires one on
-    // every pass (every 50 ms on the old tick), so the debounce never elapses: a config Pinchy
+    // event restarts — attribute events included. An ungated chown or chmod
+    // fires one on every pass, so the debounce never elapses: a config Pinchy
     // writes to the file is never reloaded, and every later config.apply fails
     // "config changed since last load" against the stale snapshot.
     const file = join(stateDir, "openclaw.json");
-    chmodSync(file, 0o666);
+    chmodSync(file, 0o600);
     const chmodCalls = recordChmod();
 
-    runFix();
+    runFix({
+      // Everything under the temp root is already owned by the test process.
+      PINCHY_UID: String(process.getuid?.() ?? 0),
+      PINCHY_GID: String(process.getgid?.() ?? 0),
+    });
 
+    expect(chownedPaths()).not.toContain(file);
     expect(chmodCalls()).not.toContain(file);
   });
 

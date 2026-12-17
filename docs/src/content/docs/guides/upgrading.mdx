@@ -285,6 +285,10 @@ OpenClaw 2026.12 retries a model call that the provider turned down up to 15 tim
 
 Disconnecting the last Telegram bot already unlinks all users. Deleting the agent that has it, or deactivating the user whose personal agent has it, now does the same. Connect a bot afterwards and everyone links their account again. The audit entry says how many accounts were unlinked (`channelLinksCleared`). Nothing to configure. [Unlinking and Removing](/guides/telegram-setup/#unlinking-and-removing) has the details.
 
+#### `openclaw.json` is no longer world-writable
+
+Up to v0.11, `openclaw.json` on the OpenClaw volume had mode `0666`, so any process on the host or in a container sharing the volume could read the gateway token in it or change the agent configuration. The file now belongs to the `pinchy` user (uid 999) with mode `0600`. The OpenClaw container closes it on its first start after the upgrade, and the Pinchy container closes the copies beside it that carry the same token: OpenClaw's backups (`openclaw.json.bak*`, `.last-good`, `.clobbered.*`) and an `openclaw.json.tmp` left over from a crash. Nothing to do. Backups of the volume taken before the upgrade still hold those files with their old modes. If you have your own tooling that reads the file as another non-root user, run it as uid 999 or as root. [Secrets](/security/secrets/) has the details.
+
 #### The gateway token is encrypted in the database
 
 Pinchy stored the token it shares with OpenClaw in plaintext in its `settings` table, while every API key there was encrypted. A database backup therefore carried a token that lets its holder call Pinchy's internal API. The first start after the upgrade encrypts the stored token with Pinchy's encryption key. The token itself stays the same, so OpenClaw keeps working without a restart. Nothing to do. [Secrets](/security/secrets/) has the details.
