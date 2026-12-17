@@ -18,6 +18,7 @@ import {
 } from "@/lib/account-deactivated";
 import { mergeOrAppendChunk } from "@/hooks/merge-chunk";
 import { attachDeliveredFile } from "@/hooks/attach-delivered-file";
+import { markAnsweredBy, type AnsweredBy } from "@/hooks/mark-answered-by";
 import {
   ensureTrailingAssistant,
   resumeInflightReplyInLocal,
@@ -121,6 +122,12 @@ export interface WsMessage {
    * and `preserveRicherLocalOverOversizedHistory` below.
    */
   oversized?: boolean;
+  /**
+   * Set when the agent's model refused this turn and the admin's refusal
+   * fallback model wrote the answer instead (`model_switch` frame). The chat
+   * shows it on the answer, so nobody takes it for the agent's usual model.
+   */
+  answeredBy?: AnsweredBy;
 }
 
 /**
@@ -154,6 +161,7 @@ function convertMessage(msg: WsMessage): ThreadMessageLike {
   if (msg.status) custom.status = msg.status;
   if (msg.retryable) custom.retryable = msg.retryable;
   if (msg.retryReason) custom.retryReason = msg.retryReason;
+  if (msg.answeredBy) custom.answeredBy = msg.answeredBy;
 
   return {
     role: msg.role,
@@ -408,6 +416,36 @@ export function preserveRicherLocalOverOversizedHistory(
     if (!local || local.role !== serverMsg.role || local.error) return serverMsg;
     const localHasContent = local.content.length > 0 || (local.files?.length ?? 0) > 0;
     return localHasContent ? local : serverMsg;
+  });
+}
+
+/**
+ * Carry the "Answered by …" note (#1558) over to the adopted server history.
+ *
+ * The server never stores which model wrote an answer — the `model_switch`
+ * frame is live-only — so every history adoption (window focus, poke,
+ * reconnect) would drop it. Same TAIL-anchored pairing as
+ * preserveRicherLocalOverOversizedHistory, for the same reason (a client-only
+ * greeting at index 0). A local note moves only onto an assistant message with
+ * the same text, so a misaligned pairing loses the note rather than putting it
+ * on an answer another model wrote. The audit trail stays the lasting record;
+ * a full page reload starts without it.
+ */
+export function carryAnsweredByOverHistory(
+  historyMessages: WsMessage[],
+  prevMessages: WsMessage[]
+): WsMessage[] {
+  if (!prevMessages.some((m) => m.answeredBy)) return historyMessages;
+
+  const prev = stripTrailingPlaceholder(prevMessages);
+  const offset = prev.length - historyMessages.length;
+
+  return historyMessages.map((serverMsg, i) => {
+    if (serverMsg.role !== "assistant" || serverMsg.answeredBy) return serverMsg;
+    const local = prev[i + offset];
+    if (!local?.answeredBy || local.role !== "assistant" || local.error) return serverMsg;
+    if (local.content.trim() !== serverMsg.content.trim()) return serverMsg;
+    return { ...serverMsg, answeredBy: local.answeredBy };
   });
 }
 
@@ -1635,6 +1673,12 @@ export function useWsRuntime(
             historyMessages.length = 0;
             historyMessages.push(...preserved);
           }
+          // Same reference-inequality guard as above.
+          const annotated = carryAnsweredByOverHistory(historyMessages, messagesRef.current);
+          if (annotated !== historyMessages) {
+            historyMessages.length = 0;
+            historyMessages.push(...annotated);
+          }
 
           // Read BEFORE the two anchoring blocks below, both of which APPEND an
           // assistant to `historyMessages`. `bufferIsStale` (further down) asks
@@ -2019,6 +2063,18 @@ export function useWsRuntime(
                 id: data.messageId,
                 filename: data.filename,
                 mimeType: data.mimeType,
+              })
+            )
+          );
+        }
+
+        if (data.type === "model_switch") {
+          setMessages((prev) =>
+            capMessages(
+              markAnsweredBy(prev, data.messageId, {
+                fromModel: typeof data.fromModel === "string" ? data.fromModel : null,
+                toModel: data.toModel,
+                reason: data.reason,
               })
             )
           );

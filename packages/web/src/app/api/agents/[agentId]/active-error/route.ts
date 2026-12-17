@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 import { withAuth } from "@/lib/api-auth";
-import { getAgentWithAccess } from "@/lib/agent-access";
+import { getAgentWithAccess, canWriteAgent } from "@/lib/agent-access";
 import { appendAuditLog } from "@/lib/audit";
 import { recordAuditFailure } from "@/lib/audit-deferred";
 import { directSessionKey } from "@/lib/session-key";
@@ -51,7 +51,11 @@ export const GET = withAuth<RouteContext>(async (request, { params }, session) =
           // The banner renders no hint of its own; derive the same role-gated
           // guidance the live error frame gets (client-router) so a durable
           // provider-rejection points an admin at their provider config (#584).
-          hint: getErrorHint(row.providerError, session.user.role),
+          hint: getErrorHint(
+            row.providerError,
+            session.user.role,
+            canWriteAgent(agentOrError, session.user.id!, session.user.role)
+          ),
           sideEffects,
           clientMessageId: row.clientMessageId,
           createdAt: row.createdAt,

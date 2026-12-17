@@ -58,6 +58,7 @@ import {
   LLAMA_SERVER_COMMAND,
   LLAMA_SERVER_PORT,
   MEMORY_EMBEDDING_MODEL_PATH,
+  OPENCLAW_CHAT_RETENTION,
   OPENCLAW_MEDIA_TTL_HOURS,
   REQUIRED_BUNDLED_PLUGINS,
 } from "./paths";
@@ -350,14 +351,14 @@ async function regenerateOpenClawConfigOnce(options: RegenerateOptions): Promise
   // `readExistingConfig` distinguishes two recoverable failure modes:
   //   - ENOENT / parse error → returns {} (cold start; we build the first config from scratch).
   //   - Persistent EACCES → throws (file exists but unreadable; race with OC's
-  //     SIGUSR1-driven 0600 rewrite and the permission watcher's 0666). We MUST NOT proceed with an
+  //     SIGUSR1-driven 0600 rewrite and the permission watcher handing it back to Pinchy). We MUST NOT proceed with an
   //     empty `existing` in that case: every `...existing.<field>` spread
   //     collapses, OC enrichments (meta, gateway.controlUi.*, non-pinchy
   //     plugins.entries, channels.telegram OC fields) get stripped, and the
   //     resulting thin payload triggers the inotify cascade documented in #314.
   //   On EACCES, give the permission watcher 300 ms and try once more; if still
   //   unreadable, skip the regenerate entirely — the next API-triggered
-  //   regenerate (or boot-inits) will heal once 0666 is restored.
+  //   regenerate (or boot-inits) will heal once Pinchy can read the file again.
   let existing: Record<string, unknown>;
   try {
     existing = readExistingConfig();
@@ -372,7 +373,7 @@ async function regenerateOpenClawConfigOnce(options: RegenerateOptions): Promise
         "[openclaw-config] regenerate skipped: openclaw.json is persistently " +
           "unreadable (EACCES) after one retry. This is the " +
           "OC-restart race documented in #314 — the next regenerate (or " +
-          "boot-inits) will heal once 0666 is restored. No write performed."
+          "boot-inits) will heal once Pinchy can read the file again. No write performed."
       );
       // Silent return: callers (POST /api/agents, POST /api/settings/*) treat this
       // as success because the file on disk is intentionally left untouched and
@@ -923,6 +924,8 @@ async function regenerateOpenClawConfigOnce(options: RegenerateOptions): Promise
   // identityLinks; every other (OC-enriched) session key is preserved.
   const existingSessionPurged = { ...((existing.session as Record<string, unknown>) || {}) };
   delete existingSessionPurged.identityLinks;
+  const existingSessionMaintenance =
+    (existingSessionPurged.maintenance as Record<string, unknown> | undefined) || {};
 
   const config: Record<string, unknown> = {
     gateway,
@@ -1023,8 +1026,9 @@ async function regenerateOpenClawConfigOnce(options: RegenerateOptions): Promise
     // disables the silent auto-rotation.
     // Spread existing session fields so OpenClaw-enriched sibling keys are
     // preserved across regenerations (same pattern as gateway, discovery, etc.).
-    // Only `reset` is Pinchy-owned; everything else OpenClaw may stamp belongs
-    // to OpenClaw and must survive a config regenerate unchanged. `identityLinks`
+    // Pinchy owns `reset`, `notifyOnCreate` and `maintenance.preserveRecent`;
+    // everything else OpenClaw may stamp belongs to OpenClaw and must survive a
+    // config regenerate unchanged. `identityLinks`
     // is stripped above (see `existingSessionPurged`, #508); stripping it here
     // cascades to the telegram block below, which spreads this already-assembled
     // `config.session` (not raw `existing.session`), so no second strip is needed.
@@ -1035,6 +1039,20 @@ async function regenerateOpenClawConfigOnce(options: RegenerateOptions): Promise
       // Home session whenever a session is created. On a shared agent that is
       // one user's conversation title in a session that is not theirs.
       notifyOnCreate: false,
+      // OpenClaw's session maintenance archives (2026.12) or deletes (2026.7-9)
+      // every session idle for 30 days (`pruneAfter`) and the oldest past
+      // `maxEntries`. An archived session leaves `sessions.list` and refuses
+      // `chat.send`, so a user's chat would vanish from the chat switcher and
+      // stop taking messages. A chat is the user's data: it goes when they
+      // delete it, not when it idles. `preserveRecent` protects interactive
+      // sessions active within the window from age, count and disk-budget
+      // cleanup, while cron, sub-agent, hook and heartbeat sessions stay
+      // disposable. 100 years keeps every chat. Pinchy owns this one field;
+      // the rest of `maintenance` stays as OpenClaw or an operator set it.
+      maintenance: {
+        ...existingSessionMaintenance,
+        preserveRecent: OPENCLAW_CHAT_RETENTION,
+      },
     },
     // OpenClaw's internal hooks stay on: every install a Pinchy ≤ v0.10 wrote
     // has run the bundled ones (session-memory, boot-md, command-logger, …)

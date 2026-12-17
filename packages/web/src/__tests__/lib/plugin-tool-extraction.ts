@@ -27,6 +27,7 @@ export type { KnownPinchyPlugin };
 export type PluginManifest = {
   contracts?: { tools?: string[] };
   activation?: { onStartup?: boolean };
+  toolMetadata?: Record<string, { replaySafe?: boolean; sideEffecting?: boolean }>;
 };
 
 export function loadManifest(pluginId: KnownPinchyPlugin): PluginManifest {

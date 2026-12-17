@@ -5,6 +5,10 @@
   "contracts": {
     "tools": ["docs_list", "docs_read"]
   },
+  "toolMetadata": {
+    "docs_list": { "replaySafe": true },
+    "docs_read": { "replaySafe": true }
+  },
   "configSchema": {
     "type": "object",
     "additionalProperties": false,

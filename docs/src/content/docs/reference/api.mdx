@@ -784,7 +784,7 @@ A change is recorded as a `settings.updated` audit entry with the old and new sc
 
 **Internal** — authenticated with the shared OpenClaw gateway token, not a user session. Called by the `pinchy-knowledge` plugin's `knowledge_search` tool, never by the browser.
 
-Runs a hybrid (vector + full-text) search over the requesting agent's indexed, granted documents and returns numbered, citable passages. The raw query is never persisted — only a one-way hash, since a knowledge-base question can itself carry PII.
+Runs a hybrid (vector + full-text) search over the requesting agent's indexed, granted documents and returns numbered, citable passages. Each passage says whether its document is `archived`, which only a search with `includeArchived` can return, and a response with no passages carries `searchable: false` when nothing under the agent's granted folders is indexed at all, as opposed to a plain miss. The raw query is never persisted — only a one-way hash, since a knowledge-base question can itself carry PII.
 
 ### `POST /api/agents/:agentId/knowledge/passage`
 
@@ -1525,6 +1525,38 @@ Make a configured provider the default for new agents.
 
 **Errors:** `400` when a built-in provider isn't configured, or when a custom provider's saved base URL is now refused by the address check — then the body also carries `refusedReason` (never the address), and the refusal is audited as `config.changed` with `outcome: "failure"` and `detail.action: "default_provider_refused"`. `404` for a slug that matches no provider.
 
+### `GET /api/settings/providers/default-model`
+
+The [default model for new agents](/guides/llm-providers/#set-a-default-model-for-new-agents). Admin only.
+
+**Response:** `{ "model": "anthropic/claude-haiku-5-5", "problem": null }`. `model` is `null` while Pinchy picks a model per agent. `problem` says why the saved model can't be used right now — its provider was removed, say — and is `null` otherwise; while it is set, new agents get Pinchy's usual pick.
+
+### `PUT /api/settings/providers/default-model`
+
+Set or clear the default model for new agents. Admin only. Existing agents keep their model.
+
+**Request body:** `{ "model": "anthropic/claude-haiku-5-5" }` — a qualified `<provider>/<model>` id, or `null` to go back to letting Pinchy pick per agent.
+
+**Response:** the same shape as `GET`.
+
+**Errors:** `400` when the body is malformed, or when the model isn't in a configured provider's model list or can't run an agent's tool calls; the reason is in `error`. Saving the value that is already set changes nothing and writes no audit row. Every change is audited as `config.changed` with `detail.action: "default_agent_model_changed"`, `previousModel` and `newModel`.
+
+### `GET /api/settings/providers/refusal-fallback`
+
+Admin only. The model a refused chat request gets a second try on (see [When the provider refuses](/guides/llm-providers/#when-the-provider-refuses)).
+
+**Response:** `{ "model": "anthropic/claude-sonnet-5" | null, "allowCrossProvider": false, "problem": null }`. `model` is `null` while the second try is off. `problem` is `null`, or says why the saved model can't be used right now (its provider is no longer configured, or the model can't run agents); refused requests then fail as if nothing were set.
+
+### `PUT /api/settings/providers/refusal-fallback`
+
+Admin only. Sets or clears the model.
+
+**Request body:** `{ "model": "anthropic/claude-sonnet-5", "allowCrossProvider": false }`. Both fields are required. `model: null` turns the second try off and also resets `allowCrossProvider`. `allowCrossProvider: true` lets agents on other providers use the model too; it is ignored while `model` is `null`.
+
+**Response:** the new state, shaped like the `GET` response. A request that changes nothing writes nothing.
+
+**Errors:** `400` for a missing field, or for a model whose provider isn't configured or that can't run agents (the body says why). A change is audited as `config.changed` with `detail.action: "refusal_fallback_changed"`.
+
 ### `GET /api/settings/providers/openai-compatible`
 
 List the OpenAI-compatible providers that have been added. Keys are never returned: each row carries `keyHint`, the key's last four characters. `refusedReason` is `null` for a provider in use, or says why the address check now refuses its saved base URL — the agent runtime then gets a reserved, unresolvable address in its place, and no key, until the URL changes (see [Which base URLs are allowed](/guides/llm-providers/#which-base-urls-are-allowed)). The reason never names the address.
@@ -1594,7 +1626,7 @@ Each model carries an optional `compatible` boolean and an `incompatibleReason` 
 
 Capability flags for every model in the catalog. Used to gate model selection against the capabilities a template needs.
 
-**Response:** a map keyed by `<provider>/<modelId>`. Each value lists the model's capabilities as booleans.
+**Response:** a map keyed by `<provider>/<modelId>`. Each value lists the model's capabilities as booleans. For a model whose capabilities Pinchy detected rather than looked up in its catalog, such as a local Ollama model, only `vision` is present: detection does not tell whether the model handles tools or long context, so those two keys are left out.
 
 ```json
 {

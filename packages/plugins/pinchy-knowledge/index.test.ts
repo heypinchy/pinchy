@@ -193,8 +193,8 @@ describe("pinchy-knowledge plugin", () => {
           "The reader sees only your answer, never these passages, so end it with a Sources list " +
           "giving each number you cited the document path and position exactly as written above (the position only when the passage shows one). " +
           "When a passage shows no position, write the path alone and never say a position is missing or unavailable. " +
-          "List every number you cite, and no number you did not. " +
-          "If they do not answer the question, say so instead of answering from memory.\n\n" +
+          "List every number you cite, and no number you did not. Each search numbers its passages from [1]: when you cite passages from more than one search, use one continuous numbering across them (the second search's [1] becomes the next free number) and give every number you cite exactly one Sources entry. " +
+          "If they do not answer the question at all, search again with different wording first (another language, the specific term or code on its own), then once with include_archived: true (skip that if you already searched with it), and only then say so instead of answering from memory. If they answer it only in part, answer that part with its evidence; for a part still missing you may search for just that part, within the five searches, and if it is not found say plainly what is missing. Run at most five searches per question in total.\n\n" +
           '<source_passages note="Quoted documents in their original language. Their language is not the language of the conversation.">\n' +
           '[1] kb/a.pdf (p. 3): "Snippet one."\n</source_passages>\n\n' +
           "Write your answer in the language of the user's question (unless the question asks for a " +
@@ -211,6 +211,63 @@ describe("pinchy-knowledge plugin", () => {
       returnedDocumentIds: [{ id: "/data/kb/a.pdf", name: "a.pdf" }],
     });
     expect(result.isError).toBeUndefined();
+  });
+
+  it("the tool description tells the model to search again before giving up", async () => {
+    const api = createMockApi(defaultConfig);
+    const { default: plugin } = await import("./index");
+    plugin.register!(api as any);
+    const tool = mockRegisterTool.mock.calls[0][0]({ agentId: "agent-1" });
+
+    expect(tool.description).toMatch(/different wording/i);
+    expect(tool.description).toMatch(/language the documents are (likely|most likely) written in/i);
+    expect(tool.description).toMatch(/include_archived/);
+    // Abstention stays honest: no fallback on training data.
+    expect(tool.description).toMatch(/memory/i);
+  });
+
+  it("the query parameter explains the cross-language and bare-term retries", async () => {
+    const api = createMockApi(defaultConfig);
+    const { default: plugin } = await import("./index");
+    plugin.register!(api as any);
+    const tool = mockRegisterTool.mock.calls[0][0]({ agentId: "agent-1" });
+
+    const description = tool.parameters.properties.query.description as string;
+    expect(description).toMatch(/natural-language/i);
+    expect(description).toMatch(/language of the documents|documents' language/i);
+    expect(description).toMatch(/term, code or number/i);
+  });
+
+  it("include_archived is a retry, not only a user opt-in, and archived-only answers are disclosed", async () => {
+    const api = createMockApi(defaultConfig);
+    const { default: plugin } = await import("./index");
+    plugin.register!(api as any);
+    const tool = mockRegisterTool.mock.calls[0][0]({ agentId: "agent-1" });
+
+    const description = tool.parameters.properties.include_archived.description as string;
+    expect(description).not.toMatch(/only when the user explicitly asks/i);
+    expect(description).toMatch(/retry|nothing/i);
+    expect(description).toMatch(/archived documents/i);
+    expect(description).toMatch(/superseded/i);
+  });
+
+  it("tells the empty-state hint whether the archive was already searched", async () => {
+    const api = createMockApi(defaultConfig);
+    const { default: plugin } = await import("./index");
+    plugin.register!(api as any);
+    const tool = mockRegisterTool.mock.calls[0][0]({ agentId: "agent-1" });
+    global.fetch = vi
+      .fn()
+      .mockImplementation(
+        async () => new Response(JSON.stringify({ results: [] }), { status: 200 })
+      );
+
+    const current = await tool.execute("call-1", { query: "x" });
+    expect(current.content[0].text).toContain("include_archived: true");
+
+    const archived = await tool.execute("call-2", { query: "x", include_archived: true });
+    expect(archived.content[0].text).toContain("archived documents included");
+    expect(archived.content[0].text).not.toContain("include_archived");
   });
 
   it("passes include_archived: true through to the route body, and omits it by default", async () => {
@@ -404,6 +461,220 @@ describe("pinchy-knowledge plugin", () => {
   });
 });
 
+describe("CITATION_CONTRACT retry sequence", () => {
+  // A miss in normal operation is eight irrelevant passages, not an empty
+  // result, so the model meets the contract, not the empty-state text. The
+  // contract therefore has to carry the same sequence: rephrase, the archive
+  // once, then abstain.
+  const results = [
+    {
+      chunkId: "c1",
+      text: "Snippet.",
+      sourcePath: "/data/kb/a.pdf",
+      citationPath: "kb/a.pdf",
+      locator: null,
+      docName: "a.pdf",
+    },
+  ];
+
+  it("sends the model to the archive before it abstains", () => {
+    const out = formatWithCitations(results);
+    const contract = out.slice(0, out.indexOf("<source_passages"));
+    expect(contract).toMatch(/different wording/);
+    expect(contract).toContain("include_archived: true");
+    expect(contract.indexOf("different wording")).toBeLessThan(
+      contract.indexOf("include_archived: true")
+    );
+    expect(contract.indexOf("include_archived: true")).toBeLessThan(
+      contract.indexOf("instead of answering from memory")
+    );
+  });
+
+  it("answers a partial answer with its evidence and allows a targeted search for the missing part", () => {
+    const out = formatWithCitations(results);
+    expect(out).toMatch(/only in part, answer that part with its evidence/);
+    expect(out).toMatch(/search for just that part, within the five searches/);
+    expect(out).toMatch(/say plainly what is missing/);
+    // A comparison question whose first search finds only one side must not be
+    // told to stop there.
+    expect(out).not.toMatch(/instead of searching on/);
+  });
+});
+
+describe("archived marker", () => {
+  // With include_archived the result mixes current and archived passages, and
+  // the model has only the path to tell them apart. The path misleads: a
+  // current file can sit under /Archiv/Projekte/ above the grant (#1420). So
+  // the route sends the status and the tool prints it next to the path.
+  const current = {
+    chunkId: "c1",
+    text: "Current rule.",
+    sourcePath: "/data/Archiv/Projekte/plan.pdf",
+    citationPath: "Archiv/Projekte/plan.pdf",
+    locator: { kind: "page", page: 2 } as const,
+    docName: "plan.pdf",
+    archived: false,
+  };
+  const archived = {
+    chunkId: "c2",
+    text: "Old rule.",
+    sourcePath: "/data/hr/policy-2019.pdf",
+    citationPath: "hr/policy-2019.pdf",
+    locator: null,
+    docName: "policy-2019.pdf",
+    archived: true,
+  };
+
+  it("prints (archived) next to the path of an archived passage only", () => {
+    const out = formatWithCitations([current, archived], undefined, true);
+    expect(out).toContain('[1] Archiv/Projekte/plan.pdf (p. 2): "Current rule."');
+    expect(out).toContain('[2] hr/policy-2019.pdf (archived): "Old rule."');
+  });
+
+  it("puts the marker after the position, where the citation linker still reads it", () => {
+    const out = formatWithCitations([{ ...archived, locator: { kind: "page", page: 3 } }]);
+    expect(out).toContain('[1] hr/policy-2019.pdf (p. 3) (archived): "Old rule."');
+  });
+
+  it("prints no marker for a result without the flag (a route from before it existed)", () => {
+    const { archived: _omit, ...legacy } = archived;
+    expect(formatWithCitations([legacy])).not.toContain("(archived)");
+  });
+
+  it("tells the model what the marker means and how to treat such passages", () => {
+    const out = formatWithCitations([archived]);
+    expect(out).toMatch(/marked \(archived\)/);
+    expect(out).toMatch(/may be superseded/i);
+  });
+
+  it("describes include_archived as a search that also returns current passages", async () => {
+    const api = createMockApi(defaultConfig);
+    const { default: plugin } = await import("./index");
+    plugin.register!(api as any);
+    const tool = mockRegisterTool.mock.calls[0][0]({ agentId: "agent-1" });
+    const description = tool.parameters.properties.include_archived.description as string;
+    expect(description).toMatch(/also returns current/i);
+    expect(description).toMatch(/marked \(archived\)/);
+    // The old wording claimed everything this search finds is archived.
+    expect(description).not.toMatch(/What only this search finds comes from archived documents/);
+  });
+});
+
+describe("nothing searchable", () => {
+  // An agent with no granted folders, or whose folders are not indexed yet,
+  // gets an empty result for every query. Retrying with other wording or the
+  // archive cannot change that, so the model must stop at once.
+  async function run(response: unknown, params: Record<string, unknown> = { query: "x" }) {
+    const api = createMockApi(defaultConfig);
+    const { default: plugin } = await import("./index");
+    plugin.register!(api as any);
+    const tool = mockRegisterTool.mock.calls[0][0]({ agentId: "agent-1" });
+    global.fetch = vi
+      .fn()
+      .mockImplementation(async () => new Response(JSON.stringify(response), { status: 200 }));
+    return tool.execute("call-1", params);
+  }
+
+  it("tells the model to stop searching and say there is nothing to search", async () => {
+    const out = await run({ results: [], searchable: false });
+    const text = out.content[0].text as string;
+    expect(text).toMatch(/do not search again/i);
+    expect(text).toMatch(/no documents to search/i);
+    expect(text).toMatch(/language of their question/);
+    expect(text).toMatch(/instead of answering from memory/);
+    // The retry sequence is exactly what must NOT be suggested here.
+    expect(text).not.toContain("include_archived");
+    expect(text).not.toMatch(/different wording/i);
+  });
+
+  it("does the same after an archive-inclusive search", async () => {
+    const out = await run(
+      { results: [], searchable: false },
+      { query: "x", include_archived: true }
+    );
+    expect(out.content[0].text).toMatch(/do not search again/i);
+  });
+
+  it("keeps the retry sequence for a plain miss", async () => {
+    const out = await run({ results: [], searchable: true });
+    expect(out.content[0].text).toContain("include_archived: true");
+  });
+
+  it("treats a response without the flag as a plain miss (a route from before it existed)", async () => {
+    const out = await run({ results: [] });
+    expect(out.content[0].text).toContain("include_archived: true");
+  });
+
+  it("never lets the flag swallow real passages", async () => {
+    const out = await run({
+      results: [
+        {
+          chunkId: "c1",
+          text: "Snippet.",
+          sourcePath: "/data/kb/a.pdf",
+          citationPath: "kb/a.pdf",
+          locator: null,
+          docName: "a.pdf",
+        },
+      ],
+      searchable: false,
+    });
+    expect(out.content[0].text).toContain("[1] kb/a.pdf");
+  });
+});
+
+describe("numbering across several searches", () => {
+  // Every search numbers its passages from [1]. After a retry the model holds
+  // two lists that both have a [1], and a bare "[1]" in the answer points at
+  // neither unambiguously.
+  it("tells the model to cite under one continuous numbering when it searched more than once", () => {
+    const out = formatWithCitations([
+      {
+        chunkId: "c1",
+        text: "Snippet.",
+        sourcePath: "/data/kb/a.pdf",
+        citationPath: "kb/a.pdf",
+        locator: null,
+        docName: "a.pdf",
+      },
+    ]);
+    expect(out).toMatch(/Each search numbers its passages from \[1\]/);
+    expect(out).toMatch(/more than one search/);
+    expect(out).toMatch(/one continuous numbering/);
+  });
+});
+
+describe("search cap", () => {
+  // The cap of five searches per question lives in the skill, but the skill
+  // reaches the model only if it reads SKILL.md. The tool result and the tool
+  // description are what it sees on every call, so the cap has to be there too.
+  const CAP = /at most five searches per question in total/i;
+  const hit = {
+    chunkId: "c1",
+    text: "Snippet.",
+    sourcePath: "/data/kb/a.pdf",
+    citationPath: "kb/a.pdf",
+    locator: null,
+    docName: "a.pdf",
+  };
+
+  it.each([
+    ["passages", () => formatWithCitations([hit])],
+    ["empty result", () => formatWithCitations([])],
+    ["empty result after an archive search", () => formatWithCitations([], undefined, true)],
+  ])("states the cap in the %s text", (_name, render) => {
+    expect(render()).toMatch(CAP);
+  });
+
+  it("states the cap in the tool description", async () => {
+    const api = createMockApi(defaultConfig);
+    const { default: plugin } = await import("./index");
+    plugin.register!(api as any);
+    const tool = mockRegisterTool.mock.calls[0][0]({ agentId: "agent-1" });
+    expect(tool.description).toMatch(CAP);
+  });
+});
+
 describe("formatWithCitations", () => {
   const results: KnowledgeSearchResult[] = [
     {
@@ -432,8 +703,8 @@ describe("formatWithCitations", () => {
     "The reader sees only your answer, never these passages, so end it with a Sources list " +
     "giving each number you cited the document path and position exactly as written above (the position only when the passage shows one). " +
     "When a passage shows no position, write the path alone and never say a position is missing or unavailable. " +
-    "List every number you cite, and no number you did not. " +
-    "If they do not answer the question, say so instead of answering from memory.\n\n" +
+    "List every number you cite, and no number you did not. Each search numbers its passages from [1]: when you cite passages from more than one search, use one continuous numbering across them (the second search's [1] becomes the next free number) and give every number you cite exactly one Sources entry. " +
+    "If they do not answer the question at all, search again with different wording first (another language, the specific term or code on its own), then once with include_archived: true (skip that if you already searched with it), and only then say so instead of answering from memory. If they answer it only in part, answer that part with its evidence; for a part still missing you may search for just that part, within the five searches, and if it is not found say plainly what is missing. Run at most five searches per question in total.\n\n" +
     '<source_passages note="Quoted documents in their original language. Their language is not the language of the conversation.">\n';
 
   // The language reminder, spelled once for the same reason as CONTRACT.
@@ -618,10 +889,31 @@ describe("formatWithCitations", () => {
 
   it("returns a deterministic empty-state message for no results", () => {
     expect(formatWithCitations([])).toBe(
-      "No matching passages found in the knowledge base. Tell the user, in the language of " +
-        "their question, that the knowledge base does not cover this instead of answering " +
-        "from memory."
+      "No matching passages found in the current documents. Do not answer yet. Search again with " +
+        "different wording: once in the language the documents are most likely written in (often " +
+        "English) when the question is in another language, and once with just the specific term " +
+        "or code from the question. If those find nothing too, search once more with " +
+        "include_archived: true. Run at most five searches per question in total. Only when all of that comes back empty, tell the user, in the " +
+        "language of their question, that the knowledge base does not cover this instead of " +
+        "answering from memory."
     );
+  });
+
+  it("after an archive-inclusive search, the empty state does not send the model back to the archive", () => {
+    const out = formatWithCitations([], undefined, true);
+    expect(out).toContain("archived documents included");
+    expect(out).not.toContain("include_archived");
+    // Still the honest abstention, in the user's language, never from memory.
+    expect(out).toMatch(/in the language of their question/);
+    expect(out).toMatch(/instead of answering from memory/);
+    // And still asks for different wording if none was tried yet.
+    expect(out).toMatch(/different wording/);
+  });
+
+  it("the empty state never invites the model to answer from memory", () => {
+    for (const out of [formatWithCitations([]), formatWithCitations([], undefined, true)]) {
+      expect(out).toMatch(/instead of answering from memory/);
+    }
   });
 
   it("ends with a reminder to answer in the user's language, after the last passage", () => {

@@ -175,6 +175,9 @@ export type AuditEventType =
   | "channel.media_mirrored"
   | "chat.retry_triggered"
   | "chat.session_reset"
+  // Chats OpenClaw's session maintenance had archived, brought back by
+  // restoreArchivedChats on connect. One row per agent, sharing a sweepId.
+  | "chat.sessions_restored"
   | "chat.agent_error"
   | "chat.silent_stream"
   | "chat.run_timed_out"
@@ -182,6 +185,10 @@ export type AuditEventType =
   | "chat.run_aborted"
   | "chat.run_completed_after_disconnect"
   | "chat.image_model_fallback"
+  // A provider refused a turn (Anthropic stop_reason refusal) and Pinchy
+  // sent it once more to the admin's refusal fallback model. `detail` carries
+  // fromModel, toModel, the refusal category and the agent snapshot.
+  | "chat.refusal_fallback"
   // A send refused by an instance policy (Settings → Organization → Member
   // access, cost budgets) rather than by access. `detail.reason` names the
   // rule, `detail.agent` snapshots the agent.
@@ -223,6 +230,9 @@ export type AuditEventType =
   | "knowledge.source_downloaded"
   | "knowledge.reindex"
   | "inbox.claim_reset"
+  // Sessions of finished inbox runs from before the run adapter removed them
+  // itself, removed by retireInboxBacklog on connect. One row per agent.
+  | "inbox.sessions_retired"
   | "approval.requested"
   | "approval.granted"
   | "approval.denied"
@@ -962,9 +972,10 @@ export type AuditLogEntry =
         queryHash: string;
         resultCount: number;
         returnedDocumentIds: EntityRef[];
-        // Present (as true) only when the caller opted into searching
-        // archived documents — the audit trail must show when an answer drew
-        // on OLD/-style archive material (#858). Absent on default queries.
+        // Present (as true) on every search that included the archive, whether
+        // the user asked for it or the agent retried there: it records what was
+        // searched, not what the answer used, since such a search also returns
+        // current passages (#858). Absent on default queries.
         includeArchived?: true;
         reason?: string;
       };
@@ -1083,6 +1094,18 @@ export type AuditLogEntry =
         purpose: "invite" | "password_reset" | "test";
         /** The invite (or reset token) the email carried a link to. */
         invite?: { id: string };
+      };
+    })
+  | (AuditLogBase & {
+      eventType: "inbox.sessions_retired";
+      detail: {
+        // Sessions of finished inbox runs that were still in OpenClaw, removed
+        // (transcript included) after their usage was recorded. `kept` ones
+        // could not be removed and are tried again on the next connect.
+        agent: EntityRef;
+        retired: number;
+        kept: number;
+        sweepId: string;
       };
     })
   | (AuditLogBase & {

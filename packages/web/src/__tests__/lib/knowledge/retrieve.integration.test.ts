@@ -23,7 +23,12 @@ import { describe, expect, it, vi } from "vitest";
 import { db } from "@/db";
 import { kbChunks, kbDocuments } from "@/db/schema";
 import { EMBEDDING_DIMENSIONS } from "@/lib/knowledge/constants";
-import { CHUNK_PATH_TSVECTOR, retrieve, type RetrieveDeps } from "@/lib/knowledge/retrieve";
+import {
+  CHUNK_PATH_TSVECTOR,
+  hasSearchableContent,
+  retrieve,
+  type RetrieveDeps,
+} from "@/lib/knowledge/retrieve";
 import type { ChunkLocator } from "@/lib/knowledge/locator";
 import { OFFICE_ARTIFACT_FORMAT_VERSION } from "@/lib/knowledge/office-artifacts";
 
@@ -374,6 +379,31 @@ it("includes archived chunks when includeArchived is set (the 'search the archiv
 
   expect(withoutOptIn.map((r) => r.chunkId)).not.toContain(archived.chunkId);
   expect(withOptIn.map((r) => r.chunkId)).toContain(archived.chunkId);
+});
+
+it("marks each chunk with whether its document is archived, from the document's status and not its path", async () => {
+  // A current document can sit under a folder that looks like an archive
+  // (/Archiv/Projekte/ above the grant, #1420), and the model only sees the
+  // path — so the status has to travel with the chunk.
+  const current = await seedChunk({
+    sourcePath: "/data/Archiv/Projekte/current-plan.pdf",
+    text: "The vacation policy allows unlimited PTO.",
+    embedding: oneHot(0),
+  });
+  const archived = await seedChunk({
+    sourcePath: "/data/OLD/expired-cert.pdf",
+    text: "The vacation policy allows unlimited PTO.",
+    embedding: oneHot(0),
+    status: "archived",
+  });
+
+  const { deps } = fakeDeps();
+  const results = await retrieve(ORG_ID, ["/data"], "vacation policy", deps, {
+    includeArchived: true,
+  });
+
+  expect(results.find((r) => r.chunkId === current.chunkId)?.archived).toBe(false);
+  expect(results.find((r) => r.chunkId === archived.chunkId)?.archived).toBe(true);
 });
 
 // --- crowding control (#858): one dominant document must not occupy the ---
@@ -1049,5 +1079,49 @@ describe("the lexical arm", () => {
     });
 
     expect(plan.map((r) => r["QUERY PLAN"]).join("\n")).toContain("idx_kb_chunks_path_tsv");
+  });
+});
+
+describe("hasSearchableContent", () => {
+  it("is false for an agent with no granted paths, without touching the index", async () => {
+    await seedChunk({ sourcePath: "/data/a.pdf", text: "Anything.", embedding: oneHot(0) });
+    expect(await hasSearchableContent(ORG_ID, [])).toBe(false);
+  });
+
+  it("is false while nothing is indexed under the granted paths", async () => {
+    await seedChunk({ sourcePath: "/data/other/a.pdf", text: "Elsewhere.", embedding: oneHot(0) });
+    expect(await hasSearchableContent(ORG_ID, ["/data/hr"])).toBe(false);
+  });
+
+  it("is false for another organization's index", async () => {
+    await seedChunk({ sourcePath: "/data/hr/a.pdf", text: "Ours.", embedding: oneHot(0) });
+    expect(await hasSearchableContent("some-other-org", ["/data/hr"])).toBe(false);
+  });
+
+  it("is true once a granted path holds an indexed chunk", async () => {
+    await seedChunk({ sourcePath: "/data/hr/a.pdf", text: "Ours.", embedding: oneHot(0) });
+    expect(await hasSearchableContent(ORG_ID, ["/data/hr"])).toBe(true);
+  });
+
+  it("is false while the only indexed chunks were read from a superseded Office artifact", async () => {
+    // Search excludes those rows until the upgrade converts the file again, so
+    // counting them would send the model off on searches that cannot succeed.
+    await seedChunk({
+      sourcePath: "/data/hr/deck.pptx",
+      text: "Stale conversion.",
+      embedding: oneHot(0),
+      artifactFormatVersion: OFFICE_ARTIFACT_FORMAT_VERSION - 1,
+    });
+    expect(await hasSearchableContent(ORG_ID, ["/data/hr"])).toBe(false);
+  });
+
+  it("is true when only archived documents are indexed: the archive retry can still find them", async () => {
+    await seedChunk({
+      sourcePath: "/data/hr/OLD/a.pdf",
+      text: "Old.",
+      embedding: oneHot(0),
+      status: "archived",
+    });
+    expect(await hasSearchableContent(ORG_ID, ["/data/hr"])).toBe(true);
   });
 });

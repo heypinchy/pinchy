@@ -8,6 +8,7 @@ import {
 } from "@/lib/workspace";
 import { getContextForAgent } from "@/lib/context-sync";
 import { getUsableDefaultProvider } from "@/lib/model-resolver/usable-default-provider";
+import { resolveOrgDefaultModel } from "@/lib/model-resolver/org-default-model";
 import { type ProviderName } from "@/lib/providers";
 import { BALANCED_ANCHORS } from "@/lib/provider-model-constants";
 import { resolveAvailableModelForTemplate } from "@/lib/model-resolver/resolve-available";
@@ -87,9 +88,15 @@ export async function seedPersonalAgent(userId: string, isAdmin = false) {
   });
   if (existing) return existing;
 
+  // An org default an admin chose wins when it can serve Smithers; otherwise
+  // the per-template pick, as before. One setting for personal and shared
+  // agents alike (org-default-model.ts says why).
+  const orgDefault = await resolveOrgDefaultModel(SMITHERS_MODEL_HINT.capabilities ?? []);
   const defaultProvider = (await getUsableDefaultProvider()) as ProviderName | null;
   let model: string;
-  if (defaultProvider) {
+  if (orgDefault.kind === "use") {
+    model = orgDefault.model;
+  } else if (defaultProvider) {
     try {
       const resolved = await resolveAvailableModelForTemplate({
         hint: SMITHERS_MODEL_HINT,

@@ -358,6 +358,46 @@ describe("ChatPage", () => {
     expect(mockRedirect).toHaveBeenCalledWith("/chat/agent-2/chat-x");
   });
 
+  it("finds the most recent chat among this agent's sessions on any page", async () => {
+    // Unpaged, sessions.list returns the gateway's 100 most recent sessions
+    // across all agents; a busy gateway pushed this agent's chats out of it.
+    const sharedAgent = {
+      id: "agent-2",
+      name: "Shared Agent",
+      ownerId: null,
+      isPersonal: false,
+      allowedTools: [],
+    };
+    mockRequireAuth.mockResolvedValue({ user: { id: "user-1", role: "member" } });
+    dbSelectMock.where.mockResolvedValue([sharedAgent]);
+    mockAssertAgentAccess.mockImplementation(() => {});
+    mockSessionsList
+      .mockResolvedValueOnce({
+        sessions: [
+          { key: "agent:agent-2:direct:user-1", sessionId: "s-default", lastInteractionAt: 100 },
+        ],
+        hasMore: true,
+        nextOffset: 1,
+      })
+      .mockResolvedValueOnce({
+        sessions: [
+          { key: "agent:agent-2:direct:user-1:chat-y", sessionId: "s-y", lastInteractionAt: 300 },
+        ],
+        hasMore: false,
+      });
+
+    await expect(
+      ChatPage({
+        params: Promise.resolve({ agentId: "agent-2" }),
+        searchParams: Promise.resolve({}),
+      })
+    ).rejects.toThrow("REDIRECT:/chat/agent-2/chat-y");
+
+    expect(mockSessionsList).toHaveBeenCalledWith(
+      expect.objectContaining({ agentId: "agent-2", offset: 1 })
+    );
+  });
+
   it("does NOT redirect when ?keep is set (explicit default chat)", async () => {
     const sharedAgent = {
       id: "agent-2",

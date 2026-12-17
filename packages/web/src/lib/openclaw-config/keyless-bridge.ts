@@ -45,7 +45,7 @@
 // largest file OpenClaw may still hold as last-known-good, not just the file
 // on disk (last-good-bound.ts): OpenClaw promotes only while it runs.
 //
-// The decision needs only openclaw.json (0666) and the bundle Pinchy just
+// The decision needs only openclaw.json (pinchy-owned, 0600) and the bundle Pinchy just
 // built — never secrets.json, which Pinchy cannot read in production
 // (fix-config-permissions.sh chowns it to root:root 0600 after every write). Earlier
 // designs kept the old key in secrets.json instead, while the file still named

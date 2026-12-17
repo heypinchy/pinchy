@@ -64,15 +64,15 @@ function stripMeta(raw: string): string {
  * Read openclaw.json from inside the Pinchy container with EACCES retry.
  * Mirrors the production retry loop in `src/lib/openclaw-config/write.ts`:
  * OpenClaw rewrites the file as `root:0600` on every internal SIGUSR1
- * restart, and start-openclaw.sh's permission watcher opens it back up to 0666 — so
+ * restart, and start-openclaw.sh's permission watcher hands it back to uid 999 — so
  * the test runner can hit a small window where the file exists but is
  * unreadable. Without retry, a naked read fails the assertion even though
  * the production code path tolerates this race.
  *
  * Reading via `docker compose exec pinchy cat ...` exercises the same uid
  * 999 file-access path the production server uses, so we get the EACCES
- * retry behavior for free if start-openclaw.sh's chmod tick momentarily
- * lags.
+ * retry behavior for free if start-openclaw.sh's permission watcher
+ * momentarily lags.
  */
 function readConfigSafely(): string {
   for (let attempt = 0; attempt < 10; attempt++) {
@@ -87,9 +87,9 @@ function readConfigSafely(): string {
         }
       );
     } catch (err) {
-      // Only retry on the chmod-tick race: OpenClaw briefly leaves the file
-      // as root:0600 and start-openclaw.sh's 0.2 s loop widens it back to
-      // 0666. `cat` on a 0600 file surfaces as `cat: <path>: Permission denied`
+      // Only retry on the ownership race: OpenClaw briefly leaves the file
+      // as root:0600 and start-openclaw.sh's permission watcher hands it back
+      // to uid 999. `cat` on a root-owned 0600 file surfaces as `cat: <path>: Permission denied`
       // on stderr with exit 1. Any other failure shape — container down,
       // compose misconfig, file missing, host docker socket gone — must
       // surface immediately; the pre-#196 code retried only on EACCES for

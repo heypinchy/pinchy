@@ -5,6 +5,7 @@ import {
   OPENCLAW_CONTROL_UI_ALLOWED_ORIGINS,
   OPENCLAW_GATEWAY_BIND,
   OPENCLAW_GATEWAY_MODE,
+  OPENCLAW_CHAT_RETENTION,
   OPENCLAW_MEDIA_TTL_HOURS,
   REQUIRED_BUNDLED_PLUGINS,
 } from "./paths";
@@ -257,7 +258,7 @@ export async function seedGatewayTokenIfMissing(): Promise<boolean> {
     existing = readExistingConfig();
   } catch (err) {
     // EACCES means the file exists but is unreadable right now (race with
-    // OC's 0600 rewrite and the permission watcher's 0666). Refuse to seed in that case — writing
+    // OC's 0600 rewrite and the permission watcher handing it back to Pinchy). Refuse to seed in that case — writing
     // `{gateway: {auth: {...}}}` on top of an empty `existing` would clobber
     // every OC-enriched field the file currently carries (agents, plugins,
     // models, secrets blocks) and undo the post-setup-wizard regenerate.
@@ -328,8 +329,8 @@ export async function seedGatewayTokenIfMissing(): Promise<boolean> {
  * apparently because the bootInits-time regenerate's models/agents block
  * (built from an empty DB) interfered with later setup-wizard regenerate +
  * OC's model registry refresh on hot-reload. Restricting the bootInits write
- * to ONLY the gateway/discovery/canvas/update/attachments/memory fields avoids that
- * interaction while still aligning OC's compare baseline.
+ * to ONLY the gateway/discovery/canvas/update/attachments/memory/session.maintenance
+ * fields avoids that interaction while still aligning OC's compare baseline.
  *
  * `attachments` is seeded too, although it hot-reloads as of OpenClaw 2026.9
  * (as `media` it had no rule); trimming the seed to what is still
@@ -395,6 +396,8 @@ export function seedRestartClassOverridesIfMissing(): boolean {
   const memory = (existing.memory as Record<string, unknown>) || {};
   const memorySearch = (memory.search as Record<string, unknown>) || {};
   const memorySearchLocal = (memorySearch.local as Record<string, unknown>) || {};
+  const session = (existing.session as Record<string, unknown>) || {};
+  const maintenance = (session.maintenance as Record<string, unknown>) || {};
 
   // The production image's entrypoint.sh already writes mode/bind into an empty
   // volume. The dev image and a host-run Pinchy do not, and OpenClaw refuses to
@@ -445,6 +448,10 @@ export function seedRestartClassOverridesIfMissing(): boolean {
   // (`plugins.entries.canvas`). The regenerate extends the list with each
   // plugin it writes a config for; a list already on disk is left to it.
   const needsPluginsAllow = !Array.isArray(plugins.allow);
+  // Not restart-class, but time-critical: OpenClaw runs its session maintenance
+  // on its own writes, so on an upgrade it can drop or archive every chat that
+  // idled 30 days before the first regenerate. The seed is the earliest write.
+  const needsChatRetention = maintenance.preserveRecent !== OPENCLAW_CHAT_RETENTION;
 
   if (
     !needsMigration &&
@@ -459,7 +466,8 @@ export function seedRestartClassOverridesIfMissing(): boolean {
     !needsWorkshopOff &&
     !needsAttachmentsTtl &&
     !needsLocalMemorySearch &&
-    !needsPluginsAllow
+    !needsPluginsAllow &&
+    !needsChatRetention
   ) {
     return false;
   }
@@ -496,6 +504,10 @@ export function seedRestartClassOverridesIfMissing(): boolean {
       },
     },
     attachments: { ...attachments, ttlHours: OPENCLAW_MEDIA_TTL_HOURS },
+    session: {
+      ...session,
+      maintenance: { ...maintenance, preserveRecent: OPENCLAW_CHAT_RETENTION },
+    },
     memory: {
       ...memory,
       search: {

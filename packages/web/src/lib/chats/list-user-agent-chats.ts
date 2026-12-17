@@ -3,10 +3,8 @@ import { and, eq } from "drizzle-orm";
 import { db } from "@/db";
 import { channelLinks } from "@/db/schema";
 import { getOpenClawClient } from "@/server/openclaw-client";
-import { classifyUserSessions, type ClassifiedChat, type RawSession } from "./classify-sessions";
-
-// `sessions.list` is untyped wire output.
-type SessionsListResult = { sessions?: RawSession[] } | undefined;
+import { classifyUserSessions, type ClassifiedChat } from "./classify-sessions";
+import { listAgentSessions } from "./list-agent-sessions";
 
 /**
  * Enumerate the requesting user's OWN chats with one agent — web (default +
@@ -20,7 +18,7 @@ type SessionsListResult = { sessions?: RawSession[] } | undefined;
  * this in one place means the export route can't drift from the chats list and
  * accidentally widen what a user may reach.
  *
- * Throws if OpenClaw is unreachable (untyped `sessions.list` rejection) — the
+ * Throws if OpenClaw is unreachable (`sessions.list` rejection) — the
  * caller maps that to a 502 so the client can retry.
  *
  * @returns the classified chats plus a `key → label` map so title-deriving
@@ -38,15 +36,10 @@ export async function listUserAgentChats(
     .where(and(eq(channelLinks.channel, "telegram"), eq(channelLinks.userId, userId)));
   const linkedTelegramPeerIds = new Set(links.map((l) => l.channelUserId.toLowerCase()));
 
-  const raw = (await getOpenClawClient().sessions.list({})) as SessionsListResult;
-  const sessionsArr = Array.isArray(raw?.sessions) ? raw.sessions : [];
-
-  // Scope to THIS agent before classifying — the classifier checks identity and
-  // key shape but not the agentId, so cross-agent isolation is enforced here.
-  // Keys are `agent:<agentId>:direct:<principal>[:<chatId>]`.
-  const scoped = sessionsArr.filter(
-    (s) => typeof s?.key === "string" && s.key.split(":")[1] === agentId
-  );
+  // Scoped to THIS agent before classifying — the classifier checks identity
+  // and key shape but not the agentId, so cross-agent isolation is enforced by
+  // listAgentSessions. Keys are `agent:<agentId>:direct:<principal>[:<chatId>]`.
+  const scoped = await listAgentSessions(getOpenClawClient(), agentId);
 
   const chats = classifyUserSessions(scoped, userId, linkedTelegramPeerIds);
   const labelByKey = new Map(scoped.map((s) => [s.key, s.label ?? null]));

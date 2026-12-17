@@ -32,6 +32,10 @@ vi.mock("@/lib/knowledge/embeddings", async (importOriginal) => ({
   embedTexts: vi.fn(async (texts: string[]) => texts.map(() => Array(768).fill(0.01))),
 }));
 vi.mock("@/lib/knowledge/kb-ocr", () => ({ resolveKbOcr: vi.fn() }));
+// The price table chat uses (OpenClaw's model config). Each case below sets
+// what the table says about the OCR model; the default is "unknown".
+vi.mock("@/lib/usage", () => ({ getModelPricing: vi.fn(async () => null) }));
+vi.mock("@/server/openclaw-client", () => ({ getOpenClawClient: vi.fn(() => ({})) }));
 // The production deps stage their source copies on the artifact volume, which
 // exists only in the container. Here it is a directory of the test's own.
 const artifactVolume = vi.hoisted(() => ({ staging: "" }));
@@ -59,6 +63,8 @@ vi.mock("@/lib/openclaw-config/default-media-models", () => ({
 
 const { resolveKbOcr } = await import("@/lib/knowledge/kb-ocr");
 const { extractPdfPages } = await import("@/lib/knowledge/pdf-extract");
+const { getModelPricing } = await import("@/lib/usage");
+const mockGetModelPricing = vi.mocked(getModelPricing);
 const mockResolveKbOcr = vi.mocked(resolveKbOcr);
 const mockExtractPdfPages = vi.mocked(extractPdfPages);
 const { extractXlsxIsolated } = await import("@/lib/knowledge/xlsx-isolated");
@@ -163,6 +169,137 @@ describe("with a vision model resolved", () => {
       model: OCR_MODEL,
       inputTokens: 900,
       outputTokens: 40,
+    });
+  });
+
+  describe("cost of the run", () => {
+    async function usageRow(jobId: string) {
+      const rows = await db
+        .select()
+        .from(usageRecords)
+        .where(eq(usageRecords.sessionKey, `kb-index:${jobId}`));
+      expect(rows).toHaveLength(1);
+      return rows[0];
+    }
+
+    it("prices the run from the same price table chat uses", async () => {
+      mockGetModelPricing.mockResolvedValue({ input: 2, output: 10 });
+
+      const { job } = await enqueueAndRun();
+
+      // (900 * 2 + 40 * 10) / 1e6 — the row the dashboard and budgets sum.
+      expect((await usageRow(job.id)).estimatedCostUsd).toBe("0.002200");
+      expect(mockGetModelPricing).toHaveBeenCalledWith(expect.anything(), OCR_MODEL);
+    });
+
+    it("picks the price tier per page request, not for the summed run", async () => {
+      // Haiku 5.5 costs five times as much once ONE prompt passes 100k tokens.
+      // A run of many small pages sums to far past 100k without a single page
+      // ever crossing it, so pricing the sum would overcharge by 5x.
+      const tier = (input: number, output: number) => ({
+        input,
+        output,
+        cacheRead: 0,
+        cacheWrite: 0,
+      });
+      mockGetModelPricing.mockResolvedValue({
+        input: 0.1,
+        output: 0.5,
+        tieredPricing: [
+          { ...tier(0.1, 0.5), range: [0, 100001] },
+          { ...tier(0.5, 2.5), range: [100001] },
+        ],
+      });
+      mockResolveKbOcr.mockImplementation(async (deps) => ({
+        model: OCR_MODEL,
+        ocrPage: async () => {
+          for (let i = 0; i < 3; i++) deps?.onUsage?.({ inputTokens: 60_000, outputTokens: 1_000 });
+          return "text";
+        },
+      }));
+
+      const { job } = await enqueueAndRun();
+
+      // 3 * (60_000 * 0.1 + 1_000 * 0.5) / 1e6, all in the short tier.
+      expect((await usageRow(job.id)).estimatedCostUsd).toBe("0.019500");
+    });
+
+    it("prices the run with the gateway as it is when the run ends, not as it was when it began", async () => {
+      // The worker starts before the gateway client exists, and a config push
+      // drops the connection for a few seconds. A lookup made at the start of a
+      // long run would give the whole run a null cost for a blip long gone.
+      let gatewayUp = false;
+      mockGetModelPricing.mockImplementation(async () => {
+        if (!gatewayUp) throw new Error("gateway not connected");
+        return { input: 2, output: 10 };
+      });
+      mockResolveKbOcr.mockImplementation(async (deps) => ({
+        model: OCR_MODEL,
+        ocrPage: async () => {
+          deps?.onUsage?.({ inputTokens: 900, outputTokens: 40 });
+          gatewayUp = true;
+          return "text";
+        },
+      }));
+
+      const { job } = await enqueueAndRun();
+
+      expect((await usageRow(job.id)).estimatedCostUsd).toBe("0.002200");
+    });
+
+    it("rounds once for the run, not once per page request", async () => {
+      // Three requests of 0.0000005 USD each: the run is 0.0000015, which
+      // rounds to 0.000002. Rounded per request it would be 0.000003 or 0.
+      mockGetModelPricing.mockResolvedValue({ input: 0.5, output: 0 });
+      mockResolveKbOcr.mockImplementation(async (deps) => ({
+        model: OCR_MODEL,
+        ocrPage: async () => {
+          for (let i = 0; i < 3; i++) deps?.onUsage?.({ inputTokens: 1, outputTokens: 0 });
+          return "text";
+        },
+      }));
+
+      const { job } = await enqueueAndRun();
+
+      expect((await usageRow(job.id)).estimatedCostUsd).toBe("0.000002");
+    });
+
+    it.each([
+      [
+        "a price entry that makes the calculation throw",
+        { input: 2, output: 10, tieredPricing: 5 },
+      ],
+      ["a price entry that computes to NaN", { output: 10 }],
+    ])("keeps the audit row, and the tokens, with %s", async (_label, pricing) => {
+      // A broken entry in the model config is data we do not control. It must
+      // cost the run its price, never the audit row of a state change.
+      mockGetModelPricing.mockResolvedValue(pricing as never);
+
+      const { job } = await enqueueAndRun();
+
+      const row = await usageRow(job.id);
+      expect(row.estimatedCostUsd).toBeNull();
+      expect(row.inputTokens).toBe(900);
+      expect(await outcomeAuditDetail(job.id)).toBeDefined();
+    });
+
+    it("leaves the cost empty when the table has no price for the model", async () => {
+      mockGetModelPricing.mockResolvedValue(null);
+
+      const { job } = await enqueueAndRun();
+
+      // Null, not "0.000000": a model without a price is unknown, not free.
+      expect((await usageRow(job.id)).estimatedCostUsd).toBeNull();
+    });
+
+    it("leaves the cost empty, and still records the tokens, when the price lookup throws", async () => {
+      mockGetModelPricing.mockRejectedValue(new Error("gateway down"));
+
+      const { job } = await enqueueAndRun();
+
+      const row = await usageRow(job.id);
+      expect(row.estimatedCostUsd).toBeNull();
+      expect(row.inputTokens).toBe(900);
     });
   });
 

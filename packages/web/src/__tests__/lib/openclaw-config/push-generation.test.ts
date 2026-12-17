@@ -33,6 +33,7 @@ vi.mock("fs", () => ({
   existsSync: () => true,
   mkdirSync: vi.fn(),
   renameSync: vi.fn(),
+  rmSync: vi.fn(),
   writeFileSync: (...args: unknown[]) => mockWriteFileSync(...args),
   readFileSync: () => {
     const err = new Error("ENOENT: no such file or directory") as NodeJS.ErrnoException;

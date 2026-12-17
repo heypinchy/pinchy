@@ -117,6 +117,14 @@ vi.mock("@/lib/model-resolver/resolve-available", () => ({
   resolveAvailableModelForTemplate: mockResolveTemplate,
 }));
 
+// createAgent tries the admin's org default first; the preview must agree.
+const { mockResolveOrgDefault } = vi.hoisted(() => ({
+  mockResolveOrgDefault: vi.fn().mockResolvedValue({ kind: "unset" }),
+}));
+vi.mock("@/lib/model-resolver/org-default-model", () => ({
+  resolveOrgDefaultModel: mockResolveOrgDefault,
+}));
+
 import { inArray } from "drizzle-orm";
 import { GET } from "@/app/api/templates/route";
 import { auth } from "@/lib/auth";
@@ -127,6 +135,7 @@ import { integrationConnections } from "@/db/schema";
 describe("GET /api/templates", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    mockResolveOrgDefault.mockResolvedValue({ kind: "unset" });
     // Default: no Odoo connections
     mockLimit.mockResolvedValue([]);
     mockGetConnectionModels.mockResolvedValue(null);
@@ -308,6 +317,31 @@ describe("GET /api/templates", () => {
     // custom has no modelHint (no capabilities) so it should never be disabled
     const custom = body.templates.find((t: { id: string }) => t.id === "custom");
     expect(custom.disabled).toBe(false);
+  });
+
+  it("does not disable a template the org default model can serve", async () => {
+    // Default provider is local Ollama without a vision model, but the admin's
+    // org default is a vision model elsewhere: creating the template works, so
+    // the picker must not block it.
+    mockResolveTemplate.mockImplementation(({ hint }: { hint: { capabilities?: string[] } }) => {
+      if (hint.capabilities?.includes("vision")) {
+        throw new TemplateCapabilityUnavailableError(
+          ["vision"],
+          "ollama-local",
+          "https://docs.heypinchy.com/guides/ollama-setup#models-for-agent-templates"
+        );
+      }
+      return Promise.resolve({ model: "x", reason: "test", fallbackUsed: false });
+    });
+    mockResolveOrgDefault.mockResolvedValue({ kind: "use", model: "anthropic/claude-haiku-5-5" });
+
+    const request = new NextRequest("http://localhost:7777/api/templates");
+    const response = await GET(request, routeContext());
+    const body = await response.json();
+
+    const contract = body.templates.find((t: { id: string }) => t.id === "contract-analyzer");
+    expect(contract.disabled).toBe(false);
+    expect(mockResolveOrgDefault).toHaveBeenCalledWith(expect.arrayContaining(["vision"]));
   });
 
   it("always includes non-odoo templates", async () => {

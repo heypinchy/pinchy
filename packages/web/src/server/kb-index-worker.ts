@@ -25,6 +25,8 @@ import { mkdir, rm } from "node:fs/promises";
 import { join } from "node:path";
 
 import { db } from "@/db";
+import { tryModelPricing } from "@/lib/usage-pricing";
+import { turnCostUsd } from "@/lib/usage-cost";
 import { usageRecords } from "@/db/schema";
 import { appendAuditLog, type AuditLogEntry } from "@/lib/audit";
 import { safeProviderError } from "@/lib/audit";
@@ -96,6 +98,13 @@ interface OcrTally {
   skippedPages: number;
   inputTokens: number;
   outputTokens: number;
+  /**
+   * One entry per page request. Kept as requests, not as a sum, because the
+   * price of a request depends on its own prompt size (Claude Haiku 5.5 costs
+   * five times as much past 100k tokens), and priced only when the run ends so
+   * a gateway that was away at the start does not zero the cost of the run.
+   */
+  requests: Array<{ inputTokens: number; outputTokens: number }>;
 }
 
 /**
@@ -133,6 +142,7 @@ async function resolveIngestDeps(tally: { current: OcrTally | null }): Promise<I
       if (!t) return;
       t.inputTokens += inputTokens;
       t.outputTokens += outputTokens;
+      t.requests.push({ inputTokens, outputTokens });
     },
   });
   if (ocr) {
@@ -143,6 +153,7 @@ async function resolveIngestDeps(tally: { current: OcrTally | null }): Promise<I
       skippedPages: 0,
       inputTokens: 0,
       outputTokens: 0,
+      requests: [],
     };
   }
 
@@ -353,13 +364,38 @@ export async function runNextIndexJob(opts: RunIndexJobOptions = {}): Promise<Kb
  *
  * One row per RUN, not per page: a corpus of scans is hundreds of calls, and
  * the dashboard's question is "what did indexing cost", not "what did page 7
- * cost". The `kb-index:` session key classifies as `system` — background work
- * Pinchy triggered on the agent's behalf, which is exactly what a reindex is.
+ * cost". The `kb-index:` session key classifies as `indexing`, so the dashboard
+ * shows what indexing cost on its own line instead of inside "System".
  *
  * Written inline rather than through /api/internal/usage/record: that route
  * exists so the OpenClaw container can reach the database it has no connection
  * to. This worker runs inside the web process and already has one.
  */
+/**
+ * Priced now, with the gateway as it is now. Null — unknown, not free — when
+ * the model has no price, the gateway cannot be asked, or the price entry is
+ * broken: it is config this code does not control, and a bad one must cost the
+ * run its price, not the run its usage row or its audit row.
+ */
+async function costOfRun(ocr: OcrTally): Promise<string | null> {
+  try {
+    const pricing = await tryModelPricing(ocr.model);
+    if (!pricing) return null;
+    // Raw per request (the tier is chosen by that request's prompt), rounded once.
+    const costUsd = ocr.requests.reduce(
+      (sum, r) =>
+        sum +
+        turnCostUsd({ ...r, cacheReadTokens: 0, cacheWriteTokens: 0 }, pricing, r.inputTokens),
+      0
+    );
+    // Postgres numeric accepts NaN, and one NaN row poisons every SUM over it.
+    return Number.isFinite(costUsd) ? costUsd.toFixed(6) : null;
+  } catch (err) {
+    console.warn("[kb-index-worker] could not price OCR usage:", errorLine(err));
+    return null;
+  }
+}
+
 async function recordOcrUsage(job: KbIndexJob, ocr: OcrTally | null): Promise<void> {
   if (!ocr || ocr.inputTokens + ocr.outputTokens === 0) return;
 
@@ -376,7 +412,7 @@ async function recordOcrUsage(job: KbIndexJob, ocr: OcrTally | null): Promise<vo
       outputTokens: ocr.outputTokens,
       cacheReadTokens: 0,
       cacheWriteTokens: 0,
-      estimatedCostUsd: null,
+      estimatedCostUsd: await costOfRun(ocr),
     });
   } catch (err) {
     // Telemetry must never take down a reindex that actually happened — the

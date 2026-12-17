@@ -58,6 +58,8 @@ export interface PluginManifest {
   description?: string;
   configSchema: Record<string, unknown>;
   contracts?: { tools?: string[] };
+  /** OpenClaw's per-tool metadata, keyed by tool name. */
+  toolMetadata?: Record<string, { replaySafe?: boolean; sideEffecting?: boolean }>;
 }
 
 const MANIFESTS: Record<KnownPinchyPlugin, PluginManifest> = {
@@ -98,4 +100,30 @@ export function getAllPinchyPluginToolNames(): string[] {
     }
   }
   return [...names].sort();
+}
+
+/**
+ * The Pinchy tools whose manifest declares them `replaySafe` (and not
+ * `sideEffecting`): tools that may run twice without harm. The refusal fallback
+ * (server/chat-refusal-fallback.ts) sends a refused turn again only when every
+ * tool the turn ran is in this set. The same declaration tells OpenClaw a tool
+ * is safe to replay; `manifest-replay-safe.test.ts` pins it tool by tool.
+ *
+ * Built on first use and kept: the fallback asks on every `tool_use` chunk,
+ * and the manifests are bundled into the build, so they cannot change while
+ * the process runs.
+ */
+let replaySafePinchyToolNames: ReadonlySet<string> | undefined;
+
+export function getReplaySafePinchyToolNames(): ReadonlySet<string> {
+  if (!replaySafePinchyToolNames) {
+    const names = new Set<string>();
+    for (const id of KNOWN_PINCHY_PLUGINS) {
+      for (const [tool, meta] of Object.entries(MANIFESTS[id].toolMetadata ?? {})) {
+        if (meta.replaySafe === true && meta.sideEffecting !== true) names.add(tool);
+      }
+    }
+    replaySafePinchyToolNames = names;
+  }
+  return replaySafePinchyToolNames;
 }

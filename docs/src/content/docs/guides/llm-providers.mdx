@@ -73,11 +73,11 @@ The dropdown shows every model from every configured provider. Models are groupe
 
 The "default provider" is the one Pinchy reaches for when creating new agents. In the grid, the default tile carries a **star** in its top-right corner; every other configured tile — built-in or custom — carries a small check. The grid lists the default first, then the other configured providers, then the rest.
 
-The **very first** provider you configure — built-in or custom — automatically becomes the default. After that, adding more providers never changes the default: you switch it explicitly. To switch the default, click the tile you want, then click **Set as default** in its panel (shown whenever that provider is configured and isn't already the default). Existing agents keep their current model — only newly created agents pick up the new default.
+The **very first** provider you configure — built-in or custom — automatically becomes the default. After that, adding more providers never changes the default: you switch it explicitly. To switch the default, click the tile you want, then click **Set as default** in its panel (shown whenever that provider is configured and isn't already the default). Existing agents keep their current model — only newly created agents pick up the new default. If you've set a [default model for new agents](#set-a-default-model-for-new-agents), new agents start on that model whichever provider is the default.
 
 ## Which model Pinchy picks
 
-When you create an agent from a template, Pinchy doesn't ask you for a model. Each template says how much model it needs — **fast**, **balanced** or **reasoning** — and Pinchy picks that model from your default provider:
+When you create an agent from a template, Pinchy doesn't ask you for a model. Each template says how much model it needs — **fast**, **balanced** or **reasoning** — and Pinchy picks that model from your default provider, unless you've [set a default model for new agents](#set-a-default-model-for-new-agents):
 
 | Provider     | Fast                  | Balanced        | Reasoning       |
 | ------------ | --------------------- | --------------- | --------------- |
@@ -94,9 +94,41 @@ The model dropdown lists everything the provider serves, so a model released aft
 
 **Claude Opus 5, Opus 5.5, Sonnet 5.5 and Fable 5.1** are listed too, but disabled. They need a newer agent runtime than this Pinchy release ships, and their requests would be rejected — so the dropdown says so instead of letting a chat fail. Use Claude Sonnet 5 in the meantime; enabling them is tracked in [#1225](https://github.com/heypinchy/pinchy/issues/1225).
 
-**Claude Haiku 5.5** is selectable. The runtime this release ships doesn't know it yet, and if it were told that Haiku 5.5 can think, it would send a thinking budget the model rejects. So we never tell it that, and the runtime sends Haiku 5.5 no thinking setting at all. The model still thinks: Anthropic runs it with adaptive thinking at its default effort whenever a request leaves the setting out. Templates on the fast tier still start on Claude Haiku 4.5; pick Haiku 5.5 in an agent's settings if you want it.
+**Claude Haiku 5.5** is selectable. The runtime this release ships doesn't know it yet, and if it were told that Haiku 5.5 can think, it would send a thinking budget the model rejects. So we never tell it that, and the runtime sends Haiku 5.5 no thinking setting at all. The model still thinks: Anthropic runs it with adaptive thinking at its default effort whenever a request leaves the setting out. Templates on the fast tier still start on Claude Haiku 4.5; pick Haiku 5.5 in an agent's settings if you want it, or make it the [default model for new agents](#set-a-default-model-for-new-agents).
 
 Anthropic bills Haiku 5.5 by prompt length: $0.10 input / $0.50 output per million tokens while a request's prompt is 100,000 tokens or fewer, five times that above. The prompt includes the conversation history that is resent — cached or not — on every request, so a long conversation crosses that line routinely. The [Usage & Costs dashboard](/guides/usage-dashboard/) prices each turn at the rate its prompt size selects.
+
+## Set a default model for new agents
+
+If you want every new agent on the same model — a cheaper one for most of the work, say — pick it in **Settings → AI Provider → Default model for new agents**. From then on, every agent you create starts on that model: agents from a template, Custom Agents, agents created through the API, and the personal Smithers each new user gets. Existing agents keep the model they have; [change an agent's model](#change-an-agents-model) one by one if you want to move them too.
+
+The default replaces the template's **fast / balanced / reasoning** choice. It doesn't override what an agent can't do without: if a template needs a capability — vision for a document analyzer, say — and the [capability catalog](#model-capability-catalog) (for vision and tools on a local Ollama model: Ollama itself) says your default model lacks it, that agent gets Pinchy's usual pick instead. The same happens when the default can't be used at the moment an agent is created, for instance because you removed its provider. For agents you or the API create, the `agent.created` row in the [audit trail](/concepts/audit-trail/) records which model the agent got and, if your default was skipped, why. The settings card warns you when the saved default can't be used, so you can pick another one.
+
+Pinchy checks the model when you save it: it has to be in a configured provider's model list and able to run an agent's tool calls. Click **Use automatic choice** to go back to letting Pinchy pick per agent. Every change is recorded as a `config.changed` event with `action: default_agent_model_changed`.
+
+## When the provider refuses
+
+Anthropic's safety filters sometimes decline harmless questions, and the small models decline more often than the large ones. That makes a cheap everyday model hard to use for work like lab or medical questions: every refusal ends the turn. You can give such requests a second try on a stronger model, so a cheap model handles most of the traffic and the expensive one only steps in when it has to.
+
+Open **Settings → AI Provider** and pick a model under **When the provider refuses**. From then on, when a provider declines a chat request, Pinchy sends the same request once more to that model. The user sees the answer from the second model, not the refusal, and a note under it says which model wrote it and that the agent's own model declined. The note stays while the chat is open, also when you come back to the window; after a page reload, the audit trail is the record. If the second model declines too, the user sees that refusal.
+
+Pinchy only sends a request a second time when that is safe:
+
+- **Nothing was answered yet.** A refusal after part of an answer has already appeared stays a refusal.
+- **The agent only read so far.** The request is sent again only if the agent used no tools yet, or only Pinchy's read-only ones: reading docs and files, reading and searching email, searching the knowledge base, and looking up Odoo records. Any other tool, such as a web search, a memory tool, writing a draft or an Odoo record, keeps the refusal. We can't be sure those are safe to run twice.
+- **The user didn't press Stop.**
+- **The model can handle the request.** A request with an image only goes to a model that can see images.
+- **The request stays with the provider.** By default the second try only happens for agents on the same provider as the model you picked. When you have more than one provider set up, the card offers **Also use it for agents on other providers**. Turn it on only if requests may leave for that provider: for many organizations, where data goes is not a technical detail. If you later pick a model on another provider, the switch turns off again, so you decide again for the new provider.
+
+A provider stop for possible misalignment ("Chat stopped as a precaution") is never sent to another model. That stop is the provider's safeguard, and a second model would route around it.
+
+Every second try is recorded in the audit trail as `chat.refusal_fallback`, with the model it came from, the model it went to and the provider's refusal category. Both attempts show up on the [Usage & Costs dashboard](/guides/usage-dashboard/), each at its own model's price. A refusal costs little on its own, but you pay for the second model's answer at its rate.
+
+The second try covers chats in Pinchy's web app. Telegram messages and email automations are not retried yet.
+
+If you later remove the provider of the model you picked, or the model can no longer run agents, the card says so, and refused requests fail as before until you pick another model.
+
+To turn it off, click **Turn off** on the card. Pinchy then stops retrying, and refused requests fail as before.
 
 ## Remove a provider
 
@@ -238,6 +270,16 @@ When the provider returns a server error (HTTP 5xx) that Pinchy recognises as a 
 
 This avoids having to hunt through menus when a model goes down.
 
+### The provider declined to answer
+
+Sometimes the model provider refuses a request outright. Anthropic does this when its safety filters trigger, and they sometimes trigger on harmless questions, for example routine food-microbiology lab work. Pinchy then shows "The model provider declined to answer this request" instead of a generic failure. A refusal is the provider's decision: it is not an outage, your API key is fine, and sending the same message again will most likely be refused again.
+
+- **Rephrase the question.** Adding context about the legitimate purpose often helps.
+- **Use a different model.** Admins, and the owner of a personal agent, can pick one in the agent's settings (gear icon → **General → Model**). Everyone else on a shared agent can ask an administrator.
+- **Let refused requests get a second try.** Admins can set a model that a refused request is sent to once more (see [When the provider refuses](#when-the-provider-refuses)).
+
+Without that setting, Pinchy does not switch models for you. OpenClaw ends a refused run without retrying it and without moving on to the agent's fallback models. The audit trail records the event as `chat.agent_error` with `errorClass: provider_refusal`; filter on it to see how often your agents run into this.
+
 ### A model was removed from Pinchy's list
 
 When a provider stops serving a model, Pinchy removes it from the model list (most recently eight Ollama Cloud models, see [Upgrading](/guides/upgrading/#eight-ollama-cloud-models-are-gone)). An agent that still names a removed model keeps that setting:
@@ -245,7 +287,7 @@ When a provider stops serving a model, Pinchy removes it from the model list (mo
 - On a built-in provider (Anthropic, OpenAI, Google, Ollama Cloud, Ollama Local) that is still configured, the agent falls back to the provider's default model, so it keeps answering, but every message first costs a failed request to the removed model.
 - Without a fallback, for example on an OpenAI-compatible provider, every message fails with an error. If the provider's error says the model is retired or unknown, Pinchy says the model is no longer available. Otherwise you see the provider's own error with the model named, and for a server error the model-unavailable bubble described above.
 
-Either way, the agent's **Model** field marks the old model **(no longer available)**. To resolve it:
+Either way, the agent's **Model** field marks the old model **(no longer available)**. Admins and the owner of a personal agent can resolve it; everyone else on a shared agent is told to contact an administrator. To resolve it:
 
 1. Open the agent's settings (gear icon → **General → Model**), or click **Switch model →** if the error shows it.
 2. Select a replacement from the same provider. On Ollama Cloud, `kimi-k2.6` is a good like-for-like option.

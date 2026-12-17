@@ -1,4 +1,4 @@
-import type { ModelCapabilities } from "@/lib/model-capabilities/types";
+import type { ReportedModelCapabilities } from "@/lib/model-capabilities/types";
 import type { ModelCapabilityMap } from "@/hooks/use-model-capabilities";
 
 /**
@@ -16,7 +16,7 @@ import type { ModelCapabilityMap } from "@/hooks/use-model-capabilities";
 export function attachCapabilities<M extends { id: string }, P extends { models: M[] }>(
   providers: P[],
   capabilities: ModelCapabilityMap | undefined
-): Array<P & { models: Array<M & { capabilities?: ModelCapabilities }> }> {
+): Array<P & { models: Array<M & { capabilities?: ReportedModelCapabilities }> }> {
   return providers.map((provider) => ({
     ...provider,
     models: provider.models.map((model) => ({
