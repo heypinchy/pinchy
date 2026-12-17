@@ -7,6 +7,13 @@ import type {
 } from "openclaw-node";
 import { listAgentSessions } from "@/lib/chats/list-agent-sessions";
 import { chatWithDispatchRaceRetry } from "@/server/chat-dispatch-retry";
+import { chatWithRefusalFallback } from "@/server/chat-refusal-fallback";
+import {
+  loadRefusalFallbackConfig,
+  resolveRefusalFallback,
+} from "@/lib/model-resolver/refusal-fallback";
+import { requiredCapabilityForFile } from "@/lib/attachment-capability";
+import { validateAgentModel } from "@/lib/agent-model-validation";
 import { dispatchableAgentIds, waitForAgentInRuntime } from "@/server/agent-readiness";
 import type { WebSocket } from "ws";
 import {
@@ -651,6 +658,28 @@ export class ClientRouter {
         }
       }
 
+      // Where this turn goes once if the provider refuses it
+      // (chat-refusal-fallback.ts). Asked only after a refusal, against the
+      // model the turn actually ran on — an image turn may already be on a
+      // vision fallback. A saved model whose provider is gone, or that can no
+      // longer run agents, is skipped: the user then sees the refusal, not an
+      // unrelated model error.
+      const turnNeedsVision = chatAttachments.some(
+        (a) => requiredCapabilityForFile(a.mimeType ?? "") === "vision"
+      );
+      const resolveTurnRefusalFallback = async () => {
+        if (!turnModelRef) return null;
+        const decision = resolveRefusalFallback({
+          turnModel: turnModelRef,
+          config: await loadRefusalFallbackConfig(),
+          turnNeedsVision,
+          modelSupportsVision: isModelVisionCapable,
+        });
+        if (decision.kind !== "use") return null;
+        if (await validateAgentModel(`${decision.provider}/${decision.model}`)) return null;
+        return decision;
+      };
+
       if (chatAttachments.length > 0) {
         chatOptions.attachments = chatAttachments;
       }
@@ -760,13 +789,59 @@ export class ClientRouter {
       const thisTurn: { run?: ActiveRun } = {};
 
       const stream = chatWithDispatchRaceRetry(text, chatOptions as ChatOptions, {
-        chat: (m, o) => {
-          // Before the dispatch goes out: should this turn be stopped while
-          // OpenClaw prepares it, the follow-up must learn that OpenClaw turned
-          // it away — an answer the stopped stream no longer reads.
-          watchDispatchRejections(this.openclawClient);
-          return this.openclawClient.chat(m, o);
-        },
+        chat: (m, o) =>
+          chatWithRefusalFallback(m, o, {
+            chat: (m2, o2) => {
+              // Before the dispatch goes out: should this turn be stopped while
+              // OpenClaw prepares it, the follow-up must learn that OpenClaw turned
+              // it away — an answer the stopped stream no longer reads.
+              watchDispatchRejections(this.openclawClient);
+              return this.openclawClient.chat(m2, o2);
+            },
+            resolveFallback: resolveTurnRefusalFallback,
+            shouldStop: () => thisTurn.run?.abortedByUser === true,
+            // Governance: the turn went to a model other than the agent's. A
+            // CISO reads the switch here, and usage prices the second attempt
+            // at the fallback model's rate (per-turn model, usage-per-turn.ts).
+            // The swallowed refusal writes no `chat.agent_error`: this row is
+            // its record. Non-request (WS) context: record-on-failure.
+            onFallback: async ({ category, fallback }) => {
+              const entry = {
+                actorType: "user" as const,
+                actorId: this.userId,
+                eventType: "chat.refusal_fallback" as const,
+                resource: `agent:${message.agentId}`,
+                detail: {
+                  agent: { id: agent.id, name: agent.name },
+                  chatId: auditChatId(sessionKey),
+                  fromModel: turnModelRef,
+                  toModel: `${fallback.provider}/${fallback.model}`,
+                  reason: "provider_refusal",
+                  category,
+                },
+                outcome: "success" as const,
+              };
+              try {
+                await appendAuditLog(entry);
+              } catch (err) {
+                recordAuditFailure(err, entry);
+              }
+              // …and the user reads it in the chat: the answer that follows
+              // came from another model than the one this agent runs on. Sent
+              // before the second attempt, so it precedes the answer's chunks.
+              // Stopped during the audit write: the wrapper skips the second
+              // attempt, so there is no answer to label. The row stays; it
+              // records the decision, not an answer.
+              if (thisTurn.run?.abortedByUser) return;
+              this.broadcastForRun(sessionKey, clientWs, {
+                type: "model_switch",
+                messageId,
+                fromModel: turnModelRef,
+                toModel: entry.detail.toModel,
+                reason: "provider_refusal",
+              });
+            },
+          }),
         // Stopped (stop button or deactivation) while the dispatch race keeps
         // it pending: the session-only abort found nothing running, so the
         // retry must not dispatch it again.

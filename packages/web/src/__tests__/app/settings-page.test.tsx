@@ -95,6 +95,14 @@ vi.mock("@/components/knowledge-index-schedule-settings", () => ({
   ),
 }));
 
+vi.mock("@/components/refusal-fallback-settings", () => ({
+  RefusalFallbackSettings: ({ refreshKey }: { refreshKey?: number }) => (
+    <div data-testid="mock-refusal-fallback-settings" data-refresh-key={refreshKey}>
+      When the provider refuses
+    </div>
+  ),
+}));
+
 vi.mock("@/components/default-agent-model-settings", () => ({
   DefaultAgentModelSettings: (props: { providersVersion?: number }) => (
     <div
@@ -307,6 +315,15 @@ describe("Settings Page", () => {
       expect(await screen.findByTestId("mock-default-agent-model-settings")).toBeInTheDocument();
     });
 
+    it("puts the refusal fallback in the AI Provider tab", async () => {
+      setupAdminFetchMocks();
+      vi.mocked(useSearchParams).mockReturnValue(readonlySearchParams("tab=provider"));
+
+      render(<SettingsPage isAdmin={isCurrentTestAdmin} />);
+
+      expect(await screen.findByTestId("mock-refusal-fallback-settings")).toBeInTheDocument();
+    });
+
     it("should render AI Provider, Users, Context, and Profile tabs", async () => {
       setupAdminFetchMocks();
 
@@ -464,6 +481,29 @@ describe("Settings Page", () => {
         expect(card.dataset.providersVersion).toBe("1");
       });
     });
+  });
+
+  // A provider added or removed in the form changes what the refusal fallback
+  // card can say (is the saved model still usable, is there another provider
+  // to cross to), so it reads again.
+  it("has the refusal fallback card reload after the provider form saved", async () => {
+    setupAdminFetchMocks();
+
+    render(<SettingsPage isAdmin={isCurrentTestAdmin} />);
+    await waitFor(() => {
+      expect(screen.getByTestId("mock-provider-form")).toBeInTheDocument();
+    });
+    const before = screen
+      .getByTestId("mock-refusal-fallback-settings")
+      .getAttribute("data-refresh-key");
+
+    act(() => capturedProviderProps.onSuccess!());
+
+    await waitFor(() =>
+      expect(
+        screen.getByTestId("mock-refusal-fallback-settings").getAttribute("data-refresh-key")
+      ).not.toBe(before)
+    );
   });
 
   describe("enterprise activation", () => {
@@ -638,6 +678,7 @@ describe("Settings Page", () => {
 
       expect(screen.queryByTestId("mock-member-access-settings")).not.toBeInTheDocument();
       expect(screen.queryByTestId("mock-email-delivery-settings")).not.toBeInTheDocument();
+      expect(screen.queryByTestId("mock-refusal-fallback-settings")).not.toBeInTheDocument();
       expect(screen.queryByTestId("mock-default-agent-model-settings")).not.toBeInTheDocument();
     });
 

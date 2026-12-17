@@ -5,6 +5,9 @@
   "contracts": {
     "tools": ["knowledge_search"]
   },
+  "toolMetadata": {
+    "knowledge_search": { "replaySafe": true }
+  },
   "configSchema": {
     "type": "object",
     "additionalProperties": false,

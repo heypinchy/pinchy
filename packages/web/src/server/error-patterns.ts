@@ -91,6 +91,36 @@ export const PROVIDER_REFUSAL_PATTERN =
   /provider refused this request|unhandled stop reason: refusal|chat stopped as a precaution|stopped this request as a safety precaution|^anthropic refusal\b/i;
 
 /**
+ * The refusals that are OpenAI's deliberate misalignment stop: OpenClaw
+ * 2026.12.1's "Chat stopped as a precaution. Review the findings in chat before
+ * continuing.", its legacy "The provider stopped this request as a safety
+ * precaution (misalignment).", and a plain refusal text naming
+ * `category: misalignment`. A subset of PROVIDER_REFUSAL_PATTERN, which keeps
+ * matching them so users get the refusal message and hints. The refusal
+ * fallback excludes them: the stop is the provider's safeguard, and a second
+ * model would route around it.
+ */
+export const PROVIDER_MISALIGNMENT_PATTERN =
+  /chat stopped as a precaution|stopped this request as a safety precaution|\(category:\s*misalignment\s*\)/i;
+
+/**
+ * The note OpenClaw appends to a terminal error when the run may already have
+ * done something it cannot undo: "Note: some tool actions may have already been
+ * executed — please verify before retrying." (`POSSIBLE_TOOL_SIDE_EFFECTS_NOTE`,
+ * 2026.12.1). OpenClaw sets it when a tool ran that is not declared
+ * `replaySafe` (plugin manifest `toolMetadata`) or that mutates. The refusal
+ * fallback reads it as "do not send this turn again".
+ */
+export const POSSIBLE_TOOL_SIDE_EFFECTS_PATTERN =
+  /some tool actions may have already been executed/i;
+
+/** The category OpenClaw names in a refusal, e.g. `(category: bio)`. */
+export function providerRefusalCategory(text: string): string | null {
+  const match = /\(category:\s*([^)]+?)\s*\)/i.exec(text);
+  return match ? match[1] : null;
+}
+
+/**
  * OpenClaw's upstream schema/format rejection (verified on staging: Gemini 3
  * missing `thought_signature` on tool-call replay, issue #338 — fixed in
  * OpenClaw 2026.7.1; the dedicated user-facing UX classifier that issue

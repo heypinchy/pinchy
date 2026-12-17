@@ -8,6 +8,7 @@ import {
   PROVIDER_REFUSAL_MESSAGE,
   PROVIDER_REFUSAL_HINT_ADMIN,
   PROVIDER_REFUSAL_HINT_MEMBER,
+  PROVIDER_REFUSAL_HINT_OWNER,
   CONTEXT_OVERFLOW_HINT,
   CONTEXT_OVERFLOW_MESSAGE,
   MODEL_RETIRED_MESSAGE,
@@ -364,14 +365,15 @@ describe("provider refusal → honest 'the provider declined' message and a way 
     expect(PROVIDER_REFUSAL_HINT_MEMBER).toMatch(/administrator/i);
   });
 
-  it("tells an admin to rephrase or pick a different model in the agent's settings", () => {
+  it("tells an admin to rephrase, pick a different model, or set a refusal fallback", () => {
     expect(getErrorHint(refusal, "admin")).toBe(PROVIDER_REFUSAL_HINT_ADMIN);
     expect(PROVIDER_REFUSAL_HINT_ADMIN).toMatch(/different model/i);
+    // Where the org-wide refusal fallback lives (refusal-fallback-settings.tsx).
+    expect(PROVIDER_REFUSAL_HINT_ADMIN).toMatch(/Settings > AI Provider/);
   });
 
-  it("does not promise a fallback model: OpenClaw ends a refused run without failover", () => {
-    expect(PROVIDER_REFUSAL_HINT_ADMIN).not.toMatch(/fallback/i);
-    expect(PROVIDER_REFUSAL_HINT_MEMBER).not.toMatch(/fallback/i);
+  it("promises a member nothing automatic: only an admin can configure a fallback", () => {
+    expect(PROVIDER_REFUSAL_HINT_MEMBER).not.toMatch(/fallback|automatic/i);
   });
 });
 
@@ -381,7 +383,17 @@ describe("hints for someone who can change the agent's model without being an ad
   const retired = '410 "qwen3-vl:235b-instruct was retired at 2026-06-16 00:00:00 -0700 PDT"';
 
   it("points the owner of a personal agent at the agent settings for a refusal", () => {
-    expect(getErrorHint(refusal, "member", true)).toBe(PROVIDER_REFUSAL_HINT_ADMIN);
+    expect(getErrorHint(refusal, "member", true)).toBe(PROVIDER_REFUSAL_HINT_OWNER);
+    expect(PROVIDER_REFUSAL_HINT_OWNER).toMatch(/different model/i);
+  });
+
+  it("does not send the owner to the refusal fallback, which only an admin can set", () => {
+    // Settings > AI Provider is admin-only; an owner sent there finds nothing.
+    expect(PROVIDER_REFUSAL_HINT_OWNER).not.toMatch(/AI Provider|fallback|automatic/i);
+  });
+
+  it("still gives an admin the fallback lever on someone else's agent", () => {
+    expect(getErrorHint(refusal, "admin", true)).toBe(PROVIDER_REFUSAL_HINT_ADMIN);
   });
 
   it("points the owner of a personal agent at the agent settings for a retired model", () => {

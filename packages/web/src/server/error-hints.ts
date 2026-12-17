@@ -29,14 +29,20 @@ export const PROVIDER_REJECTED_GENERIC_MESSAGE =
 // The model provider declined to answer (Anthropic's "refusal" stop reason).
 // Honest about who decided: the provider, not Pinchy and not an outage — and it
 // can hit harmless prompts, so we say it may be a false alarm instead of
-// implying the question was improper. OpenClaw ends a refused run without retry
-// or failover, so the hints never promise an automatic fallback: they name what
-// the user can actually do (rephrase) and what an admin can do (another model).
+// implying the question was improper. A refusal reaches the user only when
+// Pinchy's refusal fallback (chat-refusal-fallback.ts) did not or could not take
+// the turn — none configured, another provider without the admin's consent, the
+// fallback refused too — so no hint promises anything automatic. Each names the
+// levers its reader has: a member can rephrase or ask; the owner of a personal
+// agent can also pick another model; an admin can also set the org-wide
+// fallback, which lives in the admin-only provider settings.
 export const PROVIDER_REFUSAL_MESSAGE =
   "The model provider declined to answer this request. Its safety filters sometimes trigger on harmless questions.";
 export const PROVIDER_REFUSAL_HINT_MEMBER =
   "Try rephrasing your question, or ask your administrator to use a different model for this agent.";
 export const PROVIDER_REFUSAL_HINT_ADMIN =
+  "Try rephrasing the question, choose a different model for this agent, or set a model to retry refused requests with in Settings > AI Provider.";
+export const PROVIDER_REFUSAL_HINT_OWNER =
   "Try rephrasing the question, or choose a different model for this agent in its settings.";
 
 // A retired model can't be retried as-is — an admin needs to pick a different
@@ -78,7 +84,8 @@ export const CONTEXT_OVERFLOW_MESSAGE =
  * always, and the owner of a personal agent too (`canWriteAgent`). It decides
  * the hints that send someone to the agent settings (a refusal, a retired
  * model); the provider-account hints stay admin-only because the provider
- * settings are. Callers that don't know default to the role.
+ * settings are, and so does the refusal fallback. Callers that don't know
+ * default to the role.
  */
 export function getErrorHint(
   errorText: string,
@@ -86,7 +93,8 @@ export function getErrorHint(
   canEditAgent: boolean = userRole === "admin"
 ): string | null {
   if (PROVIDER_REFUSAL_PATTERN.test(errorText)) {
-    return canEditAgent ? PROVIDER_REFUSAL_HINT_ADMIN : PROVIDER_REFUSAL_HINT_MEMBER;
+    if (userRole === "admin") return PROVIDER_REFUSAL_HINT_ADMIN;
+    return canEditAgent ? PROVIDER_REFUSAL_HINT_OWNER : PROVIDER_REFUSAL_HINT_MEMBER;
   }
 
   // Retirement first, same reasoning as context-overflow: specific, and must

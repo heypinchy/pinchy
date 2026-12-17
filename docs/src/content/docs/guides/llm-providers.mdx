@@ -106,6 +106,30 @@ The default replaces the template's **fast / balanced / reasoning** choice. It d
 
 Pinchy checks the model when you save it: it has to be in a configured provider's model list and able to run an agent's tool calls. Click **Use automatic choice** to go back to letting Pinchy pick per agent. Every change is recorded as a `config.changed` event with `action: default_agent_model_changed`.
 
+## When the provider refuses
+
+Anthropic's safety filters sometimes decline harmless questions, and the small models decline more often than the large ones. That makes a cheap everyday model hard to use for work like lab or medical questions: every refusal ends the turn. You can give such requests a second try on a stronger model, so a cheap model handles most of the traffic and the expensive one only steps in when it has to.
+
+Open **Settings → AI Provider** and pick a model under **When the provider refuses**. From then on, when a provider declines a chat request, Pinchy sends the same request once more to that model. The user sees the answer from the second model, not the refusal, and a note under it says which model wrote it and that the agent's own model declined. The note stays while the chat is open, also when you come back to the window; after a page reload, the audit trail is the record. If the second model declines too, the user sees that refusal.
+
+Pinchy only sends a request a second time when that is safe:
+
+- **Nothing was answered yet.** A refusal after part of an answer has already appeared stays a refusal.
+- **The agent only read so far.** The request is sent again only if the agent used no tools yet, or only Pinchy's read-only ones: reading docs and files, reading and searching email, searching the knowledge base, and looking up Odoo records. Any other tool, such as a web search, a memory tool, writing a draft or an Odoo record, keeps the refusal. We can't be sure those are safe to run twice.
+- **The user didn't press Stop.**
+- **The model can handle the request.** A request with an image only goes to a model that can see images.
+- **The request stays with the provider.** By default the second try only happens for agents on the same provider as the model you picked. When you have more than one provider set up, the card offers **Also use it for agents on other providers**. Turn it on only if requests may leave for that provider: for many organizations, where data goes is not a technical detail. If you later pick a model on another provider, the switch turns off again, so you decide again for the new provider.
+
+A provider stop for possible misalignment ("Chat stopped as a precaution") is never sent to another model. That stop is the provider's safeguard, and a second model would route around it.
+
+Every second try is recorded in the audit trail as `chat.refusal_fallback`, with the model it came from, the model it went to and the provider's refusal category. Both attempts show up on the [Usage & Costs dashboard](/guides/usage-dashboard/), each at its own model's price. A refusal costs little on its own, but you pay for the second model's answer at its rate.
+
+The second try covers chats in Pinchy's web app. Telegram messages and email automations are not retried yet.
+
+If you later remove the provider of the model you picked, or the model can no longer run agents, the card says so, and refused requests fail as before until you pick another model.
+
+To turn it off, click **Turn off** on the card. Pinchy then stops retrying, and refused requests fail as before.
+
 ## Remove a provider
 
 1. Go to **Settings → AI Provider**
@@ -252,8 +276,9 @@ Sometimes the model provider refuses a request outright. Anthropic does this whe
 
 - **Rephrase the question.** Adding context about the legitimate purpose often helps.
 - **Use a different model.** Admins, and the owner of a personal agent, can pick one in the agent's settings (gear icon → **General → Model**). Everyone else on a shared agent can ask an administrator.
+- **Let refused requests get a second try.** Admins can set a model that a refused request is sent to once more (see [When the provider refuses](#when-the-provider-refuses)).
 
-Pinchy does not switch models for you. OpenClaw ends a refused run without retrying it and without moving on to a fallback model, so a configured fallback does not help here. The audit trail records the event as `chat.agent_error` with `errorClass: provider_refusal`; filter on it to see how often your agents run into this.
+Without that setting, Pinchy does not switch models for you. OpenClaw ends a refused run without retrying it and without moving on to the agent's fallback models. The audit trail records the event as `chat.agent_error` with `errorClass: provider_refusal`; filter on it to see how often your agents run into this.
 
 ### A model was removed from Pinchy's list
 

@@ -76,6 +76,8 @@ import { useRouter } from "next/navigation";
 import { toast } from "sonner";
 import { canOfferInstructionHandoff, stashInstructionDraft } from "@/lib/instruction-handoff";
 import { KnowledgeFirstIndexNotice } from "@/components/chat/knowledge-first-index-notice";
+import { AnsweredByNote } from "@/components/chat/answered-by-note";
+import type { AnsweredBy } from "@/hooks/mark-answered-by";
 
 function formatTimestamp(iso: string): string {
   const date = new Date(iso);
@@ -713,6 +715,9 @@ export const AssistantMessage: FC = () => {
       "partial_stream_failure"
   );
   const isLast = useAuiState(({ message: s }) => s.isLast);
+  const answeredBy = useAuiState(
+    ({ message: s }) => s.metadata?.custom?.answeredBy as AnsweredBy | undefined
+  );
   // What the error frame claimed about tool use. Provisional: the flag is
   // derived from an audit row that OpenClaw's unawaited `after_tool_call` hook
   // may not have written yet (#1013), so `false` here means "not proven", not
@@ -749,6 +754,8 @@ export const AssistantMessage: FC = () => {
       <div className="aui-assistant-message-content wrap-break-word px-2 text-foreground leading-relaxed">
         <AssistantErrorOrContent actionSlot={hasError ? retryButton : null} />
       </div>
+
+      {answeredBy && !hasError && <AnsweredByNote answeredBy={answeredBy} />}
 
       {showRetry && !hasError && <div className="mt-2 flex justify-end px-2">{retryButton}</div>}
 

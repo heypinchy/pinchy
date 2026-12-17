@@ -188,6 +188,12 @@ export function classifyAgentError(errorText: string): AgentErrorClass {
   // most-specific-first. See `matchesRetirement` for the token set and the
   // note that a fully collapsed "LLM request failed." carries no token and so
   // correctly stays `unknown`.
+  // A refusal is the provider's deliberate answer, not an outage: classified
+  // before the availability/config families so no stray token in its text can
+  // pull it into one of them.
+  if (PROVIDER_REFUSAL_PATTERN.test(errorText)) {
+    return "provider_refusal";
+  }
   if (matchesRetirement(errorText)) {
     return "model_retired";
   }

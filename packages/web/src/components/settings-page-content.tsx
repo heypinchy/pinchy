@@ -25,6 +25,7 @@ import { TimezoneSettings } from "@/components/timezone-settings";
 import { KnowledgeIndexScheduleSettings } from "@/components/knowledge-index-schedule-settings";
 import { MemberAccessSettings } from "@/components/member-access-settings";
 import { EmailDeliverySettings } from "@/components/email-delivery-settings";
+import { RefusalFallbackSettings } from "@/components/refusal-fallback-settings";
 import { SecretsProvenanceCard } from "@/components/secrets-provenance-card";
 import { SettingsSupport } from "@/components/settings-support";
 import { useIntegrationHealth } from "@/hooks/use-integration-health";
@@ -138,7 +139,8 @@ export function SettingsPageContent({
   // the times it shows in that zone.
   const [timezoneVersion, setTimezoneVersion] = useState(0);
   // Bumped on every provider add/change/remove so the cards that list models
-  // reload in place (the provider tab stays mounted).
+  // reload in place (the provider tab stays mounted): the default model for
+  // new agents and the refusal fallback.
   const [providersVersion, setProvidersVersion] = useState(0);
 
   const [providerDirty, setProviderDirty] = useState(false);
@@ -367,6 +369,7 @@ export function SettingsPageContent({
                     </CardContent>
                   </Card>
                   <DefaultAgentModelSettings providersVersion={providersVersion} />
+                  <RefusalFallbackSettings refreshKey={providersVersion} />
                 </div>
               </TabsContent>
             )}

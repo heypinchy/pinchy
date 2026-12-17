@@ -168,6 +168,17 @@ vi.mock("@/db/schema", () => ({
   },
 }));
 
+const mockLoadRefusalFallbackConfig = vi.fn();
+vi.mock("@/lib/model-resolver/refusal-fallback", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/model-resolver/refusal-fallback")>()),
+  loadRefusalFallbackConfig: () => mockLoadRefusalFallbackConfig(),
+}));
+
+const mockValidateAgentModel = vi.fn();
+vi.mock("@/lib/agent-model-validation", () => ({
+  validateAgentModel: (model: string) => mockValidateAgentModel(model),
+}));
+
 vi.mock("@/lib/model-vision", () => ({
   isModelVisionCapable: (...args: unknown[]) => mockIsModelVisionCapable(...args),
 }));
@@ -294,6 +305,9 @@ describe("ClientRouter", () => {
   beforeEach(() => {
     vi.clearAllMocks();
     mockAgentRanToolSince.mockResolvedValue(false);
+    // Default: no refusal fallback configured.
+    mockLoadRefusalFallbackConfig.mockResolvedValue({ model: null, allowCrossProvider: false });
+    mockValidateAgentModel.mockResolvedValue(null);
     sessionCache = new SessionCache();
     // Default: session exists and cache is fresh (equivalent to runtimeActivated: true)
     sessionCache.refresh([{ key: "agent:agent-1:direct:user-1" }]);
@@ -5567,6 +5581,224 @@ describe("ClientRouter", () => {
       );
 
       consoleSpy.mockRestore();
+    });
+  });
+
+  describe("refusal fallback (provider declined the turn)", () => {
+    const REFUSAL =
+      "The provider refused this request (category: bio). Revise the request and try again.";
+
+    // Queue exactly the attempts a test consumes: an unused
+    // mockImplementationOnce survives vi.clearAllMocks and leaks into the next
+    // test.
+    function refused() {
+      mockChat.mockImplementationOnce(() =>
+        (async function* () {
+          yield { type: "error" as const, text: REFUSAL, runId: "run-1" };
+          yield { type: "done" as const, text: "", runId: "run-1" };
+        })()
+      );
+    }
+
+    function refusedThenAnswered() {
+      refused();
+      mockChat.mockImplementationOnce(() =>
+        (async function* () {
+          yield { type: "text" as const, text: "Listeria grows at 4 °C.", runId: "run-2" };
+          yield { type: "done" as const, text: "", runId: "run-2" };
+        })()
+      );
+    }
+
+    beforeEach(() => {
+      mockFindFirst.mockResolvedValue({ ...defaultAgent, model: "anthropic/claude-haiku-5-5" });
+      vi.spyOn(console, "error").mockImplementation(() => {});
+    });
+
+    it("sends a refused turn once more to the configured same-provider model and audits the switch", async () => {
+      mockLoadRefusalFallbackConfig.mockResolvedValue({
+        model: "anthropic/claude-sonnet-5",
+        allowCrossProvider: false,
+      });
+      refusedThenAnswered();
+      const clientWs = createMockClientWs();
+
+      await router.handleMessage(clientWs as any, {
+        type: "message",
+        content: "Does listeria grow in the fridge?",
+        agentId: "agent-1",
+      });
+
+      expect(mockChat).toHaveBeenCalledTimes(2);
+      expect(mockChat.mock.calls[1][1]).toMatchObject({
+        provider: "anthropic",
+        model: "claude-sonnet-5",
+      });
+
+      const events = mockAppendAuditLog.mock.calls.map((c) => c[0]);
+      const fallback = events.find((e) => e.eventType === "chat.refusal_fallback");
+      expect(fallback).toMatchObject({
+        actorType: "user",
+        resource: "agent:agent-1",
+        outcome: "success",
+        detail: {
+          agent: { id: "agent-1", name: "Smithers" },
+          fromModel: "anthropic/claude-haiku-5-5",
+          toModel: "anthropic/claude-sonnet-5",
+          reason: "provider_refusal",
+          category: "bio",
+        },
+      });
+      // #824: no raw users.id in the verbatim detail (the session key embeds it).
+      expect(JSON.stringify(fallback.detail)).not.toContain("user-1");
+      // The refusal was handled, not surfaced: no failure row, no error frame.
+      expect(events.some((e) => e.eventType === "chat.agent_error")).toBe(false);
+      const sent = clientWs.sent.map((s: string) => JSON.parse(s));
+      expect(sent.some((m: { type: string }) => m.type === "error")).toBe(false);
+      expect(
+        sent.some(
+          (m: { type: string; content?: string }) =>
+            m.type === "chunk" && m.content?.includes("Listeria grows")
+        )
+      ).toBe(true);
+    });
+
+    it("tells the chat, before the answer, which model answered instead", async () => {
+      mockLoadRefusalFallbackConfig.mockResolvedValue({
+        model: "anthropic/claude-sonnet-5",
+        allowCrossProvider: false,
+      });
+      refusedThenAnswered();
+      const clientWs = createMockClientWs();
+
+      await router.handleMessage(clientWs as any, {
+        type: "message",
+        content: "Does listeria grow in the fridge?",
+        agentId: "agent-1",
+      });
+
+      const sent = clientWs.sent.map((s: string) => JSON.parse(s));
+      const switchIdx = sent.findIndex((m: { type: string }) => m.type === "model_switch");
+      const chunkIdx = sent.findIndex((m: { type: string }) => m.type === "chunk");
+      expect(sent[switchIdx]).toMatchObject({
+        type: "model_switch",
+        messageId: sent[chunkIdx].messageId,
+        fromModel: "anthropic/claude-haiku-5-5",
+        toModel: "anthropic/claude-sonnet-5",
+        reason: "provider_refusal",
+      });
+      expect(switchIdx).toBeLessThan(chunkIdx);
+    });
+
+    // Stop pressed while the switch is being recorded: the second attempt never
+    // runs (the wrapper reads Stop again), so the chat must not be told that
+    // another model answered. The audit row may stay; it records the decision.
+    it("tells the chat nothing about a switch the user stopped while it was recorded", async () => {
+      mockLoadRefusalFallbackConfig.mockResolvedValue({
+        model: "anthropic/claude-sonnet-5",
+        allowCrossProvider: false,
+      });
+      refused();
+      Object.assign(mockOpenClawClient, {
+        chatAbort: vi.fn().mockResolvedValue({ ok: true, aborted: true }),
+      });
+      const clientWs = createMockClientWs();
+      mockAppendAuditLog.mockImplementation(async (entry: { eventType: string }) => {
+        if (entry.eventType === "chat.refusal_fallback") {
+          await router.handleMessage(clientWs as any, { type: "abort", agentId: "agent-1" });
+        }
+      });
+
+      try {
+        await router.handleMessage(clientWs as any, {
+          type: "message",
+          content: "Does listeria grow in the fridge?",
+          agentId: "agent-1",
+        });
+      } finally {
+        // vi.clearAllMocks keeps implementations: put the default back.
+        mockAppendAuditLog.mockResolvedValue(undefined);
+      }
+
+      expect(mockChat).toHaveBeenCalledTimes(1);
+      const sent = clientWs.sent.map((s: string) => JSON.parse(s));
+      expect(sent.some((m: { type: string }) => m.type === "model_switch")).toBe(false);
+    });
+
+    it("keeps a refused turn on its provider when the fallback is elsewhere and crossing is not allowed", async () => {
+      mockLoadRefusalFallbackConfig.mockResolvedValue({
+        model: "openai/gpt-5",
+        allowCrossProvider: false,
+      });
+      refused();
+
+      await router.handleMessage(createMockClientWs() as any, {
+        type: "message",
+        content: "Hi",
+        agentId: "agent-1",
+      });
+
+      expect(mockChat).toHaveBeenCalledTimes(1);
+      const events = mockAppendAuditLog.mock.calls.map((c) => c[0]);
+      expect(events.some((e) => e.eventType === "chat.refusal_fallback")).toBe(false);
+      expect(events.find((e) => e.eventType === "chat.agent_error")?.detail.errorClass).toBe(
+        "provider_refusal"
+      );
+    });
+
+    it("passes the refusal through when the fallback model can no longer be used", async () => {
+      mockLoadRefusalFallbackConfig.mockResolvedValue({
+        model: "anthropic/claude-sonnet-5",
+        allowCrossProvider: false,
+      });
+      mockValidateAgentModel.mockResolvedValue(
+        "Model anthropic/claude-sonnet-5 is not available — its provider is not configured"
+      );
+      refused();
+
+      await router.handleMessage(createMockClientWs() as any, {
+        type: "message",
+        content: "Hi",
+        agentId: "agent-1",
+      });
+
+      expect(mockValidateAgentModel).toHaveBeenCalledWith("anthropic/claude-sonnet-5");
+      expect(mockChat).toHaveBeenCalledTimes(1);
+      const events = mockAppendAuditLog.mock.calls.map((c) => c[0]);
+      expect(events.some((e) => e.eventType === "chat.refusal_fallback")).toBe(false);
+      expect(events.find((e) => e.eventType === "chat.agent_error")?.detail.errorClass).toBe(
+        "provider_refusal"
+      );
+    });
+
+    it("reads the fallback setting only when a turn is refused", async () => {
+      mockChat.mockImplementationOnce(() =>
+        (async function* () {
+          yield { type: "text" as const, text: "Hello", runId: "run-1" };
+          yield { type: "done" as const, text: "", runId: "run-1" };
+        })()
+      );
+
+      await router.handleMessage(createMockClientWs() as any, {
+        type: "message",
+        content: "Hi",
+        agentId: "agent-1",
+      });
+
+      expect(mockLoadRefusalFallbackConfig).not.toHaveBeenCalled();
+      expect(mockValidateAgentModel).not.toHaveBeenCalled();
+    });
+
+    it("does nothing extra when no fallback is configured", async () => {
+      refused();
+
+      await router.handleMessage(createMockClientWs() as any, {
+        type: "message",
+        content: "Hi",
+        agentId: "agent-1",
+      });
+
+      expect(mockChat).toHaveBeenCalledTimes(1);
     });
   });
 
