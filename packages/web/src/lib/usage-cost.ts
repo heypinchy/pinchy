@@ -47,6 +47,19 @@ export function estimateTurnCostUsd(
   pricing: ModelPricing,
   promptTokens?: number | null
 ): string {
+  return turnCostUsd(tokens, pricing, promptTokens).toFixed(6);
+}
+
+/**
+ * The same price, unrounded. For a caller that adds up many requests into one
+ * row: rounding each to six decimals first drifts by up to half a micro-dollar
+ * per request, which across thousands of pages is not nothing.
+ */
+export function turnCostUsd(
+  tokens: TokenClasses,
+  pricing: ModelPricing,
+  promptTokens?: number | null
+): number {
   const tier =
     pricing.tieredPricing && promptTokens != null
       ? tierFor(pricing.tieredPricing, promptTokens)
@@ -62,11 +75,11 @@ export function estimateTurnCostUsd(
     cacheRead: pricing.input * 0.1,
     cacheWrite: pricing.input * 1.25,
   };
-  const cost =
+  return (
     (tokens.inputTokens * rates.input +
       tokens.outputTokens * rates.output +
       tokens.cacheReadTokens * rates.cacheRead +
       tokens.cacheWriteTokens * rates.cacheWrite) /
-    1_000_000;
-  return cost.toFixed(6);
+    1_000_000
+  );
 }

@@ -261,6 +261,10 @@ This release moves the OpenClaw runtime from 2026.9.2 to 2026.12.1. Pinchy moves
 
 We also switch off tool search, code mode, external command-line agents and notifications for newly created sessions, so the update doesn't change what your agents may do. See [Agent Permissions](/concepts/agent-permissions/#how-permissions-reach-openclaw).
 
+#### Reading scanned pages now has a cost, and counts toward budgets
+
+The OCR that runs while a knowledge base is indexed, and the vision calls plugins make to read scanned attachments, used to be recorded without a cost. They now carry one, priced from the same table as chat, so they add to the [Usage & Costs](/guides/usage-dashboard/) totals and count toward [budgets](/guides/cost-governance/). Indexing has its own **Indexing / OCR** card; earlier indexing lines move there from **System**, still without a cost. Lines recorded before the upgrade keep no cost.
+
 #### A failed chat-history migration is run with a different command
 
 If the first start of the `openclaw` container after the v0.11.0 upgrade ended with `[state-migration] FAILED` and you run the migration by hand, use this command instead of the `openclaw doctor --fix --non-interactive` one the v0.11.0 notes show:

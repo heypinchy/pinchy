@@ -85,7 +85,8 @@ export interface BuiltinModelDefinition extends OpenClawModelDefinition {
 // output cap.
 //
 // Anthropic prices: platform.claude.com/docs/en/about-claude/pricing, read
-// 2026-10-16 (Haiku 5.5 on 2026-11-04) — input / output / cache hits /
+// 2026-10-16 (Haiku 5.5 on 2026-11-04; Sonnet 5 and Haiku 5.5 re-checked
+// 2026-12-17, unchanged) — input / output / cache hits /
 // 5-minute cache writes. Haiku 5.5 has two rate cards, chosen per request by
 // prompt length with cache reads and writes counted: up to 100,000 tokens, and
 // five times that above. Its flat cost is the short card; `tieredPricing`

@@ -156,8 +156,10 @@ describe("GET /api/usage/export", () => {
     const csv = await response.text();
     const lines = csv.split("\n");
     expect(lines[0]).toBe(
-      "timestamp,userId,agentId,agentName,model,inputTokens,outputTokens,cacheReadTokens,cacheWriteTokens,estimatedCostUsd"
+      "timestamp,userId,agentId,agentName,model,inputTokens,outputTokens,cacheReadTokens,cacheWriteTokens,estimatedCostUsd,sessionKey"
     );
+    // The session key is what tells indexing OCR (kb-index:…) from chat.
+    expect(lines[1]).toContain("agent:a1:user-u1");
     // Verify data rows exist
     expect(lines).toHaveLength(3); // header + 2 records
     // Verify first data row contains expected values

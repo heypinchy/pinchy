@@ -272,6 +272,12 @@ describe("GET /api/usage/summary", () => {
           outputTokens: "300",
           cost: "0.015000",
         },
+        {
+          source: "indexing",
+          inputTokens: "6000000",
+          outputTokens: "90000",
+          cost: "29.500000",
+        },
       ]);
 
       const request = new NextRequest("http://localhost:7777/api/usage/summary");
@@ -300,6 +306,13 @@ describe("GET /api/usage/summary", () => {
           cacheReadTokens: "0",
           cacheWriteTokens: "0",
           cost: "0.015000",
+        },
+        indexing: {
+          inputTokens: "6000000",
+          outputTokens: "90000",
+          cacheReadTokens: "0",
+          cacheWriteTokens: "0",
+          cost: "29.500000",
         },
       });
     });
@@ -367,6 +380,13 @@ describe("GET /api/usage/summary", () => {
           cost: null,
         },
         plugin: {
+          inputTokens: "0",
+          outputTokens: "0",
+          cacheReadTokens: "0",
+          cacheWriteTokens: "0",
+          cost: null,
+        },
+        indexing: {
           inputTokens: "0",
           outputTokens: "0",
           cacheReadTokens: "0",
