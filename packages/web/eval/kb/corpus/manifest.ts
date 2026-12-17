@@ -484,6 +484,20 @@ export const KB_EVAL_CORPUS: CorpusDoc[] = [
       },
     ],
   },
+  // The selection guide names both compounds in one sentence and gives no
+  // figures, so a question comparing the two finds it before either data
+  // sheet: the answer is in the sheets, one code each.
+  {
+    sourcePath: "/data/suppliers/kestrel-seals/compound-selection-guide.md",
+    file: "suppliers/kestrel-seals/compound-selection-guide.md",
+    chunks: [
+      {
+        id: "suppliers/kestrel-seals/compound-selection-guide#c1",
+        page: 1,
+        text: "For mineral oils, diesel and other fuels choose compound KS-4410-C; for hot water, steam and cleaning media choose KS-4420-B. Both compounds are available as O-rings from 5 to 400 millimetres inner diameter and as moulded profiles on request.",
+      },
+    ],
+  },
   {
     sourcePath: "/data/suppliers/kestrel-seals/KS-4410-C/declaration-of-conformity.md",
     file: "suppliers/kestrel-seals/KS-4410-C/declaration-of-conformity.md",

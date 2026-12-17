@@ -333,7 +333,8 @@ async function planQueryTerms(
  * a chunk over the cutoff, found through the GIN indexes on `tsv` and on the
  * path; every planned term then adds its weight to the candidates that
  * contain it. Chunks below LEXICAL_RELATIVE_CUTOFF × the best score are left
- * out. Ties share a rank, so two equally good matches fuse to the same score.
+ * out, unless they name exactly one of the question's codes and reach that
+ * fraction of the best chunk naming that code alone. Ties share a rank, so two equally good matches fuse to the same score.
  *
  * When more chunks tie than candidateK admits, the ones nearest the query
  * vector get in. Ties are common: every chunk under a folder named after the
@@ -347,12 +348,18 @@ function lexicalArm(
   queryVectorLiteral: string
 ): SQL {
   const termsJson = JSON.stringify(
-    terms.map((t) => ({ lex: t.lexeme, idf: t.idf, gen: t.generatesCandidates }))
+    terms.map((t) => ({
+      lex: t.lexeme,
+      idf: t.idf,
+      gen: t.generatesCandidates,
+      code: t.isCode,
+    }))
   );
   return sql`
     WITH lexical_terms AS (
-      SELECT t.idf, t.gen, ${lexemeQuery(sql`t.lex`)} AS tq
-      FROM jsonb_to_recordset(${termsJson}::jsonb) AS t(lex text, idf float8, gen boolean)
+      SELECT t.lex, t.idf, t.gen, t.code, ${lexemeQuery(sql`t.lex`)} AS tq
+      FROM jsonb_to_recordset(${termsJson}::jsonb)
+        AS t(lex text, idf float8, gen boolean, code boolean)
     ),
     candidate_query AS (
       SELECT string_agg('(' || tq::text || ')', ' | ')::tsquery AS tq
@@ -368,14 +375,22 @@ function lexicalArm(
     ),
     scored AS (
       SELECT ca.chunk_id, ca.dist,
-             SUM(CASE WHEN ca.tsv @@ lt.tq OR ca.path_tsv @@ lt.tq THEN lt.idf ELSE 0 END) AS score
+             SUM(CASE WHEN ca.tsv @@ lt.tq OR ca.path_tsv @@ lt.tq THEN lt.idf ELSE 0 END) AS score,
+             array_agg(lt.lex ORDER BY lt.lex)
+               FILTER (WHERE lt.code AND (ca.tsv @@ lt.tq OR ca.path_tsv @@ lt.tq)) AS codes
       FROM candidates ca
       CROSS JOIN lexical_terms lt
       GROUP BY ca.chunk_id, ca.dist
     )
     SELECT chunk_id, RANK() OVER (ORDER BY score DESC) AS rank
-    FROM (SELECT chunk_id, dist, score, max(score) OVER () AS best FROM scored) s
+    FROM (
+      SELECT chunk_id, dist, score, codes,
+             max(score) OVER () AS best,
+             max(score) OVER (PARTITION BY codes) AS best_same_codes
+      FROM scored
+    ) s
     WHERE score >= ${LEXICAL_RELATIVE_CUTOFF}::float8 * best
+       OR (cardinality(codes) = 1 AND score >= ${LEXICAL_RELATIVE_CUTOFF}::float8 * best_same_codes)
     ORDER BY score DESC, dist, chunk_id
     LIMIT ${candidateK}
   `;

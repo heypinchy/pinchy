@@ -32,6 +32,13 @@ export const LEXICAL_COMMON_TERM_DF = 2000;
  * lexical rank 2, 3, … and, fused with any vector rank, outrank the semantic
  * arm's best answer. 0.7 measured best on the KB eval gold set; anything from
  * 0.5 to 0.9 beat the old AND query.
+ *
+ * A question naming several codes is measured once per code: a chunk naming
+ * one of them only has to reach this fraction of the best chunk naming that
+ * code alone. Against the overview that names them all, each code's own data
+ * sheet would look like a partial match and fall out. A cutoff against the
+ * rarest term's weight instead kept the sheets but also every chunk matching
+ * some of the words, and lost more on the KB eval than it gained.
  */
 export const LEXICAL_RELATIVE_CUTOFF = 0.7;
 
@@ -52,6 +59,13 @@ export interface PlannedLexicalTerm {
    * its weight to a chunk that some other term brought in.
    */
   generatesCandidates: boolean;
+  /**
+   * Whether the term is a code: it generates candidates and has a digit in it
+   * (`-4410` from KS-4410-C, `1.4404`, `h-77812`). Each code of a question
+   * gets its own cutoff (see {@link LEXICAL_RELATIVE_CUTOFF}). A number too
+   * common to generate candidates is not one.
+   */
+  isCode: boolean;
 }
 
 /**
@@ -83,5 +97,8 @@ export function planLexicalTerms(terms: LexicalTermFrequency[], n: number): Plan
     tail.add(t.lexeme);
   }
 
-  return weighted.map((t) => ({ ...t, generatesCandidates: !tail.has(t.lexeme) }));
+  return weighted.map((t) => {
+    const generatesCandidates = !tail.has(t.lexeme);
+    return { ...t, generatesCandidates, isCode: generatesCandidates && /[0-9]/.test(t.lexeme) };
+  });
 }

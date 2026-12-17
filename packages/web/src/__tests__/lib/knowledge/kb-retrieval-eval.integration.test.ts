@@ -54,9 +54,9 @@ const ORG_ID = "org-kb-eval";
  * tolerates normal noise (e.g. an HNSW `ef_search` tweak nudging candidate
  * order by one rank).
  *
- * Observed aggregate (n=42): recallAt10 = 1.0, mrr = 0.9365, ndcgAt10 = 0.9481.
+ * Observed aggregate (n=43): recallAt10 = 1.0, mrr = 0.9205, ndcgAt10 = 0.9371.
  *
- * Observed per-axis (n=4 each, identifier n=10):
+ * Observed per-axis (n=4 each, identifier n=11):
  *   happy         recall 1.0  mrr 1.0    ndcg 1.0
  *   path-citation recall 1.0  mrr 0.875  ndcg 0.9077
  *   dedup         recall 1.0  mrr 1.0    ndcg 0.9492
@@ -65,10 +65,10 @@ const ORG_ID = "org-kb-eval";
  *   cross-lingual recall 1.0  mrr 0.75   ndcg 0.8155
  *   freshness     recall 1.0  mrr 1.0    ndcg 1.0
  *   crowding      recall 1.0  mrr 1.0    ndcg 1.0
- *   identifier    recall 1.0  mrr 0.8833 ndcg 0.9131
+ *   identifier    recall 1.0  mrr 0.8258 ndcg 0.8732
  *
  * Before the lexical arm weighed rare terms and searched file paths, the same
- * set scored mrr 0.9008 / ndcg 0.9254, with identifier at mrr 0.7833 and
+ * set scored mrr 0.8865 / ndcg 0.9155, with identifier at mrr 0.7381 and
  * path-citation at 0.75: a long question naming a product code matched no
  * chunk lexically (every word had to appear in one chunk), and a code that
  * only names the file was invisible to it.
@@ -79,9 +79,11 @@ const ORG_ID = "org-kb-eval";
  * relevant chunk is always recalled, just not always ranked strictly first (the
  * same policy in the other language edges into rank 1). Expected on that axis,
  * not a correctness bug: recall is perfect, so nothing relevant is ever missed,
- * only sometimes out-ranked. The one identifier query below rank 2 is German
- * ("Konformitätserklärung") over an English declaration: the code finds the
- * product, the vector arm has to find the document type.
+ * only sometimes out-ranked. The identifier queries below rank 2 name a code
+ * and a document type in another language ("Konformitätserklärung" over an
+ * English declaration): the code finds the product, the vector arm has to
+ * find the document type. The query comparing two codes ranks the overview
+ * naming both first and keeps both data sheets in the top five.
  *
  * freshness (#858) scores a perfect 1.0 because the archived 2013 cert is
  * seeded `archived` (via statusForPath, so this exercises the real ingest
@@ -94,22 +96,22 @@ const ORG_ID = "org-kb-eval";
  *
  * WHY per-axis floors matter (this is what gives the gate teeth): a ranking
  * regression confined to ONE axis — a relevant chunk still recalled in top-10
- * but shoved from rank 1 to rank 5+ — barely moves the n=42 aggregate MRR and
+ * but shoved from rank 1 to rank 5+ — barely moves the n=43 aggregate MRR and
  * would slip past an aggregate-only assertion. Asserting a per-axis MRR floor
  * on every axis catches a single-axis collapse the aggregate hides.
  *
  * Floor derivation (all strictly below the corresponding observed value; one
  * query slipping from rank 1 to rank 2 costs 0.012 aggregate MRR, 0.125 on a
- * four-query axis, 0.05 on identifier):
+ * four-query axis, 0.045 on identifier):
  *   RECALL_FLOOR         = 0.9   (observed aggregate + per-axis min both 1.0)
- *   MRR_FLOOR            = 0.9   (observed aggregate 0.9365)
- *   NDCG_FLOOR           = 0.9   (observed aggregate 0.9481)
+ *   MRR_FLOOR            = 0.9   (observed aggregate 0.9205)
+ *   NDCG_FLOOR           = 0.9   (observed aggregate 0.9371)
  *   PER_AXIS_RECALL_FLOOR= 0.9   (observed per-axis min 1.0)
  *   PER_AXIS_MRR_FLOOR   = 0.6   (observed per-axis min 0.75, on cross-lingual;
  *                                 0.6 leaves headroom for one slipped query)
- *   identifier MRR       = 0.8   (observed 0.8833; the lexical arm before rare
- *                                 terms and paths scored 0.7833, which this
- *                                 catches, while one slipped query, 0.8333,
+ *   identifier MRR       = 0.76  (observed 0.8258; the lexical arm before rare
+ *                                 terms and paths scored 0.7381, which this
+ *                                 catches, while one slipped query, 0.7803,
  *                                 passes)
  */
 const RECALL_FLOOR = 0.9;
@@ -117,7 +119,7 @@ const MRR_FLOOR = 0.9;
 const NDCG_FLOOR = 0.9;
 const PER_AXIS_RECALL_FLOOR = 0.9;
 const PER_AXIS_MRR_FLOOR = 0.6;
-const AXIS_MRR_FLOORS: Partial<Record<KbEvalAxis, number>> = { identifier: 0.8 };
+const AXIS_MRR_FLOORS: Partial<Record<KbEvalAxis, number>> = { identifier: 0.76 };
 
 /**
  * Seeds the corpus and returns the mapping from the manifest's stable

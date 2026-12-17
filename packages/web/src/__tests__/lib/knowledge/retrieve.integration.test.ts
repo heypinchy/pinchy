@@ -700,6 +700,38 @@ describe("the lexical arm", () => {
     expect(byFileName.map((r) => r.chunkId)).toContain(sds.chunkId);
   });
 
+  it("keeps both data sheets when a question compares two codes and an overview names them both", async () => {
+    await seedVectorNeighbours(3);
+    await seedChunk({
+      sourcePath: "/data/catalogue/seal-range.md",
+      text: "Our seal range: KS-4410-C for hot water, KS-4420-B for oils.",
+      embedding: oneHot(200),
+    });
+    const first = await seedChunk({
+      sourcePath: "/data/datasheets/ks-4410-c.md",
+      text: "KS-4410-C: EPDM compound, -40 to 150 °C.",
+      embedding: oneHot(201),
+    });
+    const second = await seedChunk({
+      sourcePath: "/data/datasheets/ks-4420-b.md",
+      text: "KS-4420-B: NBR compound, -30 to 110 °C.",
+      embedding: oneHot(202),
+    });
+
+    const { deps } = fakeDeps();
+    // The overview matches both codes, each sheet only one: against the
+    // overview's score a sheet looks like a partial match, though it holds
+    // everything the question asks about its own code.
+    const ids = (
+      await retrieve(ORG_ID, ["/data"], "difference between KS-4410-C and KS-4420-B", deps, {
+        candidateK: 3,
+      })
+    ).map((r) => r.chunkId);
+
+    expect(ids).toContain(first.chunkId);
+    expect(ids).toContain(second.chunkId);
+  });
+
   it("lets the chunk nearest the question into the lexical arm when a whole folder matches equally", async () => {
     // Every chunk of CODE-1/big.md matches "CODE-1" through its path alone, so
     // all twelve tie in the lexical arm and only candidateK of them get in.

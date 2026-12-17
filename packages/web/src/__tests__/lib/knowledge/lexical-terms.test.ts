@@ -103,4 +103,26 @@ describe("planLexicalTerms", () => {
     // so each must be able to bring a chunk in.
     expect([...plan.values()].every((t) => t.generatesCandidates)).toBe(true);
   });
+
+  it("marks a code, a searched-for term with a digit in it, so each code of a question gets its own best chunk", () => {
+    const plan = byLexeme(
+      planLexicalTerms(
+        [
+          { lexeme: "-4410", df: 2 },
+          { lexeme: "1.4404", df: 3 },
+          { lexeme: "svhc", df: 2 },
+          { lexeme: "2", df: 600 },
+        ],
+        1000
+      )
+    );
+
+    expect(plan.get("-4410")!.isCode).toBe(true);
+    expect(plan.get("1.4404")!.isCode).toBe(true);
+    expect(plan.get("svhc")!.isCode).toBe(false);
+    // Too common to search for candidates: it only adds weight, so it cannot
+    // bring in a chunk of its own either.
+    expect(plan.get("2")!.generatesCandidates).toBe(false);
+    expect(plan.get("2")!.isCode).toBe(false);
+  });
 });
