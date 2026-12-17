@@ -30,7 +30,16 @@ interface ProviderModels {
  * user's personal Smithers. Unset means Pinchy keeps choosing per agent from the
  * default provider. Existing agents keep their model; this only steers creation.
  */
-export function DefaultAgentModelSettings() {
+export function DefaultAgentModelSettings({
+  providersVersion = 0,
+}: {
+  /**
+   * Bumped by the settings page whenever a provider is added, changed or
+   * removed. The tab stays mounted, so without it the card would keep the
+   * model list and the saved default's problem from first load.
+   */
+  providersVersion?: number;
+} = {}) {
   const [state, setState] = useState<DefaultModelState | null>(null);
   const [providers, setProviders] = useState<ProviderModels[]>([]);
   const [loadFailed, setLoadFailed] = useState(false);
@@ -53,7 +62,7 @@ export function DefaultAgentModelSettings() {
         if (!controller.signal.aborted) setLoadFailed(true);
       });
     return () => controller.abort();
-  }, []);
+  }, [providersVersion]);
 
   const { data: capabilities } = useModelCapabilities();
   // Same filtering as the per-agent picker: a tool-blocked model is shown but

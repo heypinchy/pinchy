@@ -123,6 +123,26 @@ describe("DefaultAgentModelSettings", () => {
     );
   });
 
+  it("reloads when the providers change, without going back to loading", async () => {
+    mockLoad({ model: "anthropic/claude-haiku-5-5", problem: null });
+    const { rerender } = render(<DefaultAgentModelSettings providersVersion={0} />);
+    await waitFor(() => expect(apiGetMock).toHaveBeenCalledTimes(2));
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+
+    // The admin removed Anthropic in the form above the card.
+    mockLoad({
+      model: "anthropic/claude-haiku-5-5",
+      problem: "Model anthropic/claude-haiku-5-5 is not available — its provider is not configured",
+    });
+    rerender(<DefaultAgentModelSettings providersVersion={1} />);
+
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      /new agents get the automatic choice until you pick another model/i
+    );
+    expect(apiGetMock).toHaveBeenCalledTimes(4);
+    expect(screen.queryByText(/loading/i)).not.toBeInTheDocument();
+  });
+
   it("says so when the settings cannot be loaded", async () => {
     apiGetMock.mockRejectedValue(new Error("boom"));
     render(<DefaultAgentModelSettings />);

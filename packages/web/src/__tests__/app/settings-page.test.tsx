@@ -96,8 +96,13 @@ vi.mock("@/components/knowledge-index-schedule-settings", () => ({
 }));
 
 vi.mock("@/components/default-agent-model-settings", () => ({
-  DefaultAgentModelSettings: () => (
-    <div data-testid="mock-default-agent-model-settings">Default model for new agents</div>
+  DefaultAgentModelSettings: (props: { providersVersion?: number }) => (
+    <div
+      data-testid="mock-default-agent-model-settings"
+      data-providers-version={props.providersVersion}
+    >
+      Default model for new agents
+    </div>
   ),
 }));
 
@@ -443,6 +448,20 @@ describe("Settings Page", () => {
 
       await waitFor(() => {
         expect(providerLoads()).toBe(before + 1);
+      });
+    });
+
+    it("tells the default-model card that the providers changed", async () => {
+      setupAdminFetchMocks();
+
+      render(<SettingsPage isAdmin={isCurrentTestAdmin} />);
+
+      const card = await screen.findByTestId("mock-default-agent-model-settings");
+      expect(card.dataset.providersVersion).toBe("0");
+      act(() => capturedProviderProps.onSuccess!());
+
+      await waitFor(() => {
+        expect(card.dataset.providersVersion).toBe("1");
       });
     });
   });
