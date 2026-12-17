@@ -239,6 +239,18 @@ describe("classifyAgentError — provider refusal", () => {
     expect(classifyAgentError("Anthropic refusal (category: bio)")).toBe("provider_refusal");
   });
 
+  it("classifies a refusal before the retirement check, even with a 410 in the text", () => {
+    expect(
+      classifyAgentError(
+        "410 The provider refused this request (category: bio). Revise the request and try again."
+      )
+    ).toBe("provider_refusal");
+  });
+
+  it("leaves ordinary error text that merely says 'stopped' as unknown", () => {
+    expect(classifyAgentError("Request stopped as requested")).toBe("unknown");
+  });
+
   it("does not swallow the collapsed 'LLM request failed.' into provider_refusal", () => {
     expect(classifyAgentError("LLM request failed.")).toBe("unknown");
   });

@@ -58,7 +58,7 @@ export const GENERIC_RUN_FAILURE_MESSAGE = "Something went wrong. Please try aga
 const WS_OPEN = 1;
 
 /** The agent fields a run needs; ownership decides who may change its model. */
-type AgentForErrorHint = {
+export type AgentForErrorHint = {
   id: string;
   name: string;
   model?: string | null;

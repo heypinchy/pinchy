@@ -80,7 +80,9 @@ export const PROVIDER_REJECTED_GENERIC_PATTERN =
  * Review the findings in chat before continuing." or, legacy, "The provider
  * stopped this request as a safety precaution (misalignment)." — Pinchy shows
  * no "findings", so those need our message too. `^anthropic refusal` is
- * OpenClaw's raw error message, in case it arrives via `meta.error.message`.
+ * OpenClaw's raw error message, in case it arrives via `meta.error.message`. It is anchored on purpose: a
+ * prefixed variant ("Error: Anthropic refusal …") is an accepted false negative,
+ * cheaper than matching the phrase inside unrelated error text.
  * Older OpenClaw
  * collapsed a refusal into the bare "LLM request failed.", which carries no
  * token and stays `unknown`.
