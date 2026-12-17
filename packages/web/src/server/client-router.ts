@@ -824,6 +824,16 @@ export class ClientRouter {
               } catch (err) {
                 recordAuditFailure(err, entry);
               }
+              // …and the user reads it in the chat: the answer that follows
+              // came from another model than the one this agent runs on. Sent
+              // before the second attempt, so it precedes the answer's chunks.
+              this.broadcastForRun(sessionKey, clientWs, {
+                type: "model_switch",
+                messageId,
+                fromModel: turnModelRef,
+                toModel: entry.detail.toModel,
+                reason: "provider_refusal",
+              });
             },
           }),
         // Stopped (stop button or deactivation) while the dispatch race keeps

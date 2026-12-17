@@ -5621,6 +5621,33 @@ describe("ClientRouter", () => {
       ).toBe(true);
     });
 
+    it("tells the chat, before the answer, which model answered instead", async () => {
+      mockLoadRefusalFallbackConfig.mockResolvedValue({
+        model: "anthropic/claude-sonnet-5",
+        allowCrossProvider: false,
+      });
+      refusedThenAnswered();
+      const clientWs = createMockClientWs();
+
+      await router.handleMessage(clientWs as any, {
+        type: "message",
+        content: "Does listeria grow in the fridge?",
+        agentId: "agent-1",
+      });
+
+      const sent = clientWs.sent.map((s: string) => JSON.parse(s));
+      const switchIdx = sent.findIndex((m: { type: string }) => m.type === "model_switch");
+      const chunkIdx = sent.findIndex((m: { type: string }) => m.type === "chunk");
+      expect(sent[switchIdx]).toMatchObject({
+        type: "model_switch",
+        messageId: sent[chunkIdx].messageId,
+        fromModel: "anthropic/claude-haiku-5-5",
+        toModel: "anthropic/claude-sonnet-5",
+        reason: "provider_refusal",
+      });
+      expect(switchIdx).toBeLessThan(chunkIdx);
+    });
+
     it("keeps a refused turn on its provider when the fallback is elsewhere and crossing is not allowed", async () => {
       mockLoadRefusalFallbackConfig.mockResolvedValue({
         model: "openai/gpt-5",

@@ -18,6 +18,7 @@ import {
 } from "@/lib/account-deactivated";
 import { mergeOrAppendChunk } from "@/hooks/merge-chunk";
 import { attachDeliveredFile } from "@/hooks/attach-delivered-file";
+import { markAnsweredBy, type AnsweredBy } from "@/hooks/mark-answered-by";
 import {
   ensureTrailingAssistant,
   resumeInflightReplyInLocal,
@@ -121,6 +122,12 @@ export interface WsMessage {
    * and `preserveRicherLocalOverOversizedHistory` below.
    */
   oversized?: boolean;
+  /**
+   * Set when the agent's model refused this turn and the admin's refusal
+   * fallback model wrote the answer instead (`model_switch` frame). The chat
+   * shows it on the answer, so nobody takes it for the agent's usual model.
+   */
+  answeredBy?: AnsweredBy;
 }
 
 /**
@@ -154,6 +161,7 @@ function convertMessage(msg: WsMessage): ThreadMessageLike {
   if (msg.status) custom.status = msg.status;
   if (msg.retryable) custom.retryable = msg.retryable;
   if (msg.retryReason) custom.retryReason = msg.retryReason;
+  if (msg.answeredBy) custom.answeredBy = msg.answeredBy;
 
   return {
     role: msg.role,
@@ -2019,6 +2027,18 @@ export function useWsRuntime(
                 id: data.messageId,
                 filename: data.filename,
                 mimeType: data.mimeType,
+              })
+            )
+          );
+        }
+
+        if (data.type === "model_switch") {
+          setMessages((prev) =>
+            capMessages(
+              markAnsweredBy(prev, data.messageId, {
+                fromModel: typeof data.fromModel === "string" ? data.fromModel : null,
+                toModel: data.toModel,
+                reason: data.reason,
               })
             )
           );

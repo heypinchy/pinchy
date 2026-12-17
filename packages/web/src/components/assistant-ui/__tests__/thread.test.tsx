@@ -1020,3 +1020,37 @@ describe("AssistantMessage footer height", () => {
     expect(footer.className).toContain("min-h-6");
   });
 });
+
+describe("AssistantMessage answered by the refusal fallback model", () => {
+  it("says which model wrote the answer when the agent's model declined", async () => {
+    const { useAuiState } = await import("@assistant-ui/react");
+    stubUseMessage(useAuiState, {
+      metadata: {
+        custom: {
+          answeredBy: {
+            fromModel: "anthropic/claude-haiku-5-5",
+            toModel: "anthropic/claude-sonnet-5",
+            reason: "provider_refusal",
+          },
+        },
+      },
+      isLast: true,
+      id: "msg-fallback-1",
+    });
+
+    const { AssistantMessage } = await import("@/components/assistant-ui/thread");
+    render(<AssistantMessage />);
+
+    expect(screen.getByRole("note")).toHaveTextContent("Answered by claude-sonnet-5");
+  });
+
+  it("shows no note on an answer the agent's own model wrote", async () => {
+    const { useAuiState } = await import("@assistant-ui/react");
+    stubUseMessage(useAuiState, { metadata: { custom: {} }, isLast: true, id: "msg-own-1" });
+
+    const { AssistantMessage } = await import("@/components/assistant-ui/thread");
+    render(<AssistantMessage />);
+
+    expect(screen.queryByRole("note")).not.toBeInTheDocument();
+  });
+});
