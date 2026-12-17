@@ -107,7 +107,7 @@ export function RefusalFallbackSettings({ refreshKey }: RefusalFallbackSettingsP
           <>
             <p className="text-sm text-muted-foreground">
               {state.model
-                ? "When a provider declines a request, Pinchy sends it once more to this model. Each switch is recorded in the audit trail and priced at this model's rate. A request that already ran a tool that can change something is never sent twice."
+                ? "When a provider declines a request, Pinchy sends it once more to this model. Each switch is recorded in the audit trail and priced at this model's rate. It only does so when the agent used no tools yet, or only Pinchy's read-only ones."
                 : "Safety filters sometimes decline harmless questions. Right now the request fails and the user is told the provider declined. Pick a model here and Pinchy sends a declined request to it once, so a cheaper everyday model can lean on a stronger one only when it has to."}
             </p>
 
