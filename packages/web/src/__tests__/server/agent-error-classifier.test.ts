@@ -200,6 +200,32 @@ describe("classifyAgentError", () => {
   });
 });
 
+describe("classifyAgentError — provider refusal", () => {
+  // OpenClaw 2026.9.2 (assistant-error-format: formatProviderRefusalText) turns
+  // a `provider_refusal` diagnostic into exactly this text and ends the run
+  // without retry or failover. The category is a safe slug from the provider.
+  const refusal =
+    "The provider refused this request (category: bio). Revise the request and try again.";
+
+  it("classifies OpenClaw's provider-refusal text as provider_refusal", () => {
+    expect(classifyAgentError(refusal)).toBe("provider_refusal");
+  });
+
+  it("classifies a refusal without a category", () => {
+    expect(
+      classifyAgentError("The provider refused this request. Revise the request and try again.")
+    ).toBe("provider_refusal");
+  });
+
+  it("classifies the raw stop reason when it survives over the wire", () => {
+    expect(classifyAgentError("Unhandled stop reason: refusal")).toBe("provider_refusal");
+  });
+
+  it("does not swallow the collapsed 'LLM request failed.' into provider_refusal", () => {
+    expect(classifyAgentError("LLM request failed.")).toBe("unknown");
+  });
+});
+
 describe("shouldPersistDurableError", () => {
   // The durable "paused" banner (chat_session_errors) re-surfaces an error a
   // user might have MISSED after a reload/reconnect. Two families qualify (#882):
@@ -221,6 +247,7 @@ describe("shouldPersistDurableError", () => {
     "model_retired",
     "provider_config",
     "provider_rejected_generic",
+    "provider_refusal",
   ];
   const nonDurableClasses: AgentErrorClass[] = ["unknown"];
 
