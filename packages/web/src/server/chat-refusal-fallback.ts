@@ -92,7 +92,14 @@ export async function* chatWithRefusalFallback(
 
   if (!refusal) return;
 
-  const fallback = await deps.resolveFallback();
+  // A lookup that fails (settings unreadable, model list unreachable) must not
+  // turn a refusal into an unrelated error: the user sees the refusal.
+  let fallback: { provider: string; model: string } | null = null;
+  try {
+    fallback = await deps.resolveFallback();
+  } catch (err) {
+    console.error("[refusal-fallback] could not resolve the fallback model:", err);
+  }
   if (!fallback) {
     yield refusal;
     yield* afterRefusal;

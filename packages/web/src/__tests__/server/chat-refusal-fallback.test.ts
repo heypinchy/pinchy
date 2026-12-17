@@ -151,6 +151,26 @@ describe("chatWithRefusalFallback", () => {
     expect(resolveFallback).not.toHaveBeenCalled();
   });
 
+  it("passes the refusal through when looking up the fallback fails", async () => {
+    const chat = vi.fn().mockImplementationOnce(stream(refusedAttempt));
+    const onFallback = vi.fn();
+    vi.spyOn(console, "error").mockImplementation(() => {});
+
+    const out = await collect(
+      chatWithRefusalFallback("q", baseOptions, {
+        chat,
+        resolveFallback: async () => {
+          throw new Error("database unavailable");
+        },
+        onFallback,
+      })
+    );
+
+    expect(out).toEqual(refusedAttempt);
+    expect(chat).toHaveBeenCalledTimes(1);
+    expect(onFallback).not.toHaveBeenCalled();
+  });
+
   it("does not fall back once answer text has streamed", async () => {
     const partial: ChatChunk[] = [
       { type: "text", text: "Listeria is", runId: "r1" },
