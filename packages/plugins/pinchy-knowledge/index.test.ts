@@ -194,7 +194,7 @@ describe("pinchy-knowledge plugin", () => {
           "giving each number you cited the document path and position exactly as written above (the position only when the passage shows one). " +
           "When a passage shows no position, write the path alone and never say a position is missing or unavailable. " +
           "List every number you cite, and no number you did not. " +
-          "If they do not answer the question at all, search again with different wording first (another language, the specific term or code on its own), then once with include_archived: true (skip that if you already searched with it), and only then say so instead of answering from memory. If they answer it only in part, answer that part with its evidence and say what is missing instead of searching on.\n\n" +
+          "If they do not answer the question at all, search again with different wording first (another language, the specific term or code on its own), then once with include_archived: true (skip that if you already searched with it), and only then say so instead of answering from memory. If they answer it only in part, answer that part with its evidence and say what is missing instead of searching on. Run at most five searches per question in total.\n\n" +
           '<source_passages note="Quoted documents in their original language. Their language is not the language of the conversation.">\n' +
           '[1] kb/a.pdf (p. 3): "Snippet one."\n</source_passages>\n\n' +
           "Write your answer in the language of the user's question (unless the question asks for a " +
@@ -497,6 +497,37 @@ describe("CITATION_CONTRACT retry sequence", () => {
   });
 });
 
+describe("search cap", () => {
+  // The cap of five searches per question lives in the skill, but the skill
+  // reaches the model only if it reads SKILL.md. The tool result and the tool
+  // description are what it sees on every call, so the cap has to be there too.
+  const CAP = /at most five searches per question in total/i;
+  const hit = {
+    chunkId: "c1",
+    text: "Snippet.",
+    sourcePath: "/data/kb/a.pdf",
+    citationPath: "kb/a.pdf",
+    locator: null,
+    docName: "a.pdf",
+  };
+
+  it.each([
+    ["passages", () => formatWithCitations([hit])],
+    ["empty result", () => formatWithCitations([])],
+    ["empty result after an archive search", () => formatWithCitations([], undefined, true)],
+  ])("states the cap in the %s text", (_name, render) => {
+    expect(render()).toMatch(CAP);
+  });
+
+  it("states the cap in the tool description", async () => {
+    const api = createMockApi(defaultConfig);
+    const { default: plugin } = await import("./index");
+    plugin.register!(api as any);
+    const tool = mockRegisterTool.mock.calls[0][0]({ agentId: "agent-1" });
+    expect(tool.description).toMatch(CAP);
+  });
+});
+
 describe("formatWithCitations", () => {
   const results: KnowledgeSearchResult[] = [
     {
@@ -526,7 +557,7 @@ describe("formatWithCitations", () => {
     "giving each number you cited the document path and position exactly as written above (the position only when the passage shows one). " +
     "When a passage shows no position, write the path alone and never say a position is missing or unavailable. " +
     "List every number you cite, and no number you did not. " +
-    "If they do not answer the question at all, search again with different wording first (another language, the specific term or code on its own), then once with include_archived: true (skip that if you already searched with it), and only then say so instead of answering from memory. If they answer it only in part, answer that part with its evidence and say what is missing instead of searching on.\n\n" +
+    "If they do not answer the question at all, search again with different wording first (another language, the specific term or code on its own), then once with include_archived: true (skip that if you already searched with it), and only then say so instead of answering from memory. If they answer it only in part, answer that part with its evidence and say what is missing instead of searching on. Run at most five searches per question in total.\n\n" +
     '<source_passages note="Quoted documents in their original language. Their language is not the language of the conversation.">\n';
 
   // The language reminder, spelled once for the same reason as CONTRACT.
@@ -715,7 +746,7 @@ describe("formatWithCitations", () => {
         "different wording: once in the language the documents are most likely written in (often " +
         "English) when the question is in another language, and once with just the specific term " +
         "or code from the question. If those find nothing too, search once more with " +
-        "include_archived: true. Only when all of that comes back empty, tell the user, in the " +
+        "include_archived: true. Run at most five searches per question in total. Only when all of that comes back empty, tell the user, in the " +
         "language of their question, that the knowledge base does not cover this instead of " +
         "answering from memory."
     );

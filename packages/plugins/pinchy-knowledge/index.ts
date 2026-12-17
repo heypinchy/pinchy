@@ -169,6 +169,16 @@ export function returnedDocumentIds(results: KnowledgeSearchResult[]): DocumentR
  * corroboration), and `gradePathCitation` fails an entry shortened to a bare
  * filename.
  */
+/**
+ * The ceiling on retries, stated wherever the model decides whether to search
+ * again. The retry sequence (different wording, the bare term, the archive)
+ * needs a stopping point or a model that keeps missing keeps searching; the
+ * skill names the same number, but reaches the model only if it reads it.
+ * OpenClaw's loop detection does not help here: it is off by default, and a
+ * changing query is not a loop to it anyway.
+ */
+const CAP_SENTENCE = "Run at most five searches per question in total.";
+
 const CITATION_CONTRACT =
   "Cite the passages you use inline as [1], [2] next to the claim each one supports. " +
   "The reader sees only your answer, never these passages, so end it with a Sources list " +
@@ -192,7 +202,8 @@ const CITATION_CONTRACT =
   // keep a partial answer from sending the model on searching: it answers what
   // it has, with evidence, and names the gap (skill step 8).
   "If they do not answer the question at all, search again with different wording first (another language, the specific term or code on its own), then once with include_archived: true (skip that if you already searched with it), and only then say so instead of answering from memory. " +
-  "If they answer it only in part, answer that part with its evidence and say what is missing instead of searching on.";
+  "If they answer it only in part, answer that part with its evidence and say what is missing instead of searching on. " +
+  CAP_SENTENCE;
 
 /**
  * Which language the answer is written in, stated after the passages (#1296).
@@ -302,7 +313,9 @@ const NO_RESULTS =
   "different wording: once in the language the documents are most likely written in (often " +
   "English) when the question is in another language, and once with just the specific term " +
   "or code from the question. If those find nothing too, search once more with " +
-  "include_archived: true. Only when all of that comes back empty, tell the user, in the " +
+  "include_archived: true. " +
+  CAP_SENTENCE +
+  " Only when all of that comes back empty, tell the user, in the " +
   "language of their question, that the knowledge base does not cover this instead of " +
   "answering from memory.";
 
@@ -313,7 +326,8 @@ const NO_RESULTS_ARCHIVE_INCLUDED =
   "likely written in (often English) when the question is in another language, or with just " +
   "the specific term or code from the question — do that first. Only when those find nothing " +
   "too, tell the user, in the language of their question, that the knowledge base does not " +
-  "cover this instead of answering from memory.";
+  "cover this instead of answering from memory. " +
+  CAP_SENTENCE;
 
 /**
  * Render retrieval results as a numbered, citable source list so the model
@@ -477,7 +491,7 @@ const plugin = {
           name: "knowledge_search",
           label: "Search Knowledge Base",
           description:
-            "Search the organization's indexed documents for passages relevant to a question. Use this FIRST for any question about document content, before reaching for file tools: it returns numbered passages together with their document path and, where the document has one, a position (page, slide, section heading, rows), which is what makes an answer citable. Reading a file directly gives you no such anchor, so anything found that way cannot be cited. Cite the returned numbers inline in your answer. If a search finds nothing useful, do not give up and do not answer from memory: search again with different wording (once in the language the documents are most likely written in, often English, and once with the specific term or code from the question on its own), then once with include_archived. Say so when the answer is only in archived documents.",
+            "Search the organization's indexed documents for passages relevant to a question. Use this FIRST for any question about document content, before reaching for file tools: it returns numbered passages together with their document path and, where the document has one, a position (page, slide, section heading, rows), which is what makes an answer citable. Reading a file directly gives you no such anchor, so anything found that way cannot be cited. Cite the returned numbers inline in your answer. If a search finds nothing useful, do not give up and do not answer from memory: search again with different wording (once in the language the documents are most likely written in, often English, and once with the specific term or code from the question on its own), then once with include_archived. Run at most five searches per question in total. Say so when the answer is only in archived documents.",
           parameters: {
             type: "object",
             properties: {
