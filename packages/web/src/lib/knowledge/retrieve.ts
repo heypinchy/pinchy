@@ -30,7 +30,9 @@ import { db } from "@/db";
 import {
   LEXICAL_COMMON_TERM_DF,
   LEXICAL_RELATIVE_CUTOFF,
+  codeCandidates,
   commonTermsFallback,
+  planCodes,
   planLexicalTerms,
   selectQueryLexemes,
   type PlannedLexicalTerm,
@@ -251,7 +253,7 @@ export async function retrieve(
     // are found. SET LOCAL scopes the setting to this transaction only.
     await tx.execute(sql`SET LOCAL hnsw.iterative_scan = 'relaxed_order'`);
 
-    const { terms, commonTerms } = await planQueryTerms(
+    const { terms, codes, commonTerms } = await planQueryTerms(
       tx,
       query,
       orgId,
@@ -260,7 +262,7 @@ export async function retrieve(
     );
     const ftsArm =
       terms.length > 0
-        ? lexicalArm(terms, baseFilter, candidateK, queryVectorLiteral)
+        ? lexicalArm(terms, codes, baseFilter, candidateK, queryVectorLiteral)
         : commonTerms.length > 0
           ? commonTermsArm(commonTerms, baseFilter, candidateK, queryVectorLiteral)
           : sql`SELECT NULL::text AS chunk_id, NULL::bigint AS rank WHERE false`;
@@ -356,6 +358,11 @@ type Tx = Parameters<Parameters<typeof db.transaction>[0]>[0];
  * Counting within the scope, not the whole organisation, is what keeps the
  * pruning in planLexicalTerms exact: a term counted at all is in a chunk this
  * search can return, so the best lexical score is at least its weight.
+ *
+ * It also splits the query into words, at whitespace, slashes, commas and
+ * semicolons, and each word into lexemes the same two ways, so the codes of
+ * the question are planned per word (codeCandidates): `VC-118-02` is three
+ * lexemes but one code.
  */
 async function planQueryTerms(
   tx: Tx,
@@ -363,20 +370,34 @@ async function planQueryTerms(
   orgId: string,
   baseFilter: SQL,
   commonTermDf: number
-): Promise<{ terms: PlannedLexicalTerm[]; commonTerms: string[] }> {
-  const lexemeRows = await tx.execute<{ lex: string }>(sql`
-    SELECT DISTINCT lex
-    FROM unnest(tsvector_to_array(
-      to_tsvector('simple', ${query})
-      || to_tsvector('simple', regexp_replace(${query}, ${PATH_WORD_SEPARATORS}, ' ', 'g'))
-    )) AS lex
-    WHERE NOT EXISTS (
-      SELECT 1 FROM unnest(${STOPWORD_DICTIONARIES}::regdictionary[]) AS dict
-      WHERE ts_lexize(dict, lex) = '{}'
+): Promise<{ terms: PlannedLexicalTerm[]; codes: string[][]; commonTerms: string[] }> {
+  const none = { terms: [], codes: [], commonTerms: [] };
+  const [split] = await tx.execute<{ lexemes: string[]; words: string[][] }>(sql`
+    WITH words AS (
+      SELECT w FROM regexp_split_to_table(${query}, '[[:space:]/,;]+') AS w WHERE w <> ''
     )
+    SELECT
+      ARRAY(
+        SELECT DISTINCT lex
+        FROM unnest(tsvector_to_array(
+          to_tsvector('simple', ${query})
+          || to_tsvector('simple', regexp_replace(${query}, ${PATH_WORD_SEPARATORS}, ' ', 'g'))
+        )) AS lex
+        WHERE NOT EXISTS (
+          SELECT 1 FROM unnest(${STOPWORD_DICTIONARIES}::regdictionary[]) AS dict
+          WHERE ts_lexize(dict, lex) = '{}'
+        )
+        ORDER BY lex
+      ) AS lexemes,
+      (SELECT coalesce(jsonb_agg(lexes), '[]'::jsonb) FROM (
+        SELECT tsvector_to_array(to_tsvector('simple', w)) AS lexes FROM words
+        UNION ALL
+        SELECT tsvector_to_array(to_tsvector('simple',
+          regexp_replace(w, ${PATH_WORD_SEPARATORS}, ' ', 'g'))) FROM words
+      ) w) AS words
   `);
-  const lexemes = selectQueryLexemes(lexemeRows.map((r) => r.lex));
-  if (lexemes.length === 0) return { terms: [], commonTerms: [] };
+  const lexemes = selectQueryLexemes(split.lexemes);
+  if (lexemes.length === 0) return none;
 
   const rows = await tx.execute<LexicalTermRow>(sql`
     WITH lexemes AS (
@@ -394,12 +415,74 @@ async function planQueryTerms(
     FROM lexemes l
     CROSS JOIN LATERAL (SELECT ${lexemeQuery(sql`l.lex`)} AS tq) q
   `);
-  if (rows.length === 0) return { terms: [], commonTerms: [] };
+  if (rows.length === 0) return none;
+  const n = Number(rows[0].n);
   const frequencies = rows.map((r) => ({ lexeme: r.lexeme, df: Number(r.df) }));
+  const terms = planLexicalTerms(frequencies, n, commonTermDf);
+  const df = new Map(frequencies.map((f) => [f.lexeme, f.df]));
+  const candidates = codeCandidates(split.words, terms);
+  const together = await countChunksHoldingAll(
+    tx,
+    candidates.filter((c) => c.length > 1),
+    df,
+    baseFilter,
+    commonTermDf
+  );
   return {
-    terms: planLexicalTerms(frequencies, Number(rows[0].n), commonTermDf),
+    terms,
+    codes: planCodes(
+      candidates.map((lexemes) => ({
+        lexemes,
+        df: lexemes.length === 1 ? df.get(lexemes[0])! : together.get(lexemes.join(" "))!,
+      })),
+      terms,
+      n
+    ),
     commonTerms: commonTermsFallback(frequencies, commonTermDf),
   };
+}
+
+/**
+ * How many chunks in the search's scope hold every lexeme of each group, in
+ * their text or path, keyed by the group's lexemes joined with a space. Found
+ * through the group's rarest lexeme, whose indexes the planner can use, and
+ * counted up to `commonTermDf` like a single term. A group's lexemes are
+ * already counted one by one, so a group can only be rarer than its rarest.
+ */
+async function countChunksHoldingAll(
+  tx: Tx,
+  groups: string[][],
+  df: Map<string, number>,
+  baseFilter: SQL,
+  commonTermDf: number
+): Promise<Map<string, number>> {
+  if (groups.length === 0) return new Map();
+  const groupsJson = JSON.stringify(
+    groups.map((lexes) => ({
+      key: lexes.join(" "),
+      rarest: lexes.reduce((a, b) => (df.get(b)! < df.get(a)! ? b : a)),
+      lexes,
+    }))
+  );
+  const rows = await tx.execute<{ key: string; df: number }>(sql`
+    SELECT g.key,
+           (SELECT count(*) FROM (
+              SELECT 1
+              FROM kb_chunks c
+              JOIN kb_documents d ON d.id = c.document_id
+              WHERE ${baseFilter}
+                AND (c.tsv @@ q.rarest OR ${CHUNK_PATH_TSVECTOR} @@ q.rarest)
+                AND (c.tsv || ${CHUNK_PATH_TSVECTOR}) @@ q.all_lexes
+              LIMIT ${commonTermDf}
+            ) matching)::int AS df
+    FROM jsonb_to_recordset(${groupsJson}::jsonb) AS g(key text, rarest text, lexes jsonb)
+    CROSS JOIN LATERAL (
+      SELECT ${lexemeQuery(sql`g.rarest`)} AS rarest,
+             (SELECT string_agg('(' || ${lexemeQuery(sql`l`)}::text || ')', ' & ')::tsquery
+              FROM jsonb_array_elements_text(g.lexes) AS l) AS all_lexes
+    ) q
+  `);
+  return new Map(rows.map((r) => [r.key, Number(r.df)]));
 }
 
 /**
@@ -445,7 +528,10 @@ function commonTermsArm(
  * path; every planned term then adds its weight to the candidates that
  * contain it. Chunks below LEXICAL_RELATIVE_CUTOFF × the best score are left
  * out, unless they name exactly one of the question's codes and reach that
- * fraction of the best chunk naming that code alone. Ties share a rank, so two equally good matches fuse to the same score.
+ * fraction of the best chunk naming that code alone. A chunk names a code
+ * when it holds every lexeme of it (planCodes): a sheet for VC-118-05 holds
+ * `vc` and `-118` but does not name VC-118-02. Ties share a rank, so two
+ * equally good matches fuse to the same score.
  *
  * When more chunks tie than candidateK admits, the ones nearest the query
  * vector get in. Ties are common: every chunk under a folder named after the
@@ -454,6 +540,7 @@ function commonTermsArm(
  */
 function lexicalArm(
   terms: PlannedLexicalTerm[],
+  codes: string[][],
   baseFilter: SQL,
   candidateK: number,
   queryVectorLiteral: string
@@ -463,14 +550,16 @@ function lexicalArm(
       lex: t.lexeme,
       idf: t.idf,
       gen: t.generatesCandidates,
-      code: t.isCode,
     }))
   );
   return sql`
     WITH lexical_terms AS (
-      SELECT t.lex, t.idf, t.gen, t.code, ${lexemeQuery(sql`t.lex`)} AS tq
-      FROM jsonb_to_recordset(${termsJson}::jsonb)
-        AS t(lex text, idf float8, gen boolean, code boolean)
+      SELECT t.lex, t.idf, t.gen, ${lexemeQuery(sql`t.lex`)} AS tq
+      FROM jsonb_to_recordset(${termsJson}::jsonb) AS t(lex text, idf float8, gen boolean)
+    ),
+    code_groups AS (
+      SELECT g.ord AS code, ARRAY(SELECT jsonb_array_elements_text(g.lexes)) AS lexes
+      FROM jsonb_array_elements(${JSON.stringify(codes)}::jsonb) WITH ORDINALITY AS g(lexes, ord)
     ),
     candidate_query AS (
       SELECT string_agg('(' || tq::text || ')', ' | ')::tsquery AS tq
@@ -487,18 +576,23 @@ function lexicalArm(
     scored AS (
       SELECT ca.chunk_id, ca.dist,
              SUM(CASE WHEN ca.tsv @@ lt.tq OR ca.path_tsv @@ lt.tq THEN lt.idf ELSE 0 END) AS score,
-             array_agg(lt.lex ORDER BY lt.lex)
-               FILTER (WHERE lt.code AND (ca.tsv @@ lt.tq OR ca.path_tsv @@ lt.tq)) AS codes
+             array_agg(lt.lex) FILTER (WHERE ca.tsv @@ lt.tq OR ca.path_tsv @@ lt.tq) AS matched
       FROM candidates ca
       CROSS JOIN lexical_terms lt
       GROUP BY ca.chunk_id, ca.dist
+    ),
+    coded AS (
+      SELECT sc.chunk_id, sc.dist, sc.score,
+             ARRAY(SELECT cg.code FROM code_groups cg
+                   WHERE cg.lexes <@ sc.matched ORDER BY cg.code) AS codes
+      FROM scored sc
     )
     SELECT chunk_id, RANK() OVER (ORDER BY score DESC) AS rank
     FROM (
       SELECT chunk_id, dist, score, codes,
              max(score) OVER () AS best,
              max(score) OVER (PARTITION BY codes) AS best_same_codes
-      FROM scored
+      FROM coded
     ) s
     WHERE score >= ${LEXICAL_RELATIVE_CUTOFF}::float8 * best
        OR (cardinality(codes) = 1 AND score >= ${LEXICAL_RELATIVE_CUTOFF}::float8 * best_same_codes)
