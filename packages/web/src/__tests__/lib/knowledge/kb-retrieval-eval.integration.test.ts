@@ -26,6 +26,7 @@
  * promise made literal for the deterministic half. See
  * docs/plans/2026-07-16-kb-eval-harness.md, Milestone 1 / Task 1.6.
  */
+import { createHash } from "node:crypto";
 import { describe, expect, it } from "vitest";
 
 import { db } from "@/db";
@@ -125,7 +126,20 @@ const AXIS_MRR_FLOORS: Partial<Record<KbEvalAxis, number>> = { identifier: 0.8 }
  * `retrieve()` actually returns — the two are seeded 1:1 but are NOT the
  * same string, so scoring needs this map to translate retrieved DB ids back
  * to logical ids before comparing against the gold set.
+ *
+ * The DB id is derived from the logical id (see {@link stableChunkId}), not
+ * random: retrieve() breaks its last ties on the chunk id, and a random one
+ * would let a floor pass on one run and fail on the next.
  */
+/** A name-based (version 5) UUID for a logical chunk id: the same id on every run. */
+function stableChunkId(logicalId: string): string {
+  const hash = createHash("sha1").update(`pinchy-kb-eval:${logicalId}`).digest();
+  hash[6] = (hash[6] & 0x0f) | 0x50;
+  hash[8] = (hash[8] & 0x3f) | 0x80;
+  const hex = hash.subarray(0, 16).toString("hex");
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
+}
+
 async function seedCorpus(
   corpus: CorpusDoc[],
   embeddings: EmbeddingsFixture
@@ -155,6 +169,7 @@ async function seedCorpus(
       const [dbChunk] = await db
         .insert(kbChunks)
         .values({
+          id: stableChunkId(chunk.id),
           documentId: dbDoc.id,
           orgId: ORG_ID,
           sourcePath: doc.sourcePath,
