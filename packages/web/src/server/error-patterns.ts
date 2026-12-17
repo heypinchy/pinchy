@@ -91,6 +91,19 @@ export const PROVIDER_REFUSAL_PATTERN =
   /provider refused this request|unhandled stop reason: refusal|chat stopped as a precaution|stopped this request as a safety precaution|^anthropic refusal\b/i;
 
 /**
+ * The refusals that are OpenAI's deliberate misalignment stop: OpenClaw
+ * 2026.12.1's "Chat stopped as a precaution. Review the findings in chat before
+ * continuing.", its legacy "The provider stopped this request as a safety
+ * precaution (misalignment).", and a plain refusal text naming
+ * `category: misalignment`. A subset of PROVIDER_REFUSAL_PATTERN, which keeps
+ * matching them so users get the refusal message and hints. The refusal
+ * fallback excludes them: the stop is the provider's safeguard, and a second
+ * model would route around it.
+ */
+export const PROVIDER_MISALIGNMENT_PATTERN =
+  /chat stopped as a precaution|stopped this request as a safety precaution|\(category:\s*misalignment\s*\)/i;
+
+/**
  * The note OpenClaw appends to a terminal error when the run may already have
  * done something it cannot undo: "Note: some tool actions may have already been
  * executed — please verify before retrying." (`POSSIBLE_TOOL_SIDE_EFFECTS_NOTE`,

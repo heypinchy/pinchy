@@ -2,6 +2,7 @@ import type { ChatChunk, ChatOptions } from "openclaw-node";
 import { getReplaySafePinchyToolNames } from "@/lib/openclaw-config/plugin-manifest-loader";
 import {
   POSSIBLE_TOOL_SIDE_EFFECTS_PATTERN,
+  PROVIDER_MISALIGNMENT_PATTERN,
   PROVIDER_REFUSAL_PATTERN,
   providerRefusalCategory,
 } from "./error-patterns";
@@ -18,7 +19,9 @@ import {
  * plans/2026-12-17-refusal-fallback-design.md; once OpenClaw has it, this wrapper goes.
  *
  * When it sends the turn again, all of these hold:
- *   - the error is a refusal (PROVIDER_REFUSAL_PATTERN);
+ *   - the error is a refusal (PROVIDER_REFUSAL_PATTERN), but not a
+ *     misalignment stop (PROVIDER_MISALIGNMENT_PATTERN): that stop is the
+ *     provider's safeguard, and a second model would route around it;
  *   - a fallback applies to this turn (`deps.resolveFallback`: configured,
  *     still available, a different model, same provider unless the admin
  *     allowed otherwise — see model-resolver/refusal-fallback.ts). Asked only
@@ -87,6 +90,7 @@ export async function* chatWithRefusalFallback(
       !sawText &&
       !ranUnsafeTool &&
       PROVIDER_REFUSAL_PATTERN.test(chunk.text) &&
+      !PROVIDER_MISALIGNMENT_PATTERN.test(chunk.text) &&
       !POSSIBLE_TOOL_SIDE_EFFECTS_PATTERN.test(chunk.text) &&
       !deps.shouldStop?.()
     ) {

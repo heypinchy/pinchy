@@ -261,6 +261,32 @@ describe("chatWithRefusalFallback", () => {
     expect(chat).toHaveBeenCalledTimes(2);
   });
 
+  // OpenAI's misalignment stop is a deliberate safeguard on the provider's
+  // side. PROVIDER_REFUSAL_PATTERN matches it (users get the refusal message
+  // and hints), but a second model would route around it.
+  it.each([
+    "Chat stopped as a precaution. Review the findings in chat before continuing.",
+    "The provider stopped this request as a safety precaution (misalignment).",
+    "The provider refused this request (category: misalignment). Revise the request and try again.",
+  ])("never sends a misalignment stop to another model: %s", async (text) => {
+    const stopped: ChatChunk[] = [
+      { type: "error", text, runId: "r1" },
+      { type: "done", text: "", runId: "r1" },
+    ];
+    const chat = vi.fn().mockImplementationOnce(stream(stopped));
+    const resolveFallback = vi.fn(async () => FALLBACK);
+    const onFallback = vi.fn();
+
+    const out = await collect(
+      chatWithRefusalFallback("q", baseOptions, { chat, resolveFallback, onFallback })
+    );
+
+    expect(out).toEqual(stopped);
+    expect(chat).toHaveBeenCalledTimes(1);
+    expect(resolveFallback).not.toHaveBeenCalled();
+    expect(onFallback).not.toHaveBeenCalled();
+  });
+
   it("leaves other errors alone", async () => {
     const rateLimited: ChatChunk[] = [
       { type: "error", text: "429 rate limit exceeded", runId: "r1" },
