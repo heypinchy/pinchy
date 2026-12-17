@@ -789,6 +789,53 @@ describe("the lexical arm", () => {
     expect(ids).toContain(second.chunkId);
   });
 
+  it("doesn't let a year in the question pull in every chunk that mentions it", async () => {
+    // Ten chunks nearer the question than any below fill the vector arm, so
+    // a chunk past them got in through the lexical arm.
+    await seedVectorNeighbours(10);
+    await seedChunk({
+      sourcePath: "/data/catalogue/seal-range.md",
+      text: "Our seal range: KS-4410-C for hot water, KS-4420-B for oils.",
+      embedding: oneHot(200),
+    });
+    const first = await seedChunk({
+      sourcePath: "/data/datasheets/ks-4410-c.md",
+      text: "KS-4410-C: EPDM compound, -40 to 150 °C.",
+      embedding: oneHot(201),
+    });
+    const second = await seedChunk({
+      sourcePath: "/data/datasheets/ks-4420-b.md",
+      text: "KS-4420-B: NBR compound, -30 to 110 °C.",
+      embedding: oneHot(202),
+    });
+    // A year has digits like a code, but it is in far more chunks than the
+    // codes are: it weighs too little to rank a chunk on its own.
+    const audits: string[] = [];
+    for (let i = 0; i < 3; i++) {
+      const { chunkId } = await seedChunk({
+        sourcePath: `/data/audits/report-${i}.md`,
+        text: `Seal audit ${i}: findings of 2024.`,
+        embedding: oneHot(300 + i),
+      });
+      audits.push(chunkId);
+    }
+
+    const { deps } = fakeDeps();
+    const ids = (
+      await retrieve(
+        ORG_ID,
+        ["/data"],
+        "Which seal, KS-4410-C or KS-4420-B, did the 2024 audit approve for hot water?",
+        deps,
+        { candidateK: 10, k: 20 }
+      )
+    ).map((r) => r.chunkId);
+
+    expect(ids).toContain(first.chunkId);
+    expect(ids).toContain(second.chunkId);
+    for (const audit of audits) expect(ids).not.toContain(audit);
+  });
+
   it("lets the chunk nearest the question into the lexical arm when a whole folder matches equally", async () => {
     // Every chunk of CODE-1/big.md matches "CODE-1" through its path alone, so
     // all twelve tie in the lexical arm and only candidateK of them get in.

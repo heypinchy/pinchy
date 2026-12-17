@@ -87,10 +87,11 @@ export interface PlannedLexicalTerm {
    */
   generatesCandidates: boolean;
   /**
-   * Whether the term is a code: it generates candidates and has a digit in it
-   * (`-4410` from KS-4410-C, `1.4404`, `h-77812`). Each code of a question
-   * gets its own cutoff (see {@link LEXICAL_RELATIVE_CUTOFF}). A number too
-   * common to generate candidates is not one.
+   * Whether the term is a code: it has a digit in it (`-4410` from KS-4410-C,
+   * `1.4404`, `h-77812`) and weighs at least LEXICAL_RELATIVE_CUTOFF of the
+   * question's rarest term. Each code of a question gets its own cutoff (see
+   * {@link LEXICAL_RELATIVE_CUTOFF}). A number far more common than that, a
+   * year in hundreds of chunks, is not one.
    */
   isCode: boolean;
 }
@@ -118,7 +119,8 @@ export function planLexicalTerms(
   // scores at least the largest single idf (some chunk contains that term). A
   // chunk containing only terms whose weights sum to less than that can never
   // be kept, so those terms need not look for chunks.
-  const threshold = LEXICAL_RELATIVE_CUTOFF * Math.max(...weighted.map((t) => t.idf));
+  const maxIdf = Math.max(...weighted.map((t) => t.idf));
+  const threshold = LEXICAL_RELATIVE_CUTOFF * maxIdf;
   const ascending = [...weighted].sort((a, b) => a.idf - b.idf);
   const tail = new Set<string>();
   let tailWeight = 0;
@@ -128,9 +130,14 @@ export function planLexicalTerms(
     tail.add(t.lexeme);
   }
 
+  // A code is a term with a digit that weighs nearly as much as the rarest
+  // one. Digits alone don't make a code: a year is in far more chunks than a
+  // part number, and counted as one it would give every chunk naming it a
+  // ranking of its own (see the per-code cutoff in retrieve.ts).
   return weighted.map((t) => {
     const generatesCandidates = !tail.has(t.lexeme);
-    return { ...t, generatesCandidates, isCode: generatesCandidates && /[0-9]/.test(t.lexeme) };
+    const isCode = generatesCandidates && t.idf >= threshold && /[0-9]/.test(t.lexeme);
+    return { ...t, generatesCandidates, isCode };
   });
 }
 

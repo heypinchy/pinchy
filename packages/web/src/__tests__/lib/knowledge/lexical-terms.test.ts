@@ -183,3 +183,25 @@ describe("selectQueryLexemes", () => {
     expect(picked).toContain("zebrafinches");
   });
 });
+
+describe("which terms count as codes", () => {
+  it("doesn't count a year as a code when it weighs far less than the question's rarest term", () => {
+    // n = 10000: the code's idf is about 8.3, the year's about 3.5. The two
+    // everyday words below the year make it search for chunks, but a year in
+    // hundreds of chunks is not what the question is about.
+    const planned = planLexicalTerms(
+      [
+        { lexeme: "temperature", df: 1500 },
+        { lexeme: "seal", df: 600 },
+        { lexeme: "2024", df: 300 },
+        { lexeme: "-4410", df: 2 },
+      ],
+      10000
+    );
+    const byLexeme = Object.fromEntries(planned.map((t) => [t.lexeme, t]));
+
+    expect(byLexeme["2024"].generatesCandidates).toBe(true);
+    expect(byLexeme["2024"].isCode).toBe(false);
+    expect(byLexeme["-4410"].isCode).toBe(true);
+  });
+});
