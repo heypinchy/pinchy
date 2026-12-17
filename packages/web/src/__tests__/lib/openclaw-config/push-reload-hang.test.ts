@@ -39,6 +39,7 @@ vi.mock("fs", () => ({
   existsSync: () => true,
   mkdirSync: vi.fn(),
   renameSync: vi.fn(),
+  rmSync: vi.fn(),
   writeFileSync: (...args: unknown[]) => {
     if (typeof args[0] === "string" && args[0].endsWith("openclaw.json.tmp")) {
       onConfigFileWrite?.(String(args[1]));
