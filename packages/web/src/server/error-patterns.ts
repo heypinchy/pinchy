@@ -68,6 +68,21 @@ export const PROVIDER_REJECTED_GENERIC_PATTERN =
   /provider rejected the request schema or tool payload/i;
 
 /**
+ * The model provider declined to answer: Anthropic's `stop_reason: "refusal"`
+ * (its safety classifiers, e.g. category "bio", also fire on harmless
+ * food-microbiology questions). OpenClaw 2026.9.2 marks the assistant turn with
+ * a `provider_refusal` diagnostic, treats it as a terminal outcome (no retry, no
+ * failover to a fallback model) and renders exactly
+ * "The provider refused this request (category: bio). Revise the request and
+ * try again." (`formatProviderRefusalText`). The second alternative is the raw
+ * stop reason, for any path that lets it through uncollapsed. Older OpenClaw
+ * collapsed a refusal into the bare "LLM request failed.", which carries no
+ * token and stays `unknown`.
+ */
+export const PROVIDER_REFUSAL_PATTERN =
+  /provider refused this request|unhandled stop reason: refusal/i;
+
+/**
  * OpenClaw's upstream schema/format rejection (verified on staging: Gemini 3
  * missing `thought_signature` on tool-call replay, issue #338 — fixed in
  * OpenClaw 2026.7.1; the dedicated user-facing UX classifier that issue

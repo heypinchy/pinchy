@@ -5,6 +5,9 @@ import {
   cannedProviderMessage,
   PROVIDER_SETTINGS_HINT,
   PROVIDER_REJECTED_GENERIC_MESSAGE,
+  PROVIDER_REFUSAL_MESSAGE,
+  PROVIDER_REFUSAL_HINT_ADMIN,
+  PROVIDER_REFUSAL_HINT_MEMBER,
   CONTEXT_OVERFLOW_HINT,
   CONTEXT_OVERFLOW_MESSAGE,
   MODEL_RETIRED_MESSAGE,
@@ -330,5 +333,33 @@ describe("cannedProviderMessage", () => {
     // presentProviderError, by contrast, echoes these verbatim — which is only
     // safe because its callers pass provider-facing text by construction.
     expect(presentProviderError(text)).toBe(text);
+  });
+});
+
+describe("provider refusal → honest 'the provider declined' message and a way forward", () => {
+  const refusal =
+    "The provider refused this request (category: bio). Revise the request and try again.";
+
+  it("replaces the raw text with a message that says the provider declined, not that Pinchy failed", () => {
+    expect(presentProviderError(refusal, "claude-sonnet-5-5")).toBe(PROVIDER_REFUSAL_MESSAGE);
+    expect(cannedProviderMessage(refusal)).toBe(PROVIDER_REFUSAL_MESSAGE);
+    expect(PROVIDER_REFUSAL_MESSAGE).toMatch(/declined/i);
+    expect(PROVIDER_REFUSAL_MESSAGE).not.toMatch(/LLM request failed/i);
+  });
+
+  it("tells a member to rephrase or ask an administrator for another model", () => {
+    expect(getErrorHint(refusal, "member")).toBe(PROVIDER_REFUSAL_HINT_MEMBER);
+    expect(PROVIDER_REFUSAL_HINT_MEMBER).toMatch(/rephras/i);
+    expect(PROVIDER_REFUSAL_HINT_MEMBER).toMatch(/administrator/i);
+  });
+
+  it("tells an admin to rephrase or pick a different model in the agent's settings", () => {
+    expect(getErrorHint(refusal, "admin")).toBe(PROVIDER_REFUSAL_HINT_ADMIN);
+    expect(PROVIDER_REFUSAL_HINT_ADMIN).toMatch(/different model/i);
+  });
+
+  it("does not promise a fallback model: OpenClaw ends a refused run without failover", () => {
+    expect(PROVIDER_REFUSAL_HINT_ADMIN).not.toMatch(/fallback/i);
+    expect(PROVIDER_REFUSAL_HINT_MEMBER).not.toMatch(/fallback/i);
   });
 });

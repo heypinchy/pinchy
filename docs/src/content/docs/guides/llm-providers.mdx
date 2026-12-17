@@ -238,6 +238,15 @@ When the provider returns a server error (HTTP 5xx) that Pinchy recognises as a 
 
 This avoids having to hunt through menus when a model goes down.
 
+### The provider declined to answer
+
+Sometimes the model provider refuses a request outright. Anthropic does this when its safety filters trigger, and they sometimes trigger on harmless questions, for example routine food-microbiology lab work. Pinchy then shows "The model provider declined to answer this request" instead of a generic failure. A refusal is the provider's decision: it is not an outage, your API key is fine, and sending the same message again will most likely be refused again.
+
+- **Rephrase the question.** Adding context about the legitimate purpose often helps.
+- **Ask an administrator to use a different model.** Admins can pick one in the agent's settings (gear icon → **General → Model**).
+
+Pinchy does not switch models for you. OpenClaw ends a refused run without retrying it and without moving on to a fallback model, so a configured fallback does not help here. The audit trail records the event as `chat.agent_error` with `errorClass: provider_refusal`; filter on it to see how often your agents run into this.
+
 ### A model was removed from Pinchy's list
 
 When a provider stops serving a model, Pinchy removes it from the model list (most recently eight Ollama Cloud models, see [Upgrading](/guides/upgrading/#eight-ollama-cloud-models-are-gone)). An agent that still names a removed model keeps that setting:

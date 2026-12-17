@@ -2,6 +2,7 @@ import {
   TRANSIENT_PATTERN,
   PROVIDER_CONFIG_PATTERN,
   PROVIDER_REJECTED_GENERIC_PATTERN,
+  PROVIDER_REFUSAL_PATTERN,
   isThoughtSignatureRejection,
   CONTEXT_OVERFLOW_PATTERN,
   matchesRetirement,
@@ -24,6 +25,19 @@ export const PROVIDER_SETTINGS_HINT =
 // hint. Only the banner uses this; the audit trail keeps the raw text.
 export const PROVIDER_REJECTED_GENERIC_MESSAGE =
   "The AI provider rejected the request. This is often a provider-account issue — billing, API key, or quota.";
+
+// The model provider declined to answer (Anthropic's "refusal" stop reason).
+// Honest about who decided: the provider, not Pinchy and not an outage — and it
+// can hit harmless prompts, so we say it may be a false alarm instead of
+// implying the question was improper. OpenClaw ends a refused run without retry
+// or failover, so the hints never promise an automatic fallback: they name what
+// the user can actually do (rephrase) and what an admin can do (another model).
+export const PROVIDER_REFUSAL_MESSAGE =
+  "The model provider declined to answer this request. Its safety filters sometimes trigger on harmless questions.";
+export const PROVIDER_REFUSAL_HINT_MEMBER =
+  "Try rephrasing your question, or ask your administrator to use a different model for this agent.";
+export const PROVIDER_REFUSAL_HINT_ADMIN =
+  "Try rephrasing the question, or choose a different model for this agent in its settings.";
 
 // A retired model can't be retried as-is — an admin needs to pick a different
 // one for this agent. Deliberately NOT an automatic swap: an admin pinned this
@@ -60,6 +74,10 @@ export const CONTEXT_OVERFLOW_MESSAGE =
   "This conversation is too long for the model's context window.";
 
 export function getErrorHint(errorText: string, userRole: string): string | null {
+  if (PROVIDER_REFUSAL_PATTERN.test(errorText)) {
+    return userRole === "admin" ? PROVIDER_REFUSAL_HINT_ADMIN : PROVIDER_REFUSAL_HINT_MEMBER;
+  }
+
   // Retirement first, same reasoning as context-overflow: specific, and must
   // not fall through to the generic/provider branches.
   if (matchesRetirement(errorText)) {
@@ -112,6 +130,9 @@ export function getErrorHint(errorText: string, userRole: string): string | null
  * the raw text when there's no canned rewrite.
  */
 export function cannedProviderMessage(errorText: string, modelName?: string): string | null {
+  if (PROVIDER_REFUSAL_PATTERN.test(errorText)) {
+    return PROVIDER_REFUSAL_MESSAGE;
+  }
   if (matchesRetirement(errorText)) {
     return MODEL_RETIRED_MESSAGE(modelName);
   }

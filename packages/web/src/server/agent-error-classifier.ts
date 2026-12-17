@@ -29,6 +29,7 @@ import {
   TRANSIENT_PATTERN,
   PROVIDER_CONFIG_PATTERN,
   PROVIDER_REJECTED_GENERIC_PATTERN,
+  PROVIDER_REFUSAL_PATTERN,
   isThoughtSignatureRejection,
   HTTP_5XX_PATTERN,
   matchesRetirement,
@@ -53,6 +54,7 @@ export type AgentErrorClass =
   | "transient"
   | "provider_config"
   | "provider_rejected_generic"
+  | "provider_refusal"
   | "silent_stream_timeout"
   | "unknown";
 
@@ -133,6 +135,9 @@ export function shouldPersistDurableError(errorClass: AgentErrorClass): boolean 
     case "model_retired":
     case "provider_config":
     case "provider_rejected_generic":
+    // The provider declined this prompt — permanent for this wording, but the user
+    // can rephrase and an admin can pick another model, so the banner is useful.
+    case "provider_refusal":
       return true;
     // Permanent and NON-actionable — a truly unrecognised failure with no
     // nameable cause. Nothing useful to put in a durable banner, so it shows
@@ -177,6 +182,12 @@ export function classifyAgentError(errorText: string): AgentErrorClass {
   // most-specific-first. See `matchesRetirement` for the token set and the
   // note that a fully collapsed "LLM request failed." carries no token and so
   // correctly stays `unknown`.
+  // A refusal is the provider's deliberate answer, not an outage: classified
+  // before the availability/config families so no stray token in its text can
+  // pull it into one of them.
+  if (PROVIDER_REFUSAL_PATTERN.test(errorText)) {
+    return "provider_refusal";
+  }
   if (matchesRetirement(errorText)) {
     return "model_retired";
   }
