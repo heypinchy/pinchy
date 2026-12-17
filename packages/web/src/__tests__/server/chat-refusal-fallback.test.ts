@@ -189,8 +189,8 @@ describe("chatWithRefusalFallback", () => {
 
   it("does not fall back when OpenClaw says a tool may already have acted", async () => {
     const afterWrite: ChatChunk[] = [
-      { type: "tool_use", text: "", runId: "r1", toolName: "pinchy_write" } as ChatChunk,
-      { type: "tool_result", text: "", runId: "r1" } as ChatChunk,
+      { type: "tool_use", text: "pinchy_write", runId: "r1" },
+      { type: "tool_result", text: "pinchy_write: ok", runId: "r1" },
       { type: "error", text: REFUSAL_AFTER_SIDE_EFFECTS, runId: "r1" },
       { type: "done", text: "", runId: "r1" },
     ];
@@ -204,10 +204,47 @@ describe("chatWithRefusalFallback", () => {
     expect(chat).toHaveBeenCalledTimes(1);
   });
 
+  // openclaw-node turns OpenClaw's lifecycle error into the error chunk, and
+  // that text never carries the side-effects note: OpenClaw appends the note
+  // only to the reply payload. So the wrapper has to see the tools itself.
+  it("does not fall back after a tool that is not replay-safe, even without OpenClaw's note", async () => {
+    const afterSend: ChatChunk[] = [
+      { type: "tool_use", text: "email_send", runId: "r1" },
+      { type: "tool_result", text: "email_send: sent", runId: "r1" },
+      { type: "error", text: REFUSAL, runId: "r1" },
+      { type: "done", text: "", runId: "r1" },
+    ];
+    const chat = vi.fn().mockImplementationOnce(stream(afterSend));
+    const resolveFallback = vi.fn(async () => FALLBACK);
+
+    const out = await collect(chatWithRefusalFallback("q", baseOptions, { chat, resolveFallback }));
+
+    expect(out).toEqual(afterSend);
+    expect(chat).toHaveBeenCalledTimes(1);
+    expect(resolveFallback).not.toHaveBeenCalled();
+  });
+
+  it("does not fall back after a tool it cannot name", async () => {
+    // openclaw-node reports a tool event without a name as "unknown".
+    const afterUnknown: ChatChunk[] = [
+      { type: "tool_use", text: "knowledge_search", runId: "r1" },
+      { type: "tool_use", text: "unknown", runId: "r1" },
+      { type: "error", text: REFUSAL, runId: "r1" },
+      { type: "done", text: "", runId: "r1" },
+    ];
+    const chat = vi.fn().mockImplementationOnce(stream(afterUnknown));
+    const resolveFallback = vi.fn(async () => FALLBACK);
+
+    const out = await collect(chatWithRefusalFallback("q", baseOptions, { chat, resolveFallback }));
+
+    expect(out).toEqual(afterUnknown);
+    expect(resolveFallback).not.toHaveBeenCalled();
+  });
+
   it("falls back after replay-safe tool calls, which OpenClaw does not flag", async () => {
     const afterSearch: ChatChunk[] = [
-      { type: "tool_use", text: "", runId: "r1", toolName: "knowledge_search" } as ChatChunk,
-      { type: "tool_result", text: "", runId: "r1" } as ChatChunk,
+      { type: "tool_use", text: "knowledge_search", runId: "r1" },
+      { type: "tool_result", text: "knowledge_search: 3 hits", runId: "r1" },
       { type: "error", text: REFUSAL, runId: "r1" },
       { type: "done", text: "", runId: "r1" },
     ];

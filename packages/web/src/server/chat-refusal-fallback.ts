@@ -1,4 +1,5 @@
 import type { ChatChunk, ChatOptions } from "openclaw-node";
+import { getReplaySafePinchyToolNames } from "@/lib/openclaw-config/plugin-manifest-loader";
 import {
   POSSIBLE_TOOL_SIDE_EFFECTS_PATTERN,
   PROVIDER_REFUSAL_PATTERN,
@@ -25,11 +26,15 @@ import {
  *     provider model-list fetch;
  *   - no answer text has reached the user yet — a second answer under half of
  *     the first one is worse than the refusal;
- *   - OpenClaw did not append its "some tool actions may have already been
- *     executed" note. It sets that note when a tool ran that is not declared
- *     `replaySafe` in its plugin manifest, so tool calls are fine as long as
- *     they were reads (knowledge_search, pinchy_read, …) and a write is never
- *     repeated;
+ *   - every tool the refused attempt ran is declared `replaySafe` in its Pinchy
+ *     plugin manifest (getReplaySafePinchyToolNames), so tool calls are fine
+ *     as long as they were reads (knowledge_search, pinchy_read, …) and a
+ *     send or a write is never repeated. A tool from anywhere else, or one
+ *     openclaw-node could not name ("unknown"), counts as unsafe. The wrapper
+ *     reads the tools off the stream itself: OpenClaw's "some tool actions may
+ *     have already been executed" note goes only into the reply payload, never
+ *     into the lifecycle error that becomes the error chunk here. The note is
+ *     still honoured if it ever arrives;
  *   - the turn was not stopped.
  *
  * At most once: a refusal from the fallback model reaches the caller like any
@@ -66,6 +71,7 @@ export async function* chatWithRefusalFallback(
   deps: RefusalFallbackDeps
 ): AsyncGenerator<ChatChunk> {
   let sawText = false;
+  let ranUnsafeTool = false;
   let refusal: ChatChunk | null = null;
   // What the refused attempt sends after the refusal (its trailing `done`).
   // Held back until we know whether a second try replaces it.
@@ -79,6 +85,7 @@ export async function* chatWithRefusalFallback(
     if (
       chunk.type === "error" &&
       !sawText &&
+      !ranUnsafeTool &&
       PROVIDER_REFUSAL_PATTERN.test(chunk.text) &&
       !POSSIBLE_TOOL_SIDE_EFFECTS_PATTERN.test(chunk.text) &&
       !deps.shouldStop?.()
@@ -87,6 +94,9 @@ export async function* chatWithRefusalFallback(
       continue;
     }
     if (chunk.type === "text" && chunk.text) sawText = true;
+    if (chunk.type === "tool_use" && !getReplaySafePinchyToolNames().has(chunk.text)) {
+      ranUnsafeTool = true;
+    }
     yield chunk;
   }
 

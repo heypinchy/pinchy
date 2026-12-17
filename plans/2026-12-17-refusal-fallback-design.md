@@ -30,10 +30,14 @@ Read in `dist/redact-*.mjs`, `dist/failover-reasons-*.mjs`,
   `Chat stopped as a precaution. Review the findings in chat before continuing.`
   That is a deliberate stop on the provider's side, and we do **not** send it to
   another model: that would be routing around the safeguard.
-- When a tool ran that OpenClaw cannot prove harmless, the error text gains
-  "Note: some tool actions may have already been executed — please verify
-  before retrying." A plugin tool counts as harmless when its manifest declares
-  `toolMetadata.<tool>.replaySafe: true` and not `sideEffecting: true`.
+- When a tool ran that OpenClaw cannot prove harmless, it appends "Note: some
+  tool actions may have already been executed — please verify before
+  retrying." A plugin tool counts as harmless when its manifest declares
+  `toolMetadata.<tool>.replaySafe: true` and not `sideEffecting: true`. The
+  note goes only into the reply payload (the missing-reply builder of the
+  embedded agent). The lifecycle `phase: "error"` event, which openclaw-node
+  turns into the error chunk Pinchy sees, is formatted in `handleAgentEnd`
+  without it. So Pinchy cannot rely on the note.
 - `chat.send` accepts `suppressPromptPersistence`, but openclaw-node's `chat()`
   does not forward it.
 
@@ -46,8 +50,13 @@ per-turn model override. It only does so when **all** of these hold:
 1. The error is a refusal (`PROVIDER_REFUSAL_PATTERN`), not misalignment.
 2. Nothing was streamed to the user yet. A half-answer followed by a second
    answer from another model would be worse than the refusal.
-3. The side-effects note is absent. A turn that already wrote an email draft
-   or an Odoo record is never run twice.
+3. Every tool the refused attempt ran is replay-safe. The wrapper reads the
+   `tool_use` chunks off the stream (openclaw-node puts the tool name in
+   `text`) and checks each name against the `replaySafe` declarations in the
+   Pinchy plugin manifests (`getReplaySafePinchyToolNames`). Any other tool,
+   including one openclaw-node could only call "unknown", blocks the second
+   try. A turn that already sent an email or wrote an Odoo record is never run
+   twice. The side-effects note blocks it too, should it ever reach the stream.
 4. The user did not press Stop.
 5. A fallback model is configured, differs from the turn's model, passes
    `validateAgentModel`, and supports vision when the turn carries an image.
@@ -60,8 +69,8 @@ Exactly one retry. If the fallback refuses too, the user sees that refusal.
 ### Why read-only plugin tools are now `replaySafe`
 
 The knowledge-base agent calls `knowledge_search` before every answer. Without a
-declaration, every refusal after a lookup carries the side-effects note, and
-condition 3 would block the fallback on exactly the turns it exists for. We
+declaration, condition 3 would block the fallback after every lookup, on
+exactly the turns it exists for. We
 declare the read-only tools of `pinchy-docs`, `pinchy-email` (list, read,
 search), `pinchy-files`, `pinchy-knowledge` and `pinchy-odoo` replay-safe.
 `email_get_attachment` (writes into the workspace) and the web tools (outbound

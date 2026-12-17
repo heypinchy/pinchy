@@ -1,17 +1,18 @@
 // packages/web/src/__tests__/lib/manifest-replay-safe.test.ts
 //
 // `toolMetadata[tool].replaySafe` tells OpenClaw a tool may run twice without
-// harm. A turn that used only such tools ends a refusal without OpenClaw's
-// "some tool actions may have already been executed" note, and that note is
-// what keeps Pinchy's refusal fallback (server/chat-refusal-fallback.ts) from
-// sending a turn a second time. Without the declaration a knowledge-base agent,
-// which searches before nearly every answer, could never fall back at all.
+// harm, and Pinchy's refusal fallback (server/chat-refusal-fallback.ts) reads
+// the same declaration: it sends a refused turn again only when every tool the
+// turn ran is replay-safe (getReplaySafePinchyToolNames). Without the
+// declaration a knowledge-base agent, which searches before nearly every
+// answer, could never fall back at all.
 //
 // Wrongly marking a tool replay-safe would let a refused turn repeat a write,
 // a send or a delete. So the set is pinned here, tool by tool: widening it is a
 // reviewed change to this list, not a one-line manifest edit.
 import { describe, it, expect } from "vitest";
 import { KNOWN_PINCHY_PLUGINS, loadManifest } from "./plugin-tool-extraction";
+import { getReplaySafePinchyToolNames } from "@/lib/openclaw-config/plugin-manifest-loader";
 
 // Read-only tools. Each one only reads, or does something that running twice
 // leaves the same (email_read may set IMAP \Seen once; that is idempotent).
@@ -53,4 +54,10 @@ describe("manifest replay-safe tools", () => {
       }
     });
   }
+
+  it("is the set the refusal fallback reads at runtime", () => {
+    expect([...getReplaySafePinchyToolNames()].sort()).toEqual(
+      Object.values(REPLAY_SAFE).flat().sort()
+    );
+  });
 });
