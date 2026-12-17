@@ -224,6 +224,46 @@ describe("with a vision model resolved", () => {
       expect((await usageRow(job.id)).estimatedCostUsd).toBe("0.019500");
     });
 
+    it("prices the run with the gateway as it is when the run ends, not as it was when it began", async () => {
+      // The worker starts before the gateway client exists, and a config push
+      // drops the connection for a few seconds. A lookup made at the start of a
+      // long run would give the whole run a null cost for a blip long gone.
+      let gatewayUp = false;
+      mockGetModelPricing.mockImplementation(async () => {
+        if (!gatewayUp) throw new Error("gateway not connected");
+        return { input: 2, output: 10 };
+      });
+      mockResolveKbOcr.mockImplementation(async (deps) => ({
+        model: OCR_MODEL,
+        ocrPage: async () => {
+          deps?.onUsage?.({ inputTokens: 900, outputTokens: 40 });
+          gatewayUp = true;
+          return "text";
+        },
+      }));
+
+      const { job } = await enqueueAndRun();
+
+      expect((await usageRow(job.id)).estimatedCostUsd).toBe("0.002200");
+    });
+
+    it("rounds once for the run, not once per page request", async () => {
+      // Three requests of 0.0000005 USD each: the run is 0.0000015, which
+      // rounds to 0.000002. Rounded per request it would be 0.000003 or 0.
+      mockGetModelPricing.mockResolvedValue({ input: 0.5, output: 0 });
+      mockResolveKbOcr.mockImplementation(async (deps) => ({
+        model: OCR_MODEL,
+        ocrPage: async () => {
+          for (let i = 0; i < 3; i++) deps?.onUsage?.({ inputTokens: 1, outputTokens: 0 });
+          return "text";
+        },
+      }));
+
+      const { job } = await enqueueAndRun();
+
+      expect((await usageRow(job.id)).estimatedCostUsd).toBe("0.000002");
+    });
+
     it("leaves the cost empty when the table has no price for the model", async () => {
       mockGetModelPricing.mockResolvedValue(null);
 

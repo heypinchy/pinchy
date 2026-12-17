@@ -26,7 +26,7 @@ import { join } from "node:path";
 
 import { db } from "@/db";
 import { tryModelPricing } from "@/lib/usage-pricing";
-import { estimateTurnCostUsd, type ModelPricing } from "@/lib/usage-cost";
+import { turnCostUsd } from "@/lib/usage-cost";
 import { usageRecords } from "@/db/schema";
 import { appendAuditLog, type AuditLogEntry } from "@/lib/audit";
 import { safeProviderError } from "@/lib/audit";
@@ -99,10 +99,12 @@ interface OcrTally {
   inputTokens: number;
   outputTokens: number;
   /**
-   * What the page requests cost, summed per request. Null while the model has
-   * no price: unknown is not free, and the usage row must say so.
+   * One entry per page request. Kept as requests, not as a sum, because the
+   * price of a request depends on its own prompt size (Claude Haiku 5.5 costs
+   * five times as much past 100k tokens), and priced only when the run ends so
+   * a gateway that was away at the start does not zero the cost of the run.
    */
-  costUsd: number | null;
+  requests: Array<{ inputTokens: number; outputTokens: number }>;
 }
 
 /**
@@ -134,31 +136,16 @@ async function resolveIngestDeps(tally: { current: OcrTally | null }): Promise<I
   // Resolved once per run rather than per document: the model choice and the
   // provider key cannot meaningfully change mid-run, and re-resolving would
   // re-read settings once per PDF across a corpus of thousands.
-  let pricing: ModelPricing | null = null;
   const ocr = await resolveKbOcr({
     onUsage: ({ inputTokens, outputTokens }) => {
       const t = tally.current;
       if (!t) return;
       t.inputTokens += inputTokens;
       t.outputTokens += outputTokens;
-      if (pricing) {
-        // Priced per request: a prompt-length tier (Claude Haiku 5.5 costs five
-        // times as much past 100k tokens) is chosen by ONE page's prompt, and a
-        // run's summed input says nothing about that.
-        t.costUsd =
-          (t.costUsd ?? 0) +
-          Number(
-            estimateTurnCostUsd(
-              { inputTokens, outputTokens, cacheReadTokens: 0, cacheWriteTokens: 0 },
-              pricing,
-              inputTokens
-            )
-          );
-      }
+      t.requests.push({ inputTokens, outputTokens });
     },
   });
   if (ocr) {
-    pricing = await tryModelPricing(ocr.model);
     tally.current = {
       model: ocr.model,
       documents: 0,
@@ -166,7 +153,7 @@ async function resolveIngestDeps(tally: { current: OcrTally | null }): Promise<I
       skippedPages: 0,
       inputTokens: 0,
       outputTokens: 0,
-      costUsd: null,
+      requests: [],
     };
   }
 
@@ -387,6 +374,19 @@ export async function runNextIndexJob(opts: RunIndexJobOptions = {}): Promise<Kb
 async function recordOcrUsage(job: KbIndexJob, ocr: OcrTally | null): Promise<void> {
   if (!ocr || ocr.inputTokens + ocr.outputTokens === 0) return;
 
+  // Priced now, with the gateway as it is now. Null — unknown, not free — when
+  // the model has no price or the gateway cannot be asked.
+  const pricing = await tryModelPricing(ocr.model);
+  // Raw per request (the tier is chosen by that request's prompt), rounded once.
+  const costUsd = pricing
+    ? ocr.requests.reduce(
+        (sum, r) =>
+          sum +
+          turnCostUsd({ ...r, cacheReadTokens: 0, cacheWriteTokens: 0 }, pricing, r.inputTokens),
+        0
+      )
+    : null;
+
   try {
     await db.insert(usageRecords).values({
       // Same sentinel the plugin's vision reporter uses: nobody typed
@@ -400,7 +400,7 @@ async function recordOcrUsage(job: KbIndexJob, ocr: OcrTally | null): Promise<vo
       outputTokens: ocr.outputTokens,
       cacheReadTokens: 0,
       cacheWriteTokens: 0,
-      estimatedCostUsd: ocr.costUsd === null ? null : ocr.costUsd.toFixed(6),
+      estimatedCostUsd: costUsd === null ? null : costUsd.toFixed(6),
     });
   } catch (err) {
     // Telemetry must never take down a reindex that actually happened — the
