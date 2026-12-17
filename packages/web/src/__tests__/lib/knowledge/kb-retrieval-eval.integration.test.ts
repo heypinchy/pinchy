@@ -115,9 +115,11 @@ const ORG_ID = "org-kb-eval";
  *   PER_AXIS_RECALL_FLOOR= 0.9   (observed per-axis min 1.0)
  *   PER_AXIS_MRR_FLOOR   = 0.6   (observed per-axis min 0.75, on cross-lingual;
  *                                 0.6 leaves headroom for one slipped query)
- *   identifier MRR       = 0.76  (observed 0.8403; the lexical arm before rare
- *                                 terms and paths scored 0.7381, which this
- *                                 catches, while one slipped query, 0.7986,
+ *   identifier MRR       = 0.78  (observed 0.8403; the lexical arm before rare
+ *                                 terms and paths scored 0.7381 on the first
+ *                                 eleven queries, about 0.7599 with the
+ *                                 twelfth, which ranks first either way; this
+ *                                 catches it, while one slipped query, 0.7986,
  *                                 passes)
  */
 const RECALL_FLOOR = 0.9;
@@ -125,7 +127,7 @@ const MRR_FLOOR = 0.9;
 const NDCG_FLOOR = 0.9;
 const PER_AXIS_RECALL_FLOOR = 0.9;
 const PER_AXIS_MRR_FLOOR = 0.6;
-const AXIS_MRR_FLOORS: Partial<Record<KbEvalAxis, number>> = { identifier: 0.76 };
+const AXIS_MRR_FLOORS: Partial<Record<KbEvalAxis, number>> = { identifier: 0.78 };
 
 /** A name-based (version 5) UUID for a logical chunk id: the same id on every run. */
 function stableChunkId(logicalId: string): string {
