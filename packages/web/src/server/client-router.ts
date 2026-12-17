@@ -6,6 +6,12 @@ import type {
   AgentWaitResult,
 } from "openclaw-node";
 import { chatWithDispatchRaceRetry } from "@/server/chat-dispatch-retry";
+import { chatWithRefusalFallback } from "@/server/chat-refusal-fallback";
+import {
+  loadRefusalFallbackConfig,
+  resolveRefusalFallback,
+} from "@/lib/model-resolver/refusal-fallback";
+import { requiredCapabilityForFile } from "@/lib/attachment-capability";
 import { dispatchableAgentIds, waitForAgentInRuntime } from "@/server/agent-readiness";
 import type { WebSocket } from "ws";
 import {
@@ -649,6 +655,20 @@ export class ClientRouter {
         }
       }
 
+      // Where this turn goes once if the provider refuses it
+      // (chat-refusal-fallback.ts). Decided now, against the model the turn
+      // actually runs on — an image turn may already be on a vision fallback.
+      const refusalFallback = turnModelRef
+        ? resolveRefusalFallback({
+            turnModel: turnModelRef,
+            config: await loadRefusalFallbackConfig(),
+            turnNeedsVision: chatAttachments.some(
+              (a) => requiredCapabilityForFile(a.mimeType ?? "") === "vision"
+            ),
+            modelSupportsVision: isModelVisionCapable,
+          })
+        : null;
+
       if (chatAttachments.length > 0) {
         chatOptions.attachments = chatAttachments;
       }
@@ -758,13 +778,49 @@ export class ClientRouter {
       const thisTurn: { run?: ActiveRun } = {};
 
       const stream = chatWithDispatchRaceRetry(text, chatOptions as ChatOptions, {
-        chat: (m, o) => {
-          // Before the dispatch goes out: should this turn be stopped while
-          // OpenClaw prepares it, the follow-up must learn that OpenClaw turned
-          // it away — an answer the stopped stream no longer reads.
-          watchDispatchRejections(this.openclawClient);
-          return this.openclawClient.chat(m, o);
-        },
+        chat: (m, o) =>
+          chatWithRefusalFallback(m, o, {
+            chat: (m2, o2) => {
+              // Before the dispatch goes out: should this turn be stopped while
+              // OpenClaw prepares it, the follow-up must learn that OpenClaw turned
+              // it away — an answer the stopped stream no longer reads.
+              watchDispatchRejections(this.openclawClient);
+              return this.openclawClient.chat(m2, o2);
+            },
+            fallback:
+              refusalFallback?.kind === "use"
+                ? { provider: refusalFallback.provider, model: refusalFallback.model }
+                : null,
+            shouldStop: () => thisTurn.run?.abortedByUser === true,
+            // Governance: the turn went to a model other than the agent's. A
+            // CISO reads the switch here, and usage prices the second attempt
+            // at the fallback model's rate (per-turn model, usage-per-turn.ts).
+            // The swallowed refusal writes no `chat.agent_error`: this row is
+            // its record. Non-request (WS) context: record-on-failure.
+            onFallback: async ({ category }) => {
+              if (refusalFallback?.kind !== "use") return;
+              const entry = {
+                actorType: "user" as const,
+                actorId: this.userId,
+                eventType: "chat.refusal_fallback" as const,
+                resource: `agent:${message.agentId}`,
+                detail: {
+                  agent: { id: agent.id, name: agent.name },
+                  chatId: auditChatId(sessionKey),
+                  fromModel: turnModelRef,
+                  toModel: `${refusalFallback.provider}/${refusalFallback.model}`,
+                  reason: "provider_refusal",
+                  category,
+                },
+                outcome: "success" as const,
+              };
+              try {
+                await appendAuditLog(entry);
+              } catch (err) {
+                recordAuditFailure(err, entry);
+              }
+            },
+          }),
         // Stopped (stop button or deactivation) while the dispatch race keeps
         // it pending: the session-only abort found nothing running, so the
         // retry must not dispatch it again.

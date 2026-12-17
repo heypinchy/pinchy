@@ -1,0 +1,238 @@
+// The refusal fallback: when the model provider declines a turn (Anthropic's
+// `stop_reason: "refusal"`), send the same turn once more to the fallback model
+// an admin configured. OpenClaw's own model failover does not fire on a refusal
+// (2026.12.1: refusal is a terminal outcome, not a failover reason), so Pinchy
+// re-dispatches. These tests pin when it may do that, and when it must not.
+
+import { describe, it, expect, vi } from "vitest";
+import type { ChatChunk, ChatOptions } from "openclaw-node";
+import { chatWithRefusalFallback } from "@/server/chat-refusal-fallback";
+
+const REFUSAL =
+  "The provider refused this request (category: bio). Revise the request and try again.";
+const REFUSAL_AFTER_SIDE_EFFECTS =
+  REFUSAL +
+  "\n\nNote: some tool actions may have already been executed — please verify before retrying.";
+const FALLBACK = { provider: "anthropic", model: "claude-sonnet-5" };
+
+function stream(chunks: ChatChunk[]) {
+  return async function* (): AsyncGenerator<ChatChunk> {
+    for (const c of chunks) yield c;
+  };
+}
+
+async function collect(gen: AsyncGenerator<ChatChunk>): Promise<ChatChunk[]> {
+  const out: ChatChunk[] = [];
+  for await (const c of gen) out.push(c);
+  return out;
+}
+
+const refusedAttempt: ChatChunk[] = [
+  { type: "userMessagePersisted", clientMessageId: "cm-1", runId: "r1" } as ChatChunk,
+  { type: "error", text: REFUSAL, runId: "r1" },
+  { type: "done", text: "", runId: "r1" },
+];
+const answeredAttempt: ChatChunk[] = [
+  { type: "text", text: "Listeria grows at 4 °C.", runId: "r2" },
+  { type: "done", text: "", runId: "r2" },
+];
+
+const baseOptions: ChatOptions = {
+  agentId: "agent-1",
+  sessionKey: "agent:agent-1:direct:user-1",
+  provider: "anthropic",
+  model: "claude-haiku-5-5",
+  clientMessageId: "cm-1",
+} as ChatOptions;
+
+describe("chatWithRefusalFallback", () => {
+  it("swallows the refusal and sends the turn again to the fallback model", async () => {
+    const chat = vi
+      .fn()
+      .mockImplementationOnce(stream(refusedAttempt))
+      .mockImplementationOnce(stream(answeredAttempt));
+    const onFallback = vi.fn();
+
+    const out = await collect(
+      chatWithRefusalFallback("Does listeria grow in the fridge?", baseOptions, {
+        chat,
+        fallback: FALLBACK,
+        onFallback,
+      })
+    );
+
+    expect(out).toEqual([refusedAttempt[0], ...answeredAttempt]);
+    expect(chat).toHaveBeenCalledTimes(2);
+    const [message, options] = chat.mock.calls[1];
+    expect(message).toBe("Does listeria grow in the fridge?");
+    expect(options).toMatchObject({
+      agentId: "agent-1",
+      sessionKey: "agent:agent-1:direct:user-1",
+      provider: "anthropic",
+      model: "claude-sonnet-5",
+    });
+    // The first attempt already acknowledged the user's message; a second ack
+    // for the same id is noise at best.
+    expect(options).not.toHaveProperty("clientMessageId");
+    expect(onFallback).toHaveBeenCalledWith({ providerError: REFUSAL, category: "bio" });
+  });
+
+  it("awaits the fallback callback before it dispatches again", async () => {
+    const order: string[] = [];
+    const chat = vi
+      .fn()
+      .mockImplementationOnce(stream(refusedAttempt))
+      .mockImplementationOnce(async function* () {
+        order.push("dispatch");
+        yield* stream(answeredAttempt)();
+      });
+    const onFallback = vi.fn(async () => {
+      await Promise.resolve();
+      order.push("audit");
+    });
+
+    await collect(
+      chatWithRefusalFallback("q", baseOptions, { chat, fallback: FALLBACK, onFallback })
+    );
+
+    expect(order).toEqual(["audit", "dispatch"]);
+  });
+
+  it("falls back at most once: a refusal from the fallback model reaches the caller", async () => {
+    const secondRefusal: ChatChunk[] = [
+      { type: "error", text: REFUSAL, runId: "r2" },
+      { type: "done", text: "", runId: "r2" },
+    ];
+    const chat = vi
+      .fn()
+      .mockImplementationOnce(stream(refusedAttempt))
+      .mockImplementationOnce(stream(secondRefusal));
+
+    const out = await collect(
+      chatWithRefusalFallback("q", baseOptions, { chat, fallback: FALLBACK })
+    );
+
+    expect(chat).toHaveBeenCalledTimes(2);
+    expect(out.slice(1)).toEqual(secondRefusal);
+  });
+
+  it("passes the refusal through when no fallback applies to this turn", async () => {
+    const chat = vi.fn().mockImplementationOnce(stream(refusedAttempt));
+    const onFallback = vi.fn();
+
+    const out = await collect(
+      chatWithRefusalFallback("q", baseOptions, { chat, fallback: null, onFallback })
+    );
+
+    expect(out).toEqual(refusedAttempt);
+    expect(chat).toHaveBeenCalledTimes(1);
+    expect(onFallback).not.toHaveBeenCalled();
+  });
+
+  it("does not fall back once answer text has streamed", async () => {
+    const partial: ChatChunk[] = [
+      { type: "text", text: "Listeria is", runId: "r1" },
+      { type: "error", text: REFUSAL, runId: "r1" },
+      { type: "done", text: "", runId: "r1" },
+    ];
+    const chat = vi.fn().mockImplementationOnce(stream(partial));
+
+    const out = await collect(
+      chatWithRefusalFallback("q", baseOptions, { chat, fallback: FALLBACK })
+    );
+
+    expect(out).toEqual(partial);
+    expect(chat).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not fall back when OpenClaw says a tool may already have acted", async () => {
+    const afterWrite: ChatChunk[] = [
+      { type: "tool_use", text: "", runId: "r1", toolName: "pinchy_write" } as ChatChunk,
+      { type: "tool_result", text: "", runId: "r1" } as ChatChunk,
+      { type: "error", text: REFUSAL_AFTER_SIDE_EFFECTS, runId: "r1" },
+      { type: "done", text: "", runId: "r1" },
+    ];
+    const chat = vi.fn().mockImplementationOnce(stream(afterWrite));
+
+    const out = await collect(
+      chatWithRefusalFallback("q", baseOptions, { chat, fallback: FALLBACK })
+    );
+
+    expect(out).toEqual(afterWrite);
+    expect(chat).toHaveBeenCalledTimes(1);
+  });
+
+  it("falls back after replay-safe tool calls, which OpenClaw does not flag", async () => {
+    const afterSearch: ChatChunk[] = [
+      { type: "tool_use", text: "", runId: "r1", toolName: "knowledge_search" } as ChatChunk,
+      { type: "tool_result", text: "", runId: "r1" } as ChatChunk,
+      { type: "error", text: REFUSAL, runId: "r1" },
+      { type: "done", text: "", runId: "r1" },
+    ];
+    const chat = vi
+      .fn()
+      .mockImplementationOnce(stream(afterSearch))
+      .mockImplementationOnce(stream(answeredAttempt));
+
+    const out = await collect(
+      chatWithRefusalFallback("q", baseOptions, { chat, fallback: FALLBACK })
+    );
+
+    expect(out).toEqual([afterSearch[0], afterSearch[1], ...answeredAttempt]);
+    expect(chat).toHaveBeenCalledTimes(2);
+  });
+
+  it("leaves other errors alone", async () => {
+    const rateLimited: ChatChunk[] = [
+      { type: "error", text: "429 rate limit exceeded", runId: "r1" },
+      { type: "done", text: "", runId: "r1" },
+    ];
+    const chat = vi.fn().mockImplementationOnce(stream(rateLimited));
+
+    const out = await collect(
+      chatWithRefusalFallback("q", baseOptions, { chat, fallback: FALLBACK })
+    );
+
+    expect(out).toEqual(rateLimited);
+    expect(chat).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not send a stopped turn again", async () => {
+    const chat = vi.fn().mockImplementationOnce(stream(refusedAttempt));
+    const onFallback = vi.fn();
+
+    const out = await collect(
+      chatWithRefusalFallback("q", baseOptions, {
+        chat,
+        fallback: FALLBACK,
+        onFallback,
+        shouldStop: () => true,
+      })
+    );
+
+    expect(out).toEqual(refusedAttempt);
+    expect(chat).toHaveBeenCalledTimes(1);
+    expect(onFallback).not.toHaveBeenCalled();
+  });
+
+  it("reports a refusal without a category as null", async () => {
+    const bare: ChatChunk[] = [
+      { type: "error", text: "Unhandled stop reason: refusal", runId: "r1" },
+      { type: "done", text: "", runId: "r1" },
+    ];
+    const chat = vi
+      .fn()
+      .mockImplementationOnce(stream(bare))
+      .mockImplementationOnce(stream(answeredAttempt));
+    const onFallback = vi.fn();
+
+    await collect(
+      chatWithRefusalFallback("q", baseOptions, { chat, fallback: FALLBACK, onFallback })
+    );
+
+    expect(onFallback).toHaveBeenCalledWith({
+      providerError: "Unhandled stop reason: refusal",
+      category: null,
+    });
+  });
+});

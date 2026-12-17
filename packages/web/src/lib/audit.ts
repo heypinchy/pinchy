@@ -182,6 +182,10 @@ export type AuditEventType =
   | "chat.run_aborted"
   | "chat.run_completed_after_disconnect"
   | "chat.image_model_fallback"
+  // A provider refused a turn (Anthropic `stop_reason: "refusal"`) and Pinchy
+  // sent it once more to the admin's refusal fallback model. `detail` carries
+  // fromModel, toModel, the refusal category and the agent snapshot.
+  | "chat.refusal_fallback"
   // A send refused by an instance policy (Settings → Organization → Member
   // access, cost budgets) rather than by access. `detail.reason` names the
   // rule, `detail.agent` snapshots the agent.
