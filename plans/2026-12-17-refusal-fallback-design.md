@@ -60,7 +60,9 @@ per-turn model override. It only does so when **all** of these hold:
 4. The user did not press Stop. The wrapper reads Stop at the refusal and
    again after each wait before the second try: the rest of the refused
    attempt, the fallback lookup and the audit write. A Stop in the last of
-   these leaves a `chat.refusal_fallback` row for a second try that never ran.
+   these leaves a `chat.refusal_fallback` row for a second try that never ran;
+   the row records the decision. The chat gets no `model_switch` frame then,
+   so a stopped turn never shows "Answered by" on an answer that never came.
 5. A fallback model is configured, differs from the turn's model, passes
    `validateAgentModel`, and supports vision when the turn carries an image.
 6. It is on the same provider, **or** the admin explicitly allowed other

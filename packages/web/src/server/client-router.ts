@@ -828,6 +828,10 @@ export class ClientRouter {
               // …and the user reads it in the chat: the answer that follows
               // came from another model than the one this agent runs on. Sent
               // before the second attempt, so it precedes the answer's chunks.
+              // Stopped during the audit write: the wrapper skips the second
+              // attempt, so there is no answer to label. The row stays; it
+              // records the decision, not an answer.
+              if (thisTurn.run?.abortedByUser) return;
               this.broadcastForRun(sessionKey, clientWs, {
                 type: "model_switch",
                 messageId,

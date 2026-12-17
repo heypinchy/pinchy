@@ -5648,6 +5648,41 @@ describe("ClientRouter", () => {
       expect(switchIdx).toBeLessThan(chunkIdx);
     });
 
+    // Stop pressed while the switch is being recorded: the second attempt never
+    // runs (the wrapper reads Stop again), so the chat must not be told that
+    // another model answered. The audit row may stay; it records the decision.
+    it("tells the chat nothing about a switch the user stopped while it was recorded", async () => {
+      mockLoadRefusalFallbackConfig.mockResolvedValue({
+        model: "anthropic/claude-sonnet-5",
+        allowCrossProvider: false,
+      });
+      refused();
+      Object.assign(mockOpenClawClient, {
+        chatAbort: vi.fn().mockResolvedValue({ ok: true, aborted: true }),
+      });
+      const clientWs = createMockClientWs();
+      mockAppendAuditLog.mockImplementation(async (entry: { eventType: string }) => {
+        if (entry.eventType === "chat.refusal_fallback") {
+          await router.handleMessage(clientWs as any, { type: "abort", agentId: "agent-1" });
+        }
+      });
+
+      try {
+        await router.handleMessage(clientWs as any, {
+          type: "message",
+          content: "Does listeria grow in the fridge?",
+          agentId: "agent-1",
+        });
+      } finally {
+        // vi.clearAllMocks keeps implementations: put the default back.
+        mockAppendAuditLog.mockResolvedValue(undefined);
+      }
+
+      expect(mockChat).toHaveBeenCalledTimes(1);
+      const sent = clientWs.sent.map((s: string) => JSON.parse(s));
+      expect(sent.some((m: { type: string }) => m.type === "model_switch")).toBe(false);
+    });
+
     it("keeps a refused turn on its provider when the fallback is elsewhere and crossing is not allowed", async () => {
       mockLoadRefusalFallbackConfig.mockResolvedValue({
         model: "openai/gpt-5",
