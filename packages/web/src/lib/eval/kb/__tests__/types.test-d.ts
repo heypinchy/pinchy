@@ -61,13 +61,13 @@ test("RetrievedChunk field types mirror retrieve()'s return shape", () => {
 
 test("GoldQuery field types", () => {
   expectTypeOf<GoldQuery["id"]>().toEqualTypeOf<string>();
-  expectTypeOf<GoldQuery["lang"]>().toEqualTypeOf<"de" | "en">();
+  expectTypeOf<GoldQuery["lang"]>().toEqualTypeOf<"de" | "en" | "sl" | "pl">();
   expectTypeOf<GoldQuery["query"]>().toEqualTypeOf<string>();
   expectTypeOf<GoldQuery["relevantChunkIds"]>().toEqualTypeOf<string[]>();
   expectTypeOf<GoldQuery["axis"]>().toEqualTypeOf<KbEvalAxis>();
 });
 
-test("KbEvalAxis is exactly the eight behavioral axes", () => {
+test("KbEvalAxis is exactly the nine behavioral axes", () => {
   expectTypeOf<KbEvalAxis>().toEqualTypeOf<
     | "happy"
     | "path-citation"
@@ -77,6 +77,7 @@ test("KbEvalAxis is exactly the eight behavioral axes", () => {
     | "cross-lingual"
     | "freshness"
     | "crowding"
+    | "identifier"
   >();
 });
 

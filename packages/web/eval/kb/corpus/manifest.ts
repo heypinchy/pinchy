@@ -39,6 +39,13 @@
  *   datasheet and a multi-section compilation binder that reworded the same
  *   Petrifilm incubation fact. The binder's chunks must not crowd the
  *   datasheet out of the fused result list (crowding axis; #858).
+ * - `suppliers/**` — supplier specs and certificates keyed by product codes
+ *   (`KS-4410-C`, `PX250`), certificate numbers (`H-77812`) and
+ *   abbreviations (`SDS`, `WGK`, `SVHC`). Near-identical datasheets differ
+ *   only in the code and its figures, and three documents carry their code
+ *   in the folder or file name alone (identifier axis). This is the shape of
+ *   a real supplier archive: English specs, questions in other languages,
+ *   and the identifier as the one term that crosses the language gap.
  *
  * Chunk-id scheme: `<docdir-or-basename>/<basename>#c<N>` — e.g.
  * `handbook-2011/policy#c1`, `product-insert#c1`. Ids are globally unique
@@ -431,6 +438,125 @@ export const KB_EVAL_CORPUS: CorpusDoc[] = [
         id: "quality-binder#c5",
         page: 1,
         text: "Section 5 — Records retention. Completed bench sheets are retained for five years and archived to the OLD folder once superseded by a newer revision.",
+      },
+    ],
+  },
+  // --- identifier axis: supplier documents keyed by product codes,
+  //     certificate numbers and abbreviations. The two Kestrel datasheets are
+  //     deliberately near-identical apart from the compound code and its
+  //     figures, so an embedding that blurs `KS-4410-C` into `KS-4420-B`
+  //     answers with the wrong compound. The two declarations of conformity
+  //     share a basename and never name their compound in the body: the code
+  //     lives only in the folder (`KS-4410-C/`, `KS-4420-B/`), as it does for
+  //     a scanned certificate whose table the extractor lost. Likewise the
+  //     safety data sheet names `Velaclean 118` and only its file name says
+  //     `VC-118` and `SDS`. The Brightline overview puts two transmitters
+  //     (`PX200`, `PX250`) in one document, one per chunk.
+  {
+    sourcePath: "/data/suppliers/kestrel-seals/KS-4410-C_datasheet.md",
+    file: "suppliers/kestrel-seals/KS-4410-C_datasheet.md",
+    chunks: [
+      {
+        id: "suppliers/kestrel-seals/KS-4410-C_datasheet#c1",
+        page: 1,
+        text: "Compound KS-4410-C is a fluoroelastomer (FKM) with a hardness of 75 Shore A. Continuous service temperature ranges from minus 20 degrees Celsius to plus 200 degrees Celsius; short peaks up to 230 degrees Celsius are tolerated.",
+      },
+      {
+        id: "suppliers/kestrel-seals/KS-4410-C_datasheet#c2",
+        page: 1,
+        text: "KS-4410-C shows excellent resistance to mineral oils, diesel fuel and aliphatic hydrocarbons. It is not recommended for hot water, steam or ketones, which cause swelling and loss of tensile strength.",
+      },
+    ],
+  },
+  {
+    sourcePath: "/data/suppliers/kestrel-seals/KS-4420-B_datasheet.md",
+    file: "suppliers/kestrel-seals/KS-4420-B_datasheet.md",
+    chunks: [
+      {
+        id: "suppliers/kestrel-seals/KS-4420-B_datasheet#c1",
+        page: 1,
+        text: "Compound KS-4420-B is an ethylene propylene diene rubber (EPDM) with a hardness of 70 Shore A. Continuous service temperature ranges from minus 40 degrees Celsius to plus 150 degrees Celsius; short peaks up to 170 degrees Celsius are tolerated.",
+      },
+      {
+        id: "suppliers/kestrel-seals/KS-4420-B_datasheet#c2",
+        page: 1,
+        text: "KS-4420-B shows excellent resistance to hot water, steam up to 150 degrees Celsius and dilute acids and alkalis. It is not recommended for mineral oils or fuels, which cause swelling and loss of tensile strength.",
+      },
+    ],
+  },
+  {
+    sourcePath: "/data/suppliers/kestrel-seals/KS-4410-C/declaration-of-conformity.md",
+    file: "suppliers/kestrel-seals/KS-4410-C/declaration-of-conformity.md",
+    chunks: [
+      {
+        id: "suppliers/kestrel-seals/KS-4410-C/declaration-of-conformity#c1",
+        page: 1,
+        text: "Kestrel Seals declares that the elastomer compound covered by this file complies with REACH Regulation (EC) No 1907/2006 and contains no substance of very high concern (SVHC) above 0.1 percent by weight. The compound is not approved for contact with food. Valid until 31 March 2027.",
+      },
+    ],
+  },
+  {
+    sourcePath: "/data/suppliers/kestrel-seals/KS-4420-B/declaration-of-conformity.md",
+    file: "suppliers/kestrel-seals/KS-4420-B/declaration-of-conformity.md",
+    chunks: [
+      {
+        id: "suppliers/kestrel-seals/KS-4420-B/declaration-of-conformity#c1",
+        page: 1,
+        text: "Kestrel Seals declares that the elastomer compound covered by this file complies with Regulation (EC) No 1935/2004 and FDA 21 CFR 177.2600 for repeated-use contact with food. Overall migration was tested in 3 percent acetic acid at 70 degrees Celsius for 2 hours. Valid until 30 June 2027.",
+      },
+    ],
+  },
+  {
+    sourcePath: "/data/suppliers/vela-chem/VC-118_SDS.md",
+    file: "suppliers/vela-chem/VC-118_SDS.md",
+    chunks: [
+      {
+        id: "suppliers/vela-chem/VC-118_SDS#c1",
+        page: 1,
+        text: "Section 1, identification: Velaclean 118 is an alkaline industrial cleaner supplied by Vela Chemicals for removing oil and protein residues from stainless steel equipment. Section 9, physical and chemical properties: the flash point is 62 degrees Celsius and the pH of the concentrate is 12.8.",
+      },
+      {
+        id: "suppliers/vela-chem/VC-118_SDS#c2",
+        page: 1,
+        text: "Section 12, ecological information: the product is classified in water hazard class WGK 1 (slightly hazardous to water). Do not discharge the undiluted concentrate into drains; neutralise to pH 6 to 9 before disposal.",
+      },
+    ],
+  },
+  {
+    sourcePath: "/data/suppliers/norvik-metal/surface-treatment-statement.md",
+    file: "suppliers/norvik-metal/surface-treatment-statement.md",
+    chunks: [
+      {
+        id: "suppliers/norvik-metal/surface-treatment-statement#c1",
+        page: 1,
+        text: "All stainless steel fittings supplied by Norvik Metalworks are pickled after machining. Passivation: every wetted part is passivated in citric acid according to ASTM A967 and rinsed with deionised water, which restores the chromium oxide layer after welding and cutting.",
+      },
+    ],
+  },
+  {
+    sourcePath: "/data/suppliers/norvik-metal/inspection-certificate-H-77812.md",
+    file: "suppliers/norvik-metal/inspection-certificate-H-77812.md",
+    chunks: [
+      {
+        id: "suppliers/norvik-metal/inspection-certificate-H-77812#c1",
+        page: 1,
+        text: "Material: stainless steel round bar, grade 1.4404 (AISI 316L), diameter 40 millimetres. Heat number H-77812. Tensile strength 590 MPa, yield strength 290 MPa, elongation 48 percent. Released by the Norvik Metalworks inspection department, independent of production.",
+      },
+    ],
+  },
+  {
+    sourcePath: "/data/suppliers/brightline/pressure-transmitters.md",
+    file: "suppliers/brightline/pressure-transmitters.md",
+    chunks: [
+      {
+        id: "suppliers/brightline/pressure-transmitters#c1",
+        page: 1,
+        text: "The PX200 pressure transmitter measures from 0 to 16 bar with an accuracy of 0.25 percent of span and a 4 to 20 mA two-wire output. Process connection is G1/2 male thread.",
+      },
+      {
+        id: "suppliers/brightline/pressure-transmitters#c2",
+        page: 1,
+        text: "The PX250 pressure transmitter measures from 0 to 40 bar with an accuracy of 0.1 percent of span and a 0 to 10 V three-wire output. Process connection is a 1.5 inch tri-clamp for hygienic installations.",
       },
     ],
   },
