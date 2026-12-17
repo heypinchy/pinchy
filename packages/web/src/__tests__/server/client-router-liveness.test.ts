@@ -78,6 +78,8 @@ vi.mock("@/lib/agent-access", () => ({
   assertAgentAccess: vi.fn(() => {}),
   effectiveVisibility: (v: string) => v,
   isPersonalAgentPausedFor: vi.fn().mockResolvedValue(false),
+  canWriteAgent: (a: { isPersonal?: boolean; ownerId?: string | null }, u: string, r: string) =>
+    r === "admin" || Boolean(a.isPersonal && a.ownerId === u),
 }));
 
 vi.mock("@/lib/enterprise", () => ({
@@ -252,6 +254,35 @@ describe("ClientRouter liveness frames in the chat pipe (Part 1)", () => {
     expect(ws.sent.some((f) => f.type === "error")).toBe(true);
     // No false "completed" verdict on a failed run.
     expect(liveness(ws).some((f) => f.state === "completed")).toBe(false);
+  });
+
+  it.each([
+    ["the owner of a personal agent", { isPersonal: true, ownerId: "user-1" }, /in its settings/],
+    ["a member on a shared agent", { isPersonal: false, ownerId: null }, /administrator/],
+  ])("gives %s the matching hint on a refusal", async (_who, agentPatch, hint) => {
+    mockFindFirst.mockResolvedValue({ ...defaultAgent, ...agentPatch });
+    mockChat.mockReturnValue(
+      makeChunkStream([
+        {
+          type: "error",
+          text: "The provider refused this request (category: bio). Revise the request and try again.",
+          runId: "run-live",
+        },
+      ])
+    );
+    const router = new ClientRouter(
+      buildClient() as never,
+      "user-1",
+      "member",
+      sessionCache,
+      activeRuns
+    );
+    const ws = createMockWs();
+
+    await router.handleMessage(ws, { type: "message", content: "hi", agentId: "agent-1" });
+
+    const frame = ws.sent.find((f) => f.type === "error");
+    expect(frame?.hint).toMatch(hint);
   });
 
   it("emits liveness:failed for the silent-stream synthesised error too", async () => {
