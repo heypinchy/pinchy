@@ -14,13 +14,15 @@ import {
  * failover reason, so `agents.defaults.model.fallbacks` is never consulted for
  * it. Anthropic's own server-side fallback covers only some models (not Haiku
  * 5.5). The upstream ask — refusal as a failover reason — is drafted in
- * plans/refusal-fallback.md; once OpenClaw has it, this wrapper goes.
+ * plans/2026-12-17-refusal-fallback-design.md; once OpenClaw has it, this wrapper goes.
  *
  * When it sends the turn again, all of these hold:
  *   - the error is a refusal (PROVIDER_REFUSAL_PATTERN);
- *   - a fallback applies to this turn (`deps.fallback`, resolved by the caller:
- *     configured, a different model, same provider unless the admin allowed
- *     otherwise — see model-resolver/refusal-fallback.ts);
+ *   - a fallback applies to this turn (`deps.resolveFallback`: configured,
+ *     still available, a different model, same provider unless the admin
+ *     allowed otherwise — see model-resolver/refusal-fallback.ts). Asked only
+ *     after a refusal, so an ordinary turn pays for no settings read or
+ *     provider model-list fetch;
  *   - no answer text has reached the user yet — a second answer under half of
  *     the first one is worse than the refusal;
  *   - OpenClaw did not append its "some tool actions may have already been
@@ -40,13 +42,20 @@ import {
  */
 export interface RefusalFallbackDeps {
   chat: (message: string, options?: ChatOptions) => AsyncGenerator<ChatChunk>;
-  /** The model to send a refused turn to, or null when none applies to this turn. */
-  fallback: { provider: string; model: string } | null;
+  /**
+   * The model to send a refused turn to, or null when none applies to this
+   * turn. Called only once a refusal qualifies for a second try.
+   */
+  resolveFallback: () => Promise<{ provider: string; model: string } | null>;
   /**
    * Awaited before the second dispatch, so the trail records the switch even
    * when the fallback attempt never comes back.
    */
-  onFallback?: (info: { providerError: string; category: string | null }) => Promise<void> | void;
+  onFallback?: (info: {
+    providerError: string;
+    category: string | null;
+    fallback: { provider: string; model: string };
+  }) => Promise<void> | void;
   /** Has the user stopped this turn? A stopped turn is never sent again. */
   shouldStop?: () => boolean;
 }
@@ -57,28 +66,44 @@ export async function* chatWithRefusalFallback(
   deps: RefusalFallbackDeps
 ): AsyncGenerator<ChatChunk> {
   let sawText = false;
-  let refusal: string | null = null;
+  let refusal: ChatChunk | null = null;
+  // What the refused attempt sends after the refusal (its trailing `done`).
+  // Held back until we know whether a second try replaces it.
+  const afterRefusal: ChatChunk[] = [];
 
   for await (const chunk of deps.chat(message, options)) {
+    if (refusal) {
+      afterRefusal.push(chunk);
+      continue;
+    }
     if (
       chunk.type === "error" &&
-      deps.fallback &&
       !sawText &&
       PROVIDER_REFUSAL_PATTERN.test(chunk.text) &&
       !POSSIBLE_TOOL_SIDE_EFFECTS_PATTERN.test(chunk.text) &&
       !deps.shouldStop?.()
     ) {
-      // Leaving the loop also drops the refused attempt's trailing `done`.
-      refusal = chunk.text;
-      break;
+      refusal = chunk;
+      continue;
     }
     if (chunk.type === "text" && chunk.text) sawText = true;
     yield chunk;
   }
 
-  if (refusal === null || !deps.fallback) return;
+  if (!refusal) return;
 
-  await deps.onFallback?.({ providerError: refusal, category: providerRefusalCategory(refusal) });
+  const fallback = await deps.resolveFallback();
+  if (!fallback) {
+    yield refusal;
+    yield* afterRefusal;
+    return;
+  }
+
+  await deps.onFallback?.({
+    providerError: refusal.text,
+    category: providerRefusalCategory(refusal.text),
+    fallback,
+  });
 
   // The first attempt already acknowledged the user's message.
   const { clientMessageId: _ack, ...rest } = (options ?? {}) as ChatOptions & {
@@ -86,7 +111,7 @@ export async function* chatWithRefusalFallback(
   };
   yield* deps.chat(message, {
     ...rest,
-    provider: deps.fallback.provider,
-    model: deps.fallback.model,
+    provider: fallback.provider,
+    model: fallback.model,
   } as ChatOptions);
 }

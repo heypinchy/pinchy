@@ -56,7 +56,7 @@ describe("chatWithRefusalFallback", () => {
     const out = await collect(
       chatWithRefusalFallback("Does listeria grow in the fridge?", baseOptions, {
         chat,
-        fallback: FALLBACK,
+        resolveFallback: async () => FALLBACK,
         onFallback,
       })
     );
@@ -74,7 +74,11 @@ describe("chatWithRefusalFallback", () => {
     // The first attempt already acknowledged the user's message; a second ack
     // for the same id is noise at best.
     expect(options).not.toHaveProperty("clientMessageId");
-    expect(onFallback).toHaveBeenCalledWith({ providerError: REFUSAL, category: "bio" });
+    expect(onFallback).toHaveBeenCalledWith({
+      providerError: REFUSAL,
+      category: "bio",
+      fallback: FALLBACK,
+    });
   });
 
   it("awaits the fallback callback before it dispatches again", async () => {
@@ -92,7 +96,11 @@ describe("chatWithRefusalFallback", () => {
     });
 
     await collect(
-      chatWithRefusalFallback("q", baseOptions, { chat, fallback: FALLBACK, onFallback })
+      chatWithRefusalFallback("q", baseOptions, {
+        chat,
+        resolveFallback: async () => FALLBACK,
+        onFallback,
+      })
     );
 
     expect(order).toEqual(["audit", "dispatch"]);
@@ -109,7 +117,7 @@ describe("chatWithRefusalFallback", () => {
       .mockImplementationOnce(stream(secondRefusal));
 
     const out = await collect(
-      chatWithRefusalFallback("q", baseOptions, { chat, fallback: FALLBACK })
+      chatWithRefusalFallback("q", baseOptions, { chat, resolveFallback: async () => FALLBACK })
     );
 
     expect(chat).toHaveBeenCalledTimes(2);
@@ -121,12 +129,26 @@ describe("chatWithRefusalFallback", () => {
     const onFallback = vi.fn();
 
     const out = await collect(
-      chatWithRefusalFallback("q", baseOptions, { chat, fallback: null, onFallback })
+      chatWithRefusalFallback("q", baseOptions, {
+        chat,
+        resolveFallback: async () => null,
+        onFallback,
+      })
     );
 
     expect(out).toEqual(refusedAttempt);
     expect(chat).toHaveBeenCalledTimes(1);
     expect(onFallback).not.toHaveBeenCalled();
+  });
+
+  it("looks for a fallback only once the provider has refused", async () => {
+    const chat = vi.fn().mockImplementationOnce(stream(answeredAttempt));
+    const resolveFallback = vi.fn(async () => FALLBACK);
+
+    const out = await collect(chatWithRefusalFallback("q", baseOptions, { chat, resolveFallback }));
+
+    expect(out).toEqual(answeredAttempt);
+    expect(resolveFallback).not.toHaveBeenCalled();
   });
 
   it("does not fall back once answer text has streamed", async () => {
@@ -138,7 +160,7 @@ describe("chatWithRefusalFallback", () => {
     const chat = vi.fn().mockImplementationOnce(stream(partial));
 
     const out = await collect(
-      chatWithRefusalFallback("q", baseOptions, { chat, fallback: FALLBACK })
+      chatWithRefusalFallback("q", baseOptions, { chat, resolveFallback: async () => FALLBACK })
     );
 
     expect(out).toEqual(partial);
@@ -155,7 +177,7 @@ describe("chatWithRefusalFallback", () => {
     const chat = vi.fn().mockImplementationOnce(stream(afterWrite));
 
     const out = await collect(
-      chatWithRefusalFallback("q", baseOptions, { chat, fallback: FALLBACK })
+      chatWithRefusalFallback("q", baseOptions, { chat, resolveFallback: async () => FALLBACK })
     );
 
     expect(out).toEqual(afterWrite);
@@ -175,7 +197,7 @@ describe("chatWithRefusalFallback", () => {
       .mockImplementationOnce(stream(answeredAttempt));
 
     const out = await collect(
-      chatWithRefusalFallback("q", baseOptions, { chat, fallback: FALLBACK })
+      chatWithRefusalFallback("q", baseOptions, { chat, resolveFallback: async () => FALLBACK })
     );
 
     expect(out).toEqual([afterSearch[0], afterSearch[1], ...answeredAttempt]);
@@ -190,7 +212,7 @@ describe("chatWithRefusalFallback", () => {
     const chat = vi.fn().mockImplementationOnce(stream(rateLimited));
 
     const out = await collect(
-      chatWithRefusalFallback("q", baseOptions, { chat, fallback: FALLBACK })
+      chatWithRefusalFallback("q", baseOptions, { chat, resolveFallback: async () => FALLBACK })
     );
 
     expect(out).toEqual(rateLimited);
@@ -204,7 +226,7 @@ describe("chatWithRefusalFallback", () => {
     const out = await collect(
       chatWithRefusalFallback("q", baseOptions, {
         chat,
-        fallback: FALLBACK,
+        resolveFallback: async () => FALLBACK,
         onFallback,
         shouldStop: () => true,
       })
@@ -227,12 +249,17 @@ describe("chatWithRefusalFallback", () => {
     const onFallback = vi.fn();
 
     await collect(
-      chatWithRefusalFallback("q", baseOptions, { chat, fallback: FALLBACK, onFallback })
+      chatWithRefusalFallback("q", baseOptions, {
+        chat,
+        resolveFallback: async () => FALLBACK,
+        onFallback,
+      })
     );
 
     expect(onFallback).toHaveBeenCalledWith({
       providerError: "Unhandled stop reason: refusal",
       category: null,
+      fallback: FALLBACK,
     });
   });
 });

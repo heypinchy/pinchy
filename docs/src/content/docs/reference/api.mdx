@@ -1525,6 +1525,22 @@ Make a configured provider the default for new agents.
 
 **Errors:** `400` when a built-in provider isn't configured, or when a custom provider's saved base URL is now refused by the address check — then the body also carries `refusedReason` (never the address), and the refusal is audited as `config.changed` with `outcome: "failure"` and `detail.action: "default_provider_refused"`. `404` for a slug that matches no provider.
 
+### `GET /api/settings/providers/refusal-fallback`
+
+Admin only. The model a refused chat request gets a second try on (see [When the provider refuses](/guides/llm-providers/#when-the-provider-refuses)).
+
+**Response:** `{ "model": "anthropic/claude-sonnet-5" | null, "allowCrossProvider": false, "problem": null }`. `model` is `null` while the second try is off. `problem` is `null`, or says why the saved model can't be used right now (its provider is no longer configured, or the model can't run agents); refused requests then fail as if nothing were set.
+
+### `PUT /api/settings/providers/refusal-fallback`
+
+Admin only. Sets or clears the model.
+
+**Request body:** `{ "model": "anthropic/claude-sonnet-5", "allowCrossProvider": false }`. Both fields are required. `model: null` turns the second try off and also resets `allowCrossProvider`. `allowCrossProvider: true` lets agents on other providers use the model too; it is ignored while `model` is `null`.
+
+**Response:** the new state, shaped like the `GET` response. A request that changes nothing writes nothing.
+
+**Errors:** `400` for a missing field, or for a model whose provider isn't configured or that can't run agents (the body says why). A change is audited as `config.changed` with `detail.action: "refusal_fallback_changed"`.
+
 ### `GET /api/settings/providers/openai-compatible`
 
 List the OpenAI-compatible providers that have been added. Keys are never returned: each row carries `keyHint`, the key's last four characters. `refusedReason` is `null` for a provider in use, or says why the address check now refuses its saved base URL — the agent runtime then gets a reserved, unresolvable address in its place, and no key, until the URL changes (see [Which base URLs are allowed](/guides/llm-providers/#which-base-urls-are-allowed)). The reason never names the address.

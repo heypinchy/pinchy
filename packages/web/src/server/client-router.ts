@@ -12,6 +12,7 @@ import {
   resolveRefusalFallback,
 } from "@/lib/model-resolver/refusal-fallback";
 import { requiredCapabilityForFile } from "@/lib/attachment-capability";
+import { validateAgentModel } from "@/lib/agent-model-validation";
 import { dispatchableAgentIds, waitForAgentInRuntime } from "@/server/agent-readiness";
 import type { WebSocket } from "ws";
 import {
@@ -656,18 +657,26 @@ export class ClientRouter {
       }
 
       // Where this turn goes once if the provider refuses it
-      // (chat-refusal-fallback.ts). Decided now, against the model the turn
-      // actually runs on — an image turn may already be on a vision fallback.
-      const refusalFallback = turnModelRef
-        ? resolveRefusalFallback({
-            turnModel: turnModelRef,
-            config: await loadRefusalFallbackConfig(),
-            turnNeedsVision: chatAttachments.some(
-              (a) => requiredCapabilityForFile(a.mimeType ?? "") === "vision"
-            ),
-            modelSupportsVision: isModelVisionCapable,
-          })
-        : null;
+      // (chat-refusal-fallback.ts). Asked only after a refusal, against the
+      // model the turn actually ran on — an image turn may already be on a
+      // vision fallback. A saved model whose provider is gone, or that can no
+      // longer run agents, is skipped: the user then sees the refusal, not an
+      // unrelated model error.
+      const turnNeedsVision = chatAttachments.some(
+        (a) => requiredCapabilityForFile(a.mimeType ?? "") === "vision"
+      );
+      const resolveTurnRefusalFallback = async () => {
+        if (!turnModelRef) return null;
+        const decision = resolveRefusalFallback({
+          turnModel: turnModelRef,
+          config: await loadRefusalFallbackConfig(),
+          turnNeedsVision,
+          modelSupportsVision: isModelVisionCapable,
+        });
+        if (decision.kind !== "use") return null;
+        if (await validateAgentModel(`${decision.provider}/${decision.model}`)) return null;
+        return decision;
+      };
 
       if (chatAttachments.length > 0) {
         chatOptions.attachments = chatAttachments;
@@ -787,18 +796,14 @@ export class ClientRouter {
               watchDispatchRejections(this.openclawClient);
               return this.openclawClient.chat(m2, o2);
             },
-            fallback:
-              refusalFallback?.kind === "use"
-                ? { provider: refusalFallback.provider, model: refusalFallback.model }
-                : null,
+            resolveFallback: resolveTurnRefusalFallback,
             shouldStop: () => thisTurn.run?.abortedByUser === true,
             // Governance: the turn went to a model other than the agent's. A
             // CISO reads the switch here, and usage prices the second attempt
             // at the fallback model's rate (per-turn model, usage-per-turn.ts).
             // The swallowed refusal writes no `chat.agent_error`: this row is
             // its record. Non-request (WS) context: record-on-failure.
-            onFallback: async ({ category }) => {
-              if (refusalFallback?.kind !== "use") return;
+            onFallback: async ({ category, fallback }) => {
               const entry = {
                 actorType: "user" as const,
                 actorId: this.userId,
@@ -808,7 +813,7 @@ export class ClientRouter {
                   agent: { id: agent.id, name: agent.name },
                   chatId: auditChatId(sessionKey),
                   fromModel: turnModelRef,
-                  toModel: `${refusalFallback.provider}/${refusalFallback.model}`,
+                  toModel: `${fallback.provider}/${fallback.model}`,
                   reason: "provider_refusal",
                   category,
                 },
