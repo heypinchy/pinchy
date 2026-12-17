@@ -4,18 +4,7 @@ import { resolve } from "node:path";
 import { KB_EVAL_CORPUS } from "../../../../../eval/kb/corpus/manifest";
 import { GOLD_QUERIES } from "../../../../../eval/kb/corpus/gold-queries";
 import { GOLD_QA } from "../../../../../eval/kb/corpus/gold-qa";
-import type { KbEvalAxis } from "../types";
-
-const ALL_AXES: KbEvalAxis[] = [
-  "happy",
-  "path-citation",
-  "dedup",
-  "multi-hop",
-  "distractor",
-  "cross-lingual",
-  "freshness",
-  "crowding",
-];
+import { KB_EVAL_AXES } from "../types";
 
 // Single source of truth for the manifest's chunk ids, reused by every
 // referential-integrity assertion below.
@@ -34,7 +23,7 @@ describe("gold query set (Layer 1 retrieval)", () => {
   });
 
   it("covers every axis with at least two queries and both languages overall", () => {
-    for (const axis of ALL_AXES) {
+    for (const axis of KB_EVAL_AXES) {
       const count = GOLD_QUERIES.filter((q) => q.axis === axis).length;
       expect(count, `axis ${axis} has ${count} queries, expected >= 2`).toBeGreaterThanOrEqual(2);
     }
@@ -115,7 +104,7 @@ describe("GOLD_QUERIES <-> GOLD_QA paired-list drift guard", () => {
 });
 
 describe("corpus manifest chunk-text fixture guard", () => {
-  it("has every chunk's text as a verbatim substring of its .md file body (all 34 chunks across 16 docs)", () => {
+  it("has every chunk's text as a verbatim substring of its .md file body (all 47 chunks across 25 docs)", () => {
     const docsDir = resolve(__dirname, "../../../../../eval/kb/corpus/docs");
     let checkedChunks = 0;
     let checkedDocs = 0;
@@ -132,7 +121,7 @@ describe("corpus manifest chunk-text fixture guard", () => {
     }
     // Guard against a silently-empty manifest making this test a no-op pass.
     expect(checkedDocs).toBe(KB_EVAL_CORPUS.length);
-    expect(checkedDocs).toBeGreaterThanOrEqual(16);
-    expect(checkedChunks).toBeGreaterThanOrEqual(34);
+    expect(checkedDocs).toBeGreaterThanOrEqual(25);
+    expect(checkedChunks).toBeGreaterThanOrEqual(47);
   });
 });

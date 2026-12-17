@@ -37,8 +37,12 @@ The gate lives in the integration test suite under
 `test:db` (and therefore the `vitest-integration` CI job) already picks up —
 no separate CI job needed for this layer. It asserts a recall@10 / MRR floor
 over the gold set, plus a per-axis check (`happy`, `path-citation`, `dedup`,
-`multi-hop`, `distractor`, `cross-lingual`) so a regression on one behavior
-doesn't hide behind an aggregate average.
+`multi-hop`, `distractor`, `cross-lingual`, `freshness`, `crowding`,
+`identifier`) so a regression on one behavior doesn't hide behind an aggregate
+average. `identifier` covers questions that name a product code, a standard or
+a certificate number, often in a long natural-language question or with the
+code only in the file name or folder (`suppliers/kestrel-seals/KS-4410-C/…`);
+it has its own MRR floor because that is where the lexical arm earns its keep.
 
 **Dedup axis note:** the original plan assumed near-duplicate chunks across
 paths should collapse in retrieval. That premise was wrong —
@@ -184,11 +188,12 @@ pnpm -C packages/web test:db
 # `integration` CI job; run it locally against the same stack):
 pnpm -C packages/web kb-eval:selftest
 
-# Regenerate the committed embedding fixtures (needs a reachable Ollama with
-# bge-m3 pulled; only needed when the corpus or the embedding model changes —
-# the resulting diff to embeddings.json should be reviewed like any other
-# change to committed test data):
-KB_EVAL_EMBED_URL=http://localhost:11434 pnpm kb-eval:reembed
+# Regenerate the committed embedding fixtures (needs the embeddinggemma GGUF
+# on disk, the file the image bundles under /opt/embedding-models/; no network
+# or Ollama is involved. Only needed when the corpus or the embedding model
+# changes — the resulting diff to embeddings.json should be reviewed like any
+# other change to committed test data):
+KB_EMBEDDING_MODEL_PATH=<path-to-gguf> pnpm -C packages/web kb-eval:reembed
 
 # Layer 3 — the real, paid groundedness sweep (needs the eval stack up and
 # OLLAMA_CLOUD_API_KEY):

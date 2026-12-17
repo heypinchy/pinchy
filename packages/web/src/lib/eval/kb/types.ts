@@ -27,8 +27,12 @@ export interface RetrievedChunk {
 /** One gold retrieval expectation: a query and the chunk ids that MUST be retrieved. */
 export interface GoldQuery {
   id: string;
-  /** DE or EN — the design promises cross-lingual retrieval; both are represented. */
-  lang: "de" | "en";
+  /**
+   * The query's language. DE and EN carry the original cross-lingual promise;
+   * SL and PL are the languages supplier-archive questions arrive in against
+   * English documents (the identifier axis).
+   */
+  lang: "de" | "en" | "sl" | "pl";
   query: string;
   /** Chunk ids (stable, corpus-authored) that are relevant. Order = ideal rank for nDCG. */
   relevantChunkIds: string[];
@@ -47,7 +51,8 @@ export type KbEvalAxis =
   | "distractor"
   | "cross-lingual"
   | "freshness"
-  | "crowding";
+  | "crowding"
+  | "identifier";
 
 /**
  * The single source of truth for the KB eval axes as a runtime-iterable list
@@ -75,6 +80,10 @@ export const KB_EVAL_AXES = [
   // (crowding).
   "freshness",
   "crowding",
+  // Product codes, certificate numbers and abbreviations, partly named only
+  // in the file or folder path, and long questions whose one distinctive
+  // term is rare — what the lexical arm exists for.
+  "identifier",
 ] as const satisfies readonly KbEvalAxis[];
 
 type _Exhaustive = Exclude<KbEvalAxis, (typeof KB_EVAL_AXES)[number]> extends never ? true : never;
