@@ -320,6 +320,77 @@ describe("chatWithRefusalFallback", () => {
     expect(onFallback).not.toHaveBeenCalled();
   });
 
+  // Stop can land while the wrapper waits: for the rest of the refused
+  // attempt, for the fallback lookup, or for the audit write. Each wait ends
+  // with a fresh look at Stop before anything goes to the second model.
+  it("does not send the turn again when Stop lands after the refusal, before the attempt ends", async () => {
+    let stopped = false;
+    const chat = vi.fn().mockImplementationOnce(async function* () {
+      yield refusedAttempt[0]!;
+      yield refusedAttempt[1]!;
+      stopped = true;
+      yield refusedAttempt[2]!;
+    });
+    const resolveFallback = vi.fn(async () => FALLBACK);
+    const onFallback = vi.fn();
+
+    const out = await collect(
+      chatWithRefusalFallback("q", baseOptions, {
+        chat,
+        resolveFallback,
+        onFallback,
+        shouldStop: () => stopped,
+      })
+    );
+
+    expect(out).toEqual(refusedAttempt);
+    expect(chat).toHaveBeenCalledTimes(1);
+    expect(onFallback).not.toHaveBeenCalled();
+  });
+
+  it("does not send the turn again when Stop lands during the fallback lookup", async () => {
+    let stopped = false;
+    const chat = vi.fn().mockImplementationOnce(stream(refusedAttempt));
+    const resolveFallback = vi.fn(async () => {
+      stopped = true;
+      return FALLBACK;
+    });
+    const onFallback = vi.fn();
+
+    const out = await collect(
+      chatWithRefusalFallback("q", baseOptions, {
+        chat,
+        resolveFallback,
+        onFallback,
+        shouldStop: () => stopped,
+      })
+    );
+
+    expect(out).toEqual(refusedAttempt);
+    expect(chat).toHaveBeenCalledTimes(1);
+    expect(onFallback).not.toHaveBeenCalled();
+  });
+
+  it("does not send the turn again when Stop lands while the switch is recorded", async () => {
+    let stopped = false;
+    const chat = vi.fn().mockImplementationOnce(stream(refusedAttempt));
+    const onFallback = vi.fn(async () => {
+      stopped = true;
+    });
+
+    const out = await collect(
+      chatWithRefusalFallback("q", baseOptions, {
+        chat,
+        resolveFallback: async () => FALLBACK,
+        onFallback,
+        shouldStop: () => stopped,
+      })
+    );
+
+    expect(out).toEqual(refusedAttempt);
+    expect(chat).toHaveBeenCalledTimes(1);
+  });
+
   it("reports a refusal without a category as null", async () => {
     const bare: ChatChunk[] = [
       { type: "error", text: "Unhandled stop reason: refusal", runId: "r1" },

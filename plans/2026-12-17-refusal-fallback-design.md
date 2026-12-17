@@ -57,7 +57,10 @@ per-turn model override. It only does so when **all** of these hold:
    including one openclaw-node could only call "unknown", blocks the second
    try. A turn that already sent an email or wrote an Odoo record is never run
    twice. The side-effects note blocks it too, should it ever reach the stream.
-4. The user did not press Stop.
+4. The user did not press Stop. The wrapper reads Stop at the refusal and
+   again after each wait before the second try: the rest of the refused
+   attempt, the fallback lookup and the audit write. A Stop in the last of
+   these leaves a `chat.refusal_fallback` row for a second try that never ran.
 5. A fallback model is configured, differs from the turn's model, passes
    `validateAgentModel`, and supports vision when the turn carries an image.
 6. It is on the same provider, **or** the admin explicitly allowed other

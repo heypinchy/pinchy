@@ -106,6 +106,19 @@ export async function* chatWithRefusalFallback(
 
   if (!refusal) return;
 
+  // The user sees the refusal, and nothing goes to a second model, when there
+  // is no fallback or Stop was pressed. Stop is read again after every wait
+  // (the rest of the refused attempt, the lookup, the audit write): the check
+  // at the refusal itself only covers the moment the error arrived.
+  const refusalStands = function* () {
+    yield refusal!;
+    yield* afterRefusal;
+  };
+  if (deps.shouldStop?.()) {
+    yield* refusalStands();
+    return;
+  }
+
   // A lookup that fails (settings unreadable, model list unreachable) must not
   // turn a refusal into an unrelated error: the user sees the refusal.
   let fallback: { provider: string; model: string } | null = null;
@@ -114,9 +127,8 @@ export async function* chatWithRefusalFallback(
   } catch (err) {
     console.error("[refusal-fallback] could not resolve the fallback model:", err);
   }
-  if (!fallback) {
-    yield refusal;
-    yield* afterRefusal;
+  if (!fallback || deps.shouldStop?.()) {
+    yield* refusalStands();
     return;
   }
 
@@ -125,6 +137,10 @@ export async function* chatWithRefusalFallback(
     category: providerRefusalCategory(refusal.text),
     fallback,
   });
+  if (deps.shouldStop?.()) {
+    yield* refusalStands();
+    return;
+  }
 
   // The first attempt already acknowledged the user's message.
   const { clientMessageId: _ack, ...rest } = (options ?? {}) as ChatOptions & {
