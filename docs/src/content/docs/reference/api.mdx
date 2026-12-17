@@ -784,7 +784,7 @@ A change is recorded as a `settings.updated` audit entry with the old and new sc
 
 **Internal** — authenticated with the shared OpenClaw gateway token, not a user session. Called by the `pinchy-knowledge` plugin's `knowledge_search` tool, never by the browser.
 
-Runs a hybrid (vector + full-text) search over the requesting agent's indexed, granted documents and returns numbered, citable passages. The raw query is never persisted — only a one-way hash, since a knowledge-base question can itself carry PII.
+Runs a hybrid (vector + full-text) search over the requesting agent's indexed, granted documents and returns numbered, citable passages. Each passage says whether its document is `archived`, which only a search with `includeArchived` can return, and a response with no passages carries `searchable: false` when nothing under the agent's granted folders is indexed at all, as opposed to a plain miss. The raw query is never persisted — only a one-way hash, since a knowledge-base question can itself carry PII.
 
 ### `POST /api/agents/:agentId/knowledge/passage`
 
