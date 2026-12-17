@@ -2903,6 +2903,48 @@ describe("ClientRouter", () => {
     }
   });
 
+  it("finds the session on a later sessions.list page of this agent", async () => {
+    // Unpaged, sessions.list returns the gateway's 100 most recent sessions; an
+    // older chat outside them was taken for new and got the greeting.
+    vi.useFakeTimers();
+    try {
+      const freshRouter = new ClientRouter(
+        mockOpenClawClient as any,
+        "user-1",
+        "member",
+        new SessionCache()
+      );
+      const clientWs = createMockClientWs();
+      mockFindFirst.mockResolvedValue({ ...defaultAgent, greetingMessage: "Hello!" });
+      mockSessionsHistory.mockResolvedValueOnce({ messages: [] }).mockResolvedValueOnce({
+        messages: [{ role: "user", content: "Hi" }],
+      });
+      mockSessionsList
+        .mockResolvedValueOnce({
+          sessions: [{ key: "agent:agent-1:direct:user-2" }],
+          hasMore: true,
+          nextOffset: 1,
+        })
+        .mockResolvedValueOnce({ sessions: [{ key: "agent:agent-1:direct:user-1" }] });
+
+      const messagePromise = freshRouter.handleMessage(clientWs as any, {
+        type: "history",
+        agentId: "agent-1",
+      });
+      await vi.advanceTimersByTimeAsync(2100);
+      await messagePromise;
+
+      expect(mockSessionsList).toHaveBeenCalledWith(
+        expect.objectContaining({ agentId: "agent-1", offset: 1 })
+      );
+      expect(mockSessionsHistory).toHaveBeenCalledTimes(2);
+      const sent = clientWs.sent.map((s) => JSON.parse(s));
+      expect(sent[0].messages[0].content).toBe("Hi");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("should send greeting immediately when cache is empty and session not in sessions.list", async () => {
     // No session in cache and sessions.list confirms it doesn't exist — new session,
     // show greeting without retry delay.

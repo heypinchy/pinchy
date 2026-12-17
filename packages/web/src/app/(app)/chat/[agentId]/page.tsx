@@ -3,7 +3,8 @@ import { redirect } from "next/navigation";
 import { Chat } from "@/components/chat";
 import { loadChatAgentName, loadChatPageAgent } from "@/lib/chats/load-chat-agent";
 import { getOpenClawClient } from "@/server/openclaw-client";
-import { classifyUserSessions, type RawSession } from "@/lib/chats/classify-sessions";
+import { classifyUserSessions } from "@/lib/chats/classify-sessions";
+import { listAgentSessions } from "@/lib/chats/list-agent-sessions";
 import { selectMostRecentWebChatId } from "@/lib/chats/select-most-recent-chat";
 
 // This page is where sign-in lands, so it must not wait on OpenClaw for long.
@@ -14,13 +15,13 @@ import { selectMostRecentWebChatId } from "@/lib/chats/select-most-recent-chat";
 // render the default chat, exactly as when OpenClaw is unreachable.
 const SESSIONS_LIST_BUDGET_MS = 5_000;
 
-async function listSessionsWithin(budgetMs: number): Promise<unknown> {
+async function listSessionsWithin(agentId: string, budgetMs: number) {
   let timer: ReturnType<typeof setTimeout> | undefined;
   const budget = new Promise<never>((_, reject) => {
     timer = setTimeout(() => reject(new Error("sessions.list over budget")), budgetMs);
   });
   try {
-    return await Promise.race([getOpenClawClient().sessions.list({}), budget]);
+    return await Promise.race([listAgentSessions(getOpenClawClient(), agentId), budget]);
   } finally {
     clearTimeout(timer);
   }
@@ -53,12 +54,7 @@ export default async function ChatPage({
   let mostRecentChatId: string | null = null;
   if (sp.keep === undefined) {
     try {
-      const raw = (await listSessionsWithin(SESSIONS_LIST_BUDGET_MS)) as
-        { sessions?: RawSession[] } | undefined;
-      const sessionsArr = Array.isArray(raw?.sessions) ? raw.sessions : [];
-      const scoped = sessionsArr.filter(
-        (s) => typeof s?.key === "string" && s.key.split(":")[1] === agentId
-      );
+      const scoped = await listSessionsWithin(agentId, SESSIONS_LIST_BUDGET_MS);
       // Only web chats are a valid landing target, so no Telegram peers needed.
       const classified = classifyUserSessions(scoped, userId, new Set());
       mostRecentChatId = selectMostRecentWebChatId(classified);

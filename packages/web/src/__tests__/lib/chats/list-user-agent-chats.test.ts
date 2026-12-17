@@ -86,6 +86,20 @@ describe("listUserAgentChats", () => {
     expect(labelByKey.get("agent:agent-1:direct:user-1")).toBeNull();
   });
 
+  it("lists this agent's sessions page by page instead of the gateway's 100 most recent", async () => {
+    mockList
+      .mockResolvedValueOnce({ ...mixedSessions(), hasMore: true, nextOffset: 7 })
+      .mockResolvedValueOnce({
+        sessions: [{ key: "agent:agent-1:direct:user-1:chat-old", sessionId: "s-web-old" }],
+        hasMore: false,
+      });
+
+    const { chats } = await listUserAgentChats("agent-1", "user-1");
+
+    expect(mockList).toHaveBeenCalledWith(expect.objectContaining({ agentId: "agent-1" }));
+    expect(chats.map((c) => c.sessionId)).toContain("s-web-old");
+  });
+
   it("propagates OpenClaw failures so callers can map them to 502", async () => {
     mockList.mockRejectedValueOnce(new Error("OpenClaw WS disconnected"));
     await expect(listUserAgentChats("agent-1", "user-1")).rejects.toThrow();

@@ -53,7 +53,10 @@
     }
   },
   "session": {
-    "notifyOnCreate": false
+    "notifyOnCreate": false,
+    "maintenance": {
+      "preserveRecent": "36500d"
+    }
   },
   "tools": {
     "sessions": {

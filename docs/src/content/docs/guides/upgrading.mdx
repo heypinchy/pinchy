@@ -277,6 +277,12 @@ Use these commands rather than `openclaw doctor --fix` on its own, which would s
 
 OpenClaw 2026.12 retries a model call that the provider turned down up to 15 times, with pauses of up to a minute in between. In a chat that looks like about nine minutes of an agent that doesn't answer. Pinchy sets the number to three for every agent, so the chat says what happened within seconds, and a configured fallback model takes over that much sooner. The setting lives in `agents/<agent-id>/agent/settings.json` on the OpenClaw volume, and Pinchy writes it again whenever it regenerates the configuration.
 
+#### Chats no longer disappear after 30 days without a message
+
+Up to this version, OpenClaw removed every chat nobody had written in for 30 days, along with the oldest chats past its session limit, and the chat list showed at most the 100 most recent sessions of the whole installation. To the user, the chat was gone. Pinchy now tells OpenClaw to keep every chat until a user deletes it, and reads all of an agent's chats. Nothing to configure.
+
+OpenClaw kept an archived copy of each chat it removed on the OpenClaw volume. Pinchy doesn't bring those chats back on its own, so if someone is missing a chat, don't clean up the archives on that volume.
+
 #### Deleting the agent with the last Telegram bot unlinks everyone
 
 Disconnecting the last Telegram bot already unlinks all users. Deleting the agent that has it, or deactivating the user whose personal agent has it, now does the same. Connect a bot afterwards and everyone links their account again. The audit entry says how many accounts were unlinked (`channelLinksCleared`). Nothing to configure. [Unlinking and Removing](/guides/telegram-setup/#unlinking-and-removing) has the details.
