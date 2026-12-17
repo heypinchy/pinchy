@@ -382,7 +382,7 @@ it("includes archived chunks when includeArchived is set (the 'search the archiv
 /** Seeds ONE document with several chunks — the compilation-binder shape. */
 async function seedDoc(
   sourcePath: string,
-  chunks: Array<{ text: string; embedding: number[] }>
+  chunks: Array<{ text: string; embedding: number[]; id?: string }>
 ): Promise<{ documentId: string; chunkIds: string[] }> {
   const [doc] = await db
     .insert(kbDocuments)
@@ -399,6 +399,7 @@ async function seedDoc(
     const [row] = await db
       .insert(kbChunks)
       .values({
+        ...(chunk.id ? { id: chunk.id } : {}),
         documentId: doc.id,
         orgId: ORG_ID,
         sourcePath,
@@ -697,6 +698,29 @@ describe("the lexical arm", () => {
 
     expect(byFolder.map((r) => r.chunkId)).toContain(declaration.chunkId);
     expect(byFileName.map((r) => r.chunkId)).toContain(sds.chunkId);
+  });
+
+  it("lets the chunk nearest the question into the lexical arm when a whole folder matches equally", async () => {
+    // Every chunk of CODE-1/big.md matches "CODE-1" through its path alone, so
+    // all twelve tie in the lexical arm and only candidateK of them get in.
+    // The nearest one must be among them: chosen by chunk id instead, the
+    // target (largest id) stays out and every sibling in both arms beats it.
+    const siblings = Array.from({ length: 11 }, (_, i) => ({
+      id: `00000000-0000-4000-8000-${String(i).padStart(12, "0")}`,
+      text: `Page ${i} of the assembly manual.`,
+      embedding: blend(0, 0.9, 10 + i, 0.1),
+    }));
+    const target = {
+      id: "ffffffff-ffff-4fff-bfff-ffffffffffff",
+      text: "Torque values for the mounting bolts.",
+      embedding: oneHot(0),
+    };
+    await seedDoc("/data/CODE-1/big.md", [...siblings, target]);
+
+    const { deps } = fakeDeps();
+    const results = await retrieve(ORG_ID, ["/data"], "CODE-1", deps, { candidateK: 5 });
+
+    expect(results[0].chunkId).toBe(target.id);
   });
 
   it("finds a file named word for word in the question, though its text never names the code", async () => {

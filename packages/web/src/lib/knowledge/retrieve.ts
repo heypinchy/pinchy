@@ -201,7 +201,7 @@ export async function retrieve(
     const ftsArm =
       terms.length === 0
         ? sql`SELECT NULL::text AS chunk_id, NULL::bigint AS rank WHERE false`
-        : lexicalArm(terms, baseFilter, candidateK);
+        : lexicalArm(terms, baseFilter, candidateK, queryVectorLiteral);
 
     const rows = await tx.execute<RetrieveRow>(sql`
       WITH vector_arm AS (
@@ -334,8 +334,18 @@ async function planQueryTerms(
  * path; every planned term then adds its weight to the candidates that
  * contain it. Chunks below LEXICAL_RELATIVE_CUTOFF × the best score are left
  * out. Ties share a rank, so two equally good matches fuse to the same score.
+ *
+ * When more chunks tie than candidateK admits, the ones nearest the query
+ * vector get in. Ties are common: every chunk under a folder named after the
+ * code matches it equally, and picking among them by chunk id would leave
+ * the folder's best passage out while its siblings outrank it.
  */
-function lexicalArm(terms: PlannedLexicalTerm[], baseFilter: SQL, candidateK: number): SQL {
+function lexicalArm(
+  terms: PlannedLexicalTerm[],
+  baseFilter: SQL,
+  candidateK: number,
+  queryVectorLiteral: string
+): SQL {
   const termsJson = JSON.stringify(
     terms.map((t) => ({ lex: t.lexeme, idf: t.idf, gen: t.generatesCandidates }))
   );
@@ -349,23 +359,24 @@ function lexicalArm(terms: PlannedLexicalTerm[], baseFilter: SQL, candidateK: nu
       FROM lexical_terms WHERE gen
     ),
     candidates AS MATERIALIZED (
-      SELECT c.id AS chunk_id, c.tsv, ${CHUNK_PATH_TSVECTOR} AS path_tsv
+      SELECT c.id AS chunk_id, c.tsv, ${CHUNK_PATH_TSVECTOR} AS path_tsv,
+             c.embedding <=> ${queryVectorLiteral}::vector AS dist
       FROM kb_chunks c
       JOIN kb_documents d ON d.id = c.document_id
       CROSS JOIN candidate_query cq
       WHERE ${baseFilter} AND (c.tsv @@ cq.tq OR ${CHUNK_PATH_TSVECTOR} @@ cq.tq)
     ),
     scored AS (
-      SELECT ca.chunk_id,
+      SELECT ca.chunk_id, ca.dist,
              SUM(CASE WHEN ca.tsv @@ lt.tq OR ca.path_tsv @@ lt.tq THEN lt.idf ELSE 0 END) AS score
       FROM candidates ca
       CROSS JOIN lexical_terms lt
-      GROUP BY ca.chunk_id
+      GROUP BY ca.chunk_id, ca.dist
     )
     SELECT chunk_id, RANK() OVER (ORDER BY score DESC) AS rank
-    FROM (SELECT chunk_id, score, max(score) OVER () AS best FROM scored) s
+    FROM (SELECT chunk_id, dist, score, max(score) OVER () AS best FROM scored) s
     WHERE score >= ${LEXICAL_RELATIVE_CUTOFF}::float8 * best
-    ORDER BY score DESC, chunk_id
+    ORDER BY score DESC, dist, chunk_id
     LIMIT ${candidateK}
   `;
 }
