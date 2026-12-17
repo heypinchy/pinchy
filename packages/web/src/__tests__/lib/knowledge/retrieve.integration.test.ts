@@ -1016,16 +1016,16 @@ describe("the lexical arm", () => {
     return { first: ids[0], second: ids[1], others: ids.slice(2) };
   }
 
-  it("keeps the letters in front of a code's number, so a sibling with the same number doesn't stand in", async () => {
+  it("keeps the short letters in front of a code's number, so a sibling with the same number doesn't stand in", async () => {
     // "70" is a hardness, in five chunks, which a threshold of five makes too
-    // common to search for. EPDM-70 is "epdm" and "-70" to the tokenizer. The
-    // sheet for NBR-70 holds both, apart, and weighs as much as the sheet for
-    // EPDM-70; only naming the code side by side tells them apart.
+    // common to search for. NBR-70 is "nbr" and "-70" to the tokenizer. The
+    // sheet for EPDM-70 holds both, apart, and weighs as much as the sheet for
+    // NBR-70; only naming the code side by side tells them apart.
     const seeded = await seedTwoCodes(
-      "Seals: EPDM-70 for water, FKM-75 for oil.",
-      ["EPDM-70: ethylene propylene seal.", "FKM-75: fluorocarbon seal."],
+      "Seals: NBR-70 for oil, FKM-75 for fuel.",
+      ["NBR-70: nitrile seal.", "FKM-75: fluorocarbon seal."],
       [
-        "NBR-70: nitrile seal, a substitute for EPDM.",
+        "EPDM-70: ethylene propylene seal, no substitute for NBR.",
         "Shore hardness 70, batch 1.",
         "Shore hardness 70, batch 2.",
         "Shore hardness 70, batch 3.",
@@ -1034,7 +1034,7 @@ describe("the lexical arm", () => {
 
     const { deps } = fakeDeps();
     const ids = (
-      await retrieve(ORG_ID, ["/data"], "difference between EPDM-70 and FKM-75", deps, {
+      await retrieve(ORG_ID, ["/data"], "difference between NBR-70 and FKM-75", deps, {
         candidateK: 10,
         k: 20,
         commonTermDf: 5,

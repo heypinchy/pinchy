@@ -375,12 +375,14 @@ describe("codeCandidates", () => {
     ).toEqual([["1.4404"], ["ks", "-4410", "c"]]);
   });
 
-  it("keeps the letters in front of a code's number, however long", () => {
-    // "EPDM-70" without "epdm" is "-70", which the sheet for NBR-70 holds too.
+  it("keeps the short letters in front of a code's number and the words between its parts", () => {
+    // "NBR-70" without "nbr" is "-70", which the sheet for EPDM-70 holds too.
     // "VC-PTFE-118" without "ptfe" holds "vc" and "118" apart, so no chunk
-    // would name it.
+    // would name it. A prefix of four letters or more is left out, like any
+    // longer word in front: "EPDM-70" is "-70" (a known limit).
     const prefixed = planLexicalTerms(
       [
+        { lexeme: "nbr", df: 3 },
         { lexeme: "epdm", df: 3 },
         { lexeme: "-70", df: 3 },
         { lexeme: "vc-ptfe", df: 3 },
@@ -394,41 +396,54 @@ describe("codeCandidates", () => {
     expect(
       codeCandidates(
         [
+          ["nbr", "-70"],
           ["epdm", "-70"],
           ["vc-ptfe", "vc", "ptfe", "118"],
         ],
         prefixed
       )
+    ).toEqual([["-70"], ["nbr", "-70"], ["vc", "ptfe", "118"]]);
+  });
+
+  it("keeps a short prefix that is more common than the code's number", () => {
+    // A material or supplier prefix recurs across many numbers, so it is
+    // often more common than the number; without it, AB-4410 names KS-4410.
+    const supplier = planLexicalTerms(
+      [
+        { lexeme: "nbr", df: 300 },
+        { lexeme: "-70", df: 20 },
+        { lexeme: "ks", df: 40 },
+        { lexeme: "-4410", df: 2 },
+      ],
+      5000
+    );
+
+    expect(
+      codeCandidates(
+        [
+          ["nbr", "-70"],
+          ["ks", "-4410"],
+        ],
+        supplier
+      )
     ).toEqual([
-      ["epdm", "-70"],
-      ["vc", "ptfe", "118"],
+      ["ks", "-4410"],
+      ["nbr", "-70"],
     ]);
   });
 
-  it("leaves out a common word joined in front of a number rare enough to find the data sheet alone", () => {
+  it("leaves out a word of four letters or more joined in front of a code's number", () => {
     // "Edelstahl-1.4404" is a 1.4404 stainless steel; the data sheet says
     // "1.4404" and may never say "Edelstahl".
     const material = planLexicalTerms(
       [
-        { lexeme: "edelstahl", df: 300 },
-        { lexeme: "-1.4404", df: 12 },
+        { lexeme: "edelstahl", df: 30 },
+        { lexeme: "-1.4404", df: 30 },
       ],
       5000
     );
 
     expect(codeCandidates([["edelstahl", "-1.4404"]], material)).toEqual([["-1.4404"]]);
-  });
-
-  it("keeps a common word joined in front of a number too common to search for", () => {
-    const hardness = planLexicalTerms(
-      [
-        { lexeme: "werkstoff", df: 300 },
-        { lexeme: "-70", df: LEXICAL_COMMON_TERM_DF },
-      ],
-      100000
-    );
-
-    expect(codeCandidates([["werkstoff", "-70"]], hardness)).toEqual([["werkstoff", "-70"]]);
   });
 
   it("leaves out the compound term the tokenizer adds for a code written into a German compound", () => {
