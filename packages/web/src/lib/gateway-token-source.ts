@@ -24,18 +24,31 @@ const SETTING_KEY = "openclaw_gateway_token";
  * fresh token once instead of adopting the remembered one. The next config
  * regeneration writes it out and the gateway picks it up — a one-time token
  * change, exactly what happened here before the reader remembered tokens.
+ *
+ * The token is stored encrypted. If the stored value can no longer be
+ * decrypted (a lost or replaced encryption key), step 1 is skipped: the token
+ * in openclaw.json is the one OpenClaw trusts, and adopting it keeps Pinchy
+ * connected instead of failing every boot.
  */
 export async function getOrCreateGatewayToken(): Promise<string> {
-  const existing = await getSetting(SETTING_KEY);
+  let existing: string | null = null;
+  try {
+    existing = await getSetting(SETTING_KEY);
+  } catch (err) {
+    console.error(
+      "[pinchy] Stored gateway token cannot be decrypted; adopting the one in openclaw.json:",
+      err instanceof Error ? err.message : err
+    );
+  }
   if (existing) return existing;
 
   const configToken = readGatewayTokenUncached();
   if (configToken) {
-    await setSetting(SETTING_KEY, configToken);
+    await setSetting(SETTING_KEY, configToken, true);
     return configToken;
   }
 
   const token = randomBytes(24).toString("hex");
-  await setSetting(SETTING_KEY, token);
+  await setSetting(SETTING_KEY, token, true);
   return token;
 }

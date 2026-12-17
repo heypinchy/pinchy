@@ -281,6 +281,10 @@ OpenClaw 2026.12 retries a model call that the provider turned down up to 15 tim
 
 Disconnecting the last Telegram bot already unlinks all users. Deleting the agent that has it, or deactivating the user whose personal agent has it, now does the same. Connect a bot afterwards and everyone links their account again. The audit entry says how many accounts were unlinked (`channelLinksCleared`). Nothing to configure. [Unlinking and Removing](/guides/telegram-setup/#unlinking-and-removing) has the details.
 
+#### The gateway token is encrypted in the database
+
+Pinchy stored the token it shares with OpenClaw in plaintext in its `settings` table, while every API key there was encrypted. A database backup therefore carried a token that lets its holder call Pinchy's internal API. The first start after the upgrade encrypts the stored token with your `ENCRYPTION_KEY`. The token itself stays the same, so OpenClaw keeps working without a restart. Nothing to do. [Secrets](/security/secrets/) has the details.
+
 ### Database migrations
 
 The migrations `0084`–`0085` run automatically on startup — no manual steps.

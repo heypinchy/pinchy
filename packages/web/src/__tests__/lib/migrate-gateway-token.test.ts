@@ -1,10 +1,17 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
 
-const { existsSyncMock, readFileSyncMock, mockedGetSetting, mockedSetSetting } = vi.hoisted(() => ({
+const {
+  existsSyncMock,
+  readFileSyncMock,
+  mockedGetSetting,
+  mockedSetSetting,
+  mockedEncryptSettingAtRest,
+} = vi.hoisted(() => ({
   existsSyncMock: vi.fn(),
   readFileSyncMock: vi.fn(),
   mockedGetSetting: vi.fn(),
   mockedSetSetting: vi.fn().mockResolvedValue(undefined),
+  mockedEncryptSettingAtRest: vi.fn().mockResolvedValue(false),
 }));
 
 vi.mock("fs", async (importOriginal) => {
@@ -20,6 +27,7 @@ vi.mock("fs", async (importOriginal) => {
 vi.mock("@/lib/settings", () => ({
   getSetting: mockedGetSetting,
   setSetting: mockedSetSetting,
+  encryptSettingAtRest: mockedEncryptSettingAtRest,
 }));
 
 import { migrateGatewayTokenToDb } from "@/lib/migrate-gateway-token";
@@ -38,7 +46,11 @@ describe("migrateGatewayTokenToDb", () => {
 
     await migrateGatewayTokenToDb();
 
-    expect(mockedSetSetting).toHaveBeenCalledWith("openclaw_gateway_token", "abc123-gateway-token");
+    expect(mockedSetSetting).toHaveBeenCalledWith(
+      "openclaw_gateway_token",
+      "abc123-gateway-token",
+      true
+    );
   });
 
   it("is a no-op when openclaw_gateway_token is already in DB (DB wins)", async () => {
@@ -67,5 +79,13 @@ describe("migrateGatewayTokenToDb", () => {
     await migrateGatewayTokenToDb();
 
     expect(mockedSetSetting).not.toHaveBeenCalled();
+  });
+
+  it("encrypts a token an earlier version stored in plaintext", async () => {
+    mockedGetSetting.mockResolvedValue("existing-db-token");
+
+    await migrateGatewayTokenToDb();
+
+    expect(mockedEncryptSettingAtRest).toHaveBeenCalledWith("openclaw_gateway_token");
   });
 });

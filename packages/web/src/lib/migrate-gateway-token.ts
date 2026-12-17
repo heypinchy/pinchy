@@ -1,5 +1,5 @@
 import { existsSync, readFileSync } from "fs";
-import { getSetting, setSetting } from "@/lib/settings";
+import { encryptSettingAtRest, getSetting, setSetting } from "@/lib/settings";
 
 const CONFIG_PATH = process.env.OPENCLAW_CONFIG_PATH || "/openclaw-config/openclaw.json";
 const SETTING_KEY = "openclaw_gateway_token";
@@ -11,11 +11,19 @@ const SETTING_KEY = "openclaw_gateway_token";
  * DB wins: if the setting already exists (e.g. from a previous boot),
  * the existing-config token is ignored — no double-write, no overwrite.
  *
+ * Installs up to v0.11 stored the token in plaintext. Those rows are
+ * encrypted here first, so the token is ciphertext at rest like every other
+ * credential in the settings table.
+ *
  * Called from server.ts boot before regenerateOpenClawConfig() so that
  * Phase 4's dependency inversion (OpenClaw waits for Pinchy's config)
  * has the token available before writing the first final openclaw.json.
  */
 export async function migrateGatewayTokenToDb(): Promise<void> {
+  if (await encryptSettingAtRest(SETTING_KEY)) {
+    console.log("[pinchy] Encrypted the stored gateway token at rest");
+  }
+
   const existing = await getSetting(SETTING_KEY);
   if (existing) return;
 
@@ -34,5 +42,5 @@ export async function migrateGatewayTokenToDb(): Promise<void> {
 
   if (typeof token !== "string" || !token) return;
 
-  await setSetting(SETTING_KEY, token);
+  await setSetting(SETTING_KEY, token, true);
 }
