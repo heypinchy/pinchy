@@ -60,4 +60,10 @@ describe("manifest replay-safe tools", () => {
       Object.values(REPLAY_SAFE).flat().sort()
     );
   });
+
+  // The refusal fallback asks on every tool_use chunk of a streaming turn. The
+  // manifests are bundled at build time, so the set is built once.
+  it("is built once, not on every call", () => {
+    expect(getReplaySafePinchyToolNames()).toBe(getReplaySafePinchyToolNames());
+  });
 });

@@ -108,13 +108,22 @@ export function getAllPinchyPluginToolNames(): string[] {
  * (server/chat-refusal-fallback.ts) sends a refused turn again only when every
  * tool the turn ran is in this set. The same declaration tells OpenClaw a tool
  * is safe to replay; `manifest-replay-safe.test.ts` pins it tool by tool.
+ *
+ * Built on first use and kept: the fallback asks on every `tool_use` chunk,
+ * and the manifests are bundled into the build, so they cannot change while
+ * the process runs.
  */
+let replaySafePinchyToolNames: ReadonlySet<string> | undefined;
+
 export function getReplaySafePinchyToolNames(): ReadonlySet<string> {
-  const names = new Set<string>();
-  for (const id of KNOWN_PINCHY_PLUGINS) {
-    for (const [tool, meta] of Object.entries(MANIFESTS[id].toolMetadata ?? {})) {
-      if (meta.replaySafe === true && meta.sideEffecting !== true) names.add(tool);
+  if (!replaySafePinchyToolNames) {
+    const names = new Set<string>();
+    for (const id of KNOWN_PINCHY_PLUGINS) {
+      for (const [tool, meta] of Object.entries(MANIFESTS[id].toolMetadata ?? {})) {
+        if (meta.replaySafe === true && meta.sideEffecting !== true) names.add(tool);
+      }
     }
+    replaySafePinchyToolNames = names;
   }
-  return names;
+  return replaySafePinchyToolNames;
 }
