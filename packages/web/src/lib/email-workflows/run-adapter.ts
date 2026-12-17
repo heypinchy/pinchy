@@ -57,8 +57,9 @@ export interface OpenClawRunAgentDeps {
    * runs under a new ledger row, so in a new session: this one would be left
    * behind. Not called for a timed-out run (chat.abort can answer before the
    * run's trajectory is flushed, so its usage is not readable yet): the
-   * backlog sweep removes that session once the ledger row is final. Pinchy keeps interactive sessions forever
-   * (`session.maintenance.preserveRecent`) and OpenClaw's maintenance only
+   * session is removed by the backlog sweep at the next gateway connect (and
+   * its 1/5/30-minute retries), once its ledger row is final or gone. Pinchy
+   * keeps interactive sessions forever (`session.maintenance.preserveRecent`) and OpenClaw's maintenance only
    * treats cron, hook, sub-agent and heartbeat keys as disposable, so without
    * this every processed email would leave a session behind. A failure here is
    * logged and never changes the run's result.
@@ -107,6 +108,8 @@ export function createOpenClawRunAgent(deps: OpenClawRunAgentDeps): RunAgent {
       // text with no report — neither names the budget in a form worth
       // parsing. Asking the budget again is the reliable reading.
       const blocked = await budgetBlocks(deps, workflow.agentId);
+      // A timed-out run's session stays until the backlog sweep at the next
+      // gateway connect: its usage may not be readable yet.
       if (!(err instanceof RunTimedOutError)) {
         await retire(deps, workflow.agentId, sessionKey);
       }
@@ -229,7 +232,7 @@ Reply with ONLY the fenced \`\`\`json report block — no other text.`;
 /** Sentinel so the watchdog is distinguishable from stream errors. */
 class TurnTimeout extends Error {}
 
-/** A turn the watchdog aborted; its session is left for the backlog sweep. */
+/** A turn the watchdog aborted; its session is left for the backlog sweep at the next gateway connect. */
 class RunTimedOutError extends Error {}
 
 /**

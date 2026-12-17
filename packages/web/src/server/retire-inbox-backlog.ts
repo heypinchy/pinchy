@@ -74,6 +74,8 @@ export interface RetireInboxBacklogOptions {
  * Runs on every OpenClaw connect. Idempotent: a removed session is not listed
  * again. One audit row per agent that removed something, or, on the final
  * attempt, still has something left; all rows of one run share a `sweepId`.
+ * An agent whose sessions or ledger rows could not be read (`skipped`) gets
+ * no audit row, not even on the final attempt: only the log warning.
  */
 export async function retireInboxBacklog(
   client: SessionsListClient,
