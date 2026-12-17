@@ -40,7 +40,7 @@
  *   Petrifilm incubation fact. The binder's chunks must not crowd the
  *   datasheet out of the fused result list (crowding axis; #858).
  * - `suppliers/**` — supplier specs and certificates keyed by product codes
- *   (`KS-4410-C`, `PX250`), certificate numbers (`H-77812`) and
+ *   (`KS-4410-C`, `PX250`, `NM-316-02`), certificate numbers (`H-77812`) and
  *   abbreviations (`SDS`, `WGK`, `SVHC`). Near-identical datasheets differ
  *   only in the code and its figures, and three documents carry their code
  *   in the folder or file name alone (identifier axis). This is the shape of
@@ -555,6 +555,39 @@ export const KB_EVAL_CORPUS: CorpusDoc[] = [
         id: "suppliers/norvik-metal/inspection-certificate-H-77812#c1",
         page: 1,
         text: "Material: stainless steel round bar, grade 1.4404 (AISI 316L), diameter 40 millimetres. Heat number H-77812. Tensile strength 590 MPa, yield strength 290 MPa, elongation 48 percent. Released by the Norvik Metalworks inspection department, independent of production.",
+      },
+    ],
+  },
+  {
+    sourcePath: "/data/suppliers/norvik-metal/fittings-catalogue.md",
+    file: "suppliers/norvik-metal/fittings-catalogue.md",
+    chunks: [
+      {
+        id: "suppliers/norvik-metal/fittings-catalogue#c1",
+        page: 1,
+        text: "Hygienic fittings from Norvik Metalworks: NM-316-02 is the clamp ferrule for 1.5 inch tri-clamp lines and NM-316-05 the matching 90 degree elbow. Both are machined from grade 1.4404 and electropolished on request.",
+      },
+    ],
+  },
+  {
+    sourcePath: "/data/suppliers/norvik-metal/NM-316-02_datasheet.md",
+    file: "suppliers/norvik-metal/NM-316-02_datasheet.md",
+    chunks: [
+      {
+        id: "suppliers/norvik-metal/NM-316-02_datasheet#c1",
+        page: 1,
+        text: "Clamp ferrule NM-316-02: nominal size 1.5 inch, tube outer diameter 38.1 millimetres, wall thickness 1.65 millimetres. Maximum working pressure 16 bar at 120 degrees Celsius; surface roughness Ra below 0.8 micrometres on wetted parts.",
+      },
+    ],
+  },
+  {
+    sourcePath: "/data/suppliers/norvik-metal/NM-316-05_datasheet.md",
+    file: "suppliers/norvik-metal/NM-316-05_datasheet.md",
+    chunks: [
+      {
+        id: "suppliers/norvik-metal/NM-316-05_datasheet#c1",
+        page: 1,
+        text: "Elbow NM-316-05: 90 degree bend, nominal size 1.5 inch, centre-line radius 57 millimetres. Maximum working pressure 10 bar at 120 degrees Celsius; surface roughness Ra below 0.8 micrometres on wetted parts.",
       },
     ],
   },

@@ -866,6 +866,345 @@ describe("the lexical arm", () => {
     for (const audit of audits) expect(ids).not.toContain(audit);
   });
 
+  /**
+   * A catalogue naming VC-118-02 and VC-240-07, a data sheet for each, a data
+   * sheet for VC-118-05 (a sibling of the first, holding "VC" and "118" but
+   * not the part the question asks about) and three shift logs with "02" in
+   * them, which is a common number and not the part number it ends.
+   */
+  async function seedPartNumbers(siblingText = "VC-118-05: degreaser concentrate.") {
+    await seedVectorNeighbours(10);
+    await seedChunk({
+      sourcePath: "/data/catalogue/cleaning-agents.md",
+      text: "Cleaning agents: VC-118-02 for degreasing, VC-240-07 for descaling.",
+      embedding: oneHot(200),
+    });
+    const first = await seedChunk({
+      sourcePath: "/data/datasheets/degreaser.md",
+      text: "VC-118-02: alkaline degreaser, pH 12.",
+      embedding: oneHot(201),
+    });
+    const second = await seedChunk({
+      sourcePath: "/data/datasheets/descaler.md",
+      text: "VC-240-07: acidic descaler, pH 2.",
+      embedding: oneHot(202),
+    });
+    const sibling = await seedChunk({
+      sourcePath: "/data/datasheets/degreaser-concentrate.md",
+      text: siblingText,
+      embedding: oneHot(203),
+    });
+    const shifts: string[] = [];
+    for (let i = 0; i < 3; i++) {
+      const { chunkId } = await seedChunk({
+        sourcePath: `/data/shifts/log-${i}.md`,
+        text: `Shift 02 handover notes, line ${i}.`,
+        embedding: oneHot(300 + i),
+      });
+      shifts.push(chunkId);
+    }
+    return { first: first.chunkId, second: second.chunkId, sibling: sibling.chunkId, shifts };
+  }
+
+  const PART_NUMBER_QUESTION = "difference between VC-118-02 and VC-240-07";
+
+  it("keeps both data sheets when a question compares two part numbers the tokenizer splits into several numbers", async () => {
+    const seeded = await seedPartNumbers();
+
+    const { deps } = fakeDeps();
+    // To the tokenizer each part number is three terms ("vc", "-118", "-02").
+    // Counted one by one, the sheet for VC-240-07 named two codes and lost
+    // the cutoff of its own, while the sheet for VC-118-05 named "-118" just
+    // as the sheet for VC-118-02 did and was kept beside it.
+    const ids = (
+      await retrieve(ORG_ID, ["/data"], PART_NUMBER_QUESTION, deps, { candidateK: 10, k: 20 })
+    ).map((r) => r.chunkId);
+
+    expect(ids).toContain(seeded.first);
+    expect(ids).toContain(seeded.second);
+    expect(ids).not.toContain(seeded.sibling);
+    // "02" alone weighs too little to bring a chunk in; this guards that.
+    for (const shift of seeded.shifts) expect(ids).not.toContain(shift);
+  });
+
+  it("doesn't let a sibling part number stand in when the last part of the one asked about is too common to search for", async () => {
+    const seeded = await seedPartNumbers();
+
+    const { deps } = fakeDeps();
+    // Five chunks hold "02", which a threshold of five makes too common to
+    // search for, as dates and revisions do in a large knowledge base. The
+    // sheet for VC-118-05 holds every other part of VC-118-02.
+    const ids = (
+      await retrieve(ORG_ID, ["/data"], PART_NUMBER_QUESTION, deps, {
+        candidateK: 10,
+        k: 20,
+        commonTermDf: 5,
+      })
+    ).map((r) => r.chunkId);
+
+    expect(ids).toContain(seeded.first);
+    expect(ids).toContain(seeded.second);
+    expect(ids).not.toContain(seeded.sibling);
+  });
+
+  it("doesn't count a sibling sheet as naming a part number when it holds the parts apart", async () => {
+    // "VC-118-05 … Rev. 02" holds "vc", "118" and "02", in other places.
+    const seeded = await seedPartNumbers("VC-118-05: degreaser concentrate, Rev. 02.");
+
+    const { deps } = fakeDeps();
+    const ids = (
+      await retrieve(ORG_ID, ["/data"], PART_NUMBER_QUESTION, deps, { candidateK: 10, k: 20 })
+    ).map((r) => r.chunkId);
+
+    expect(ids).toContain(seeded.first);
+    expect(ids).toContain(seeded.second);
+    expect(ids).not.toContain(seeded.sibling);
+  });
+
+  it("keeps both data sheets for two material numbers written into German compounds", async () => {
+    await seedVectorNeighbours(10);
+    await seedChunk({
+      sourcePath: "/data/katalog/rohre.md",
+      text: "Lagerware: 1.4404-Rohr und 1.4571-Rohr in allen Nennweiten.",
+      embedding: oneHot(200),
+    });
+    const first = await seedChunk({
+      sourcePath: "/data/datenblaetter/stahl-a.md",
+      text: "1.4404: kohlenstoffarmer Molybdänstahl.",
+      embedding: oneHot(201),
+    });
+    const second = await seedChunk({
+      sourcePath: "/data/datenblaetter/stahl-b.md",
+      text: "1.4571: titanstabilisierter Molybdänstahl.",
+      embedding: oneHot(202),
+    });
+
+    const { deps } = fakeDeps();
+    // "1.4404-Rohr" is "1.4404" and "rohr" to the tokenizer. A data sheet
+    // names the steel without saying "Rohr".
+    const ids = (
+      await retrieve(
+        ORG_ID,
+        ["/data"],
+        "Worin unterscheiden sich 1.4404-Rohr und 1.4571-Rohr?",
+        deps,
+        { candidateK: 10, k: 20 }
+      )
+    ).map((r) => r.chunkId);
+
+    expect(ids).toContain(first.chunkId);
+    expect(ids).toContain(second.chunkId);
+  });
+
+  /** A catalogue naming two codes, a data sheet for each, and `others`. */
+  async function seedTwoCodes(catalogue: string, sheets: [string, string], others: string[] = []) {
+    await seedVectorNeighbours(10);
+    await seedChunk({
+      sourcePath: "/data/catalogue/index.md",
+      text: catalogue,
+      embedding: oneHot(200),
+    });
+    const ids: string[] = [];
+    for (const [i, text] of [...sheets, ...others].entries()) {
+      const { chunkId } = await seedChunk({
+        sourcePath: `/data/sheets/sheet-${i}.md`,
+        text,
+        embedding: oneHot(201 + i),
+      });
+      ids.push(chunkId);
+    }
+    return { first: ids[0], second: ids[1], others: ids.slice(2) };
+  }
+
+  it("keeps the short letters in front of a code's number, so a sibling with the same number doesn't stand in", async () => {
+    // "70" is a hardness, in five chunks, which a threshold of five makes too
+    // common to search for. NBR-70 is "nbr" and "-70" to the tokenizer. The
+    // sheet for EPDM-70 holds both, apart, and weighs as much as the sheet for
+    // NBR-70; only naming the code side by side tells them apart.
+    const seeded = await seedTwoCodes(
+      "Seals: NBR-70 for oil, FKM-75 for fuel.",
+      ["NBR-70: nitrile seal.", "FKM-75: fluorocarbon seal."],
+      [
+        "EPDM-70: ethylene propylene seal, no substitute for NBR.",
+        "Shore hardness 70, batch 1.",
+        "Shore hardness 70, batch 2.",
+        "Shore hardness 70, batch 3.",
+      ]
+    );
+
+    const { deps } = fakeDeps();
+    const ids = (
+      await retrieve(ORG_ID, ["/data"], "difference between NBR-70 and FKM-75", deps, {
+        candidateK: 10,
+        k: 20,
+        commonTermDf: 5,
+      })
+    ).map((r) => r.chunkId);
+
+    expect(ids).toContain(seeded.first);
+    expect(ids).toContain(seeded.second);
+    expect(ids).not.toContain(seeded.others[0]);
+  });
+
+  it("keeps both data sheets for two material numbers with a common word joined in front", async () => {
+    // "Edelstahl" is in more chunks than the material numbers, so they find
+    // the data sheets alone; neither sheet says "Edelstahl-1.4404".
+    const seeded = await seedTwoCodes(
+      "Lagerware: Edelstahl 1.4404 und Edelstahl 1.4571.",
+      [
+        "1.4404: kohlenstoffarmer Molybdänstahl.",
+        "Werkstoff 1.4571 (Edelstahl): titanstabilisiert.",
+      ],
+      Array.from({ length: 6 }, (_, i) => `Edelstahl reinigen, Hinweis ${i + 1}.`)
+    );
+
+    const { deps } = fakeDeps();
+    const ids = (
+      await retrieve(
+        ORG_ID,
+        ["/data"],
+        "Worin unterscheiden sich Edelstahl-1.4404 und Edelstahl-1.4571?",
+        deps,
+        { candidateK: 10, k: 20 }
+      )
+    ).map((r) => r.chunkId);
+
+    expect(ids).toContain(seeded.first);
+    expect(ids).toContain(seeded.second);
+  });
+
+  it("keeps both data sheets for two codes with letters and digits written into German compounds", async () => {
+    // "PX250-Rohr" is "px250-rohr", "px250" and "rohr" to the tokenizer; the
+    // data sheet holds only "px250".
+    const seeded = await seedTwoCodes("Lagerware: PX250-Rohr und PX300-Rohr.", [
+      "PX250: Rohr aus Polyamid.",
+      "PX300: Rohr aus Polyethylen.",
+    ]);
+
+    const { deps } = fakeDeps();
+    const ids = (
+      await retrieve(
+        ORG_ID,
+        ["/data"],
+        "Worin unterscheiden sich PX250-Rohr und PX300-Rohr?",
+        deps,
+        { candidateK: 10, k: 20 }
+      )
+    ).map((r) => r.chunkId);
+
+    expect(ids).toContain(seeded.first);
+    expect(ids).toContain(seeded.second);
+  });
+
+  it("doesn't let a sibling that holds a repeated part of a code once stand in for it", async () => {
+    const seeded = await seedTwoCodes(
+      "Cleaning agents: VC-118-118 for degreasing, VC-240-07 for descaling.",
+      ["VC-118-118: alkaline degreaser.", "VC-240-07: acidic descaler."],
+      ["VC-118-05: degreaser concentrate."]
+    );
+
+    const { deps } = fakeDeps();
+    const ids = (
+      await retrieve(ORG_ID, ["/data"], "difference between VC-118-118 and VC-240-07", deps, {
+        candidateK: 10,
+        k: 20,
+      })
+    ).map((r) => r.chunkId);
+
+    expect(ids).toContain(seeded.first);
+    expect(ids).toContain(seeded.second);
+    expect(ids).not.toContain(seeded.others[0]);
+  });
+
+  it("keeps both data sheets for two codes written with a hyphen and a dot, and leaves out a year", async () => {
+    await seedVectorNeighbours(10);
+    await seedChunk({
+      sourcePath: "/data/catalogue/documents.md",
+      text: "Documents we issue: EN 10204-3.1 for pressure parts, EN 10204-2.2 for the rest.",
+      embedding: oneHot(200),
+    });
+    const first = await seedChunk({
+      sourcePath: "/data/quality/inspection.md",
+      text: "EN 10204-3.1: inspection by our quality department, independent of production.",
+      embedding: oneHot(201),
+    });
+    const second = await seedChunk({
+      sourcePath: "/data/quality/test-report.md",
+      text: "EN 10204-2.2: test report by production, non-specific inspection.",
+      embedding: oneHot(202),
+    });
+    const audits: string[] = [];
+    for (let i = 0; i < 5; i++) {
+      const { chunkId } = await seedChunk({
+        sourcePath: `/data/audits/report-${i}.md`,
+        text: `Audit ${i}: findings of 2024.`,
+        embedding: oneHot(300 + i),
+      });
+      audits.push(chunkId);
+    }
+
+    const { deps } = fakeDeps();
+    // "10204-3.1" is "10204" and "-3.1" to the tokenizer. The standard's
+    // number is nearly as rare as the type, so counted on its own it was a
+    // code too, and each sheet named two.
+    const ids = (
+      await retrieve(
+        ORG_ID,
+        ["/data"],
+        "difference between 10204-3.1 and 10204-2.2 in the 2024 audit",
+        deps,
+        { candidateK: 10, k: 20 }
+      )
+    ).map((r) => r.chunkId);
+
+    expect(ids).toContain(first.chunkId);
+    expect(ids).toContain(second.chunkId);
+    for (const audit of audits) expect(ids).not.toContain(audit);
+  });
+
+  it("keeps both data sheets for two dotted material numbers, which the tokenizer keeps whole, and leaves out a year", async () => {
+    await seedVectorNeighbours(10);
+    await seedChunk({
+      sourcePath: "/data/catalogue/steels.md",
+      text: "Stainless grades we stock: 1.4404 for chloride media, 1.4571 for welded parts.",
+      embedding: oneHot(200),
+    });
+    const first = await seedChunk({
+      sourcePath: "/data/datasheets/steel-a.md",
+      text: "1.4404: low-carbon molybdenum grade.",
+      embedding: oneHot(201),
+    });
+    const second = await seedChunk({
+      sourcePath: "/data/datasheets/steel-b.md",
+      text: "1.4571: titanium-stabilised molybdenum grade.",
+      embedding: oneHot(202),
+    });
+    const audits: string[] = [];
+    for (let i = 0; i < 5; i++) {
+      const { chunkId } = await seedChunk({
+        sourcePath: `/data/audits/report-${i}.md`,
+        text: `Audit ${i}: findings of 2024.`,
+        embedding: oneHot(300 + i),
+      });
+      audits.push(chunkId);
+    }
+
+    const { deps } = fakeDeps();
+    const ids = (
+      await retrieve(
+        ORG_ID,
+        ["/data"],
+        "difference between 1.4404 and 1.4571 in the 2024 audit",
+        deps,
+        { candidateK: 10, k: 20 }
+      )
+    ).map((r) => r.chunkId);
+
+    expect(ids).toContain(first.chunkId);
+    expect(ids).toContain(second.chunkId);
+    for (const audit of audits) expect(ids).not.toContain(audit);
+  });
+
   it("lets the chunk nearest the question into the lexical arm when a whole folder matches equally", async () => {
     // Every chunk of CODE-1/big.md matches "CODE-1" through its path alone, so
     // all twelve tie in the lexical arm and only candidateK of them get in.

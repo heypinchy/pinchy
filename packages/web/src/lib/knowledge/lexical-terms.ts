@@ -49,6 +49,8 @@ export const LEXICAL_RELATIVE_CUTOFF = 0.7;
  */
 export const LEXICAL_MAX_QUERY_TERMS = 64;
 
+const hasDigit = (lexeme: string) => /[0-9]/.test(lexeme);
+
 /**
  * The query words worth looking up, at most {@link LEXICAL_MAX_QUERY_TERMS}.
  * Past the cap, codes go first (any word with a digit in it, the term a
@@ -58,7 +60,6 @@ export const LEXICAL_MAX_QUERY_TERMS = 64;
  */
 export function selectQueryLexemes(lexemes: string[]): string[] {
   if (lexemes.length <= LEXICAL_MAX_QUERY_TERMS) return lexemes;
-  const hasDigit = (l: string) => /[0-9]/.test(l);
   return [...lexemes]
     .sort(
       (a, b) =>
@@ -86,14 +87,11 @@ export interface PlannedLexicalTerm {
    * its weight to a chunk that some other term brought in.
    */
   generatesCandidates: boolean;
-  /**
-   * Whether the term is a code: it has a digit in it (`-4410` from KS-4410-C,
-   * `1.4404`, `h-77812`) and weighs at least LEXICAL_RELATIVE_CUTOFF of the
-   * question's rarest term. Each code of a question gets its own cutoff (see
-   * {@link LEXICAL_RELATIVE_CUTOFF}). A number far more common than that, a
-   * year in hundreds of chunks, is not one.
-   */
-  isCode: boolean;
+}
+
+/** BM25 idf of a term, or a set of terms, that `df` of the `n` chunks contain. */
+function idf(df: number, n: number): number {
+  return Math.log(1 + (Math.max(n, df) - df + 0.5) / (df + 0.5));
 }
 
 /**
@@ -111,7 +109,7 @@ export function planLexicalTerms(
     .filter((t) => t.df > 0 && t.df < commonTermDf)
     .map((t) => ({
       lexeme: t.lexeme,
-      idf: Math.log(1 + (Math.max(n, t.df) - t.df + 0.5) / (t.df + 0.5)),
+      idf: idf(t.df, n),
     }));
   if (weighted.length === 0) return [];
 
@@ -130,15 +128,100 @@ export function planLexicalTerms(
     tail.add(t.lexeme);
   }
 
-  // A code is a term with a digit that weighs nearly as much as the rarest
-  // one. Digits alone don't make a code: a year is in far more chunks than a
-  // part number, and counted as one it would give every chunk naming it a
-  // ranking of its own (see the per-code cutoff in retrieve.ts).
-  return weighted.map((t) => {
-    const generatesCandidates = !tail.has(t.lexeme);
-    const isCode = generatesCandidates && t.idf >= threshold && /[0-9]/.test(t.lexeme);
-    return { ...t, generatesCandidates, isCode };
-  });
+  return weighted.map((t) => ({ ...t, generatesCandidates: !tail.has(t.lexeme) }));
+}
+
+/**
+ * The terms of a question's word that belong to the code in it, in order.
+ * German writes a code into a compound ("1.4404-Rohr", "PX250-Rohr",
+ * "Edelstahl-1.4404", "KS-4410-C-Konformitätserklärung"), and the noun is not
+ * part of the code: a data sheet names 1.4404 whether or not it says "Rohr"
+ * or "Edelstahl". So a code leaves out the compound terms the tokenizer adds
+ * beside their parts ("px250-rohr" beside "px250"; a signed number like
+ * "-118" starts with its hyphen, and a file name like "vc-118_sds.pdf" has no
+ * parts beside it, so both stay), the words of four letters or more in front
+ * of it, and the words after its last number, but for a short one like the
+ * "C" of KS-4410-C. A short prefix stays, however common: "NBR-70" without
+ * "NBR" is the "-70" of EPDM-70 too. The tokenizer can't tell a longer prefix
+ * from a noun, so "EPDM-70" is "-70", and the sheet for NBR-70 can name it.
+ * The words between the parts stay too: "VC-PTFE-118" without "PTFE" holds
+ * "vc" and "118" apart, and no chunk would name it.
+ */
+function codeParts(word: string[]): string[] {
+  const parts = word.filter((l) => !l.includes("-", 1) || !word.includes(l.split("-")[0]));
+  let lastNumber = parts.length - 1;
+  while (lastNumber >= 0 && !hasDigit(parts[lastNumber])) lastNumber--;
+  let first = 0;
+  while (first < lastNumber && !hasDigit(parts[first]) && parts[first].length > 3) first++;
+  return parts.filter((lexeme, i) => i >= first && (i <= lastNumber || lexeme.length <= 3));
+}
+
+/**
+ * The words of the question that may be codes, each as the terms of its code
+ * in the order the word holds them. The tokenizer splits a part number into
+ * several terms ("VC-118-02" is `vc`, `-118` and `-02`); grouped back per word
+ * of the question, it is one code again, and a data sheet naming it is a
+ * chunk with one code rather than three. `words` holds each word's terms in
+ * order, as retrieve.ts splits the question at whitespace, slashes, commas
+ * and semicolons, and each word into terms twice: the way chunk text is
+ * split, and the way a path is ("VC-118_SDS.pdf" is one term to the first,
+ * four to the second).
+ *
+ * A code keeps every part of its word (codeParts), as often as the word
+ * holds it, a part too common to search for too: dates and revisions put
+ * "-02" in thousands of chunks, and without it the data sheet for VC-118-05
+ * would name VC-118-02. A chunk names a code when it holds its parts in this
+ * order, side by side (retrieve.ts).
+ *
+ * A word may be a code when one of its terms has a digit and one searches for
+ * candidates: a code has to be able to bring in the chunk that names it. A
+ * term with a digit that no word yields stands as a word of its own: the
+ * tokenizer reads "1.4404/1.4401" in the whole question as `1.4404` and
+ * `/1.4401`, but a word split at the slash never yields `/1.4401`.
+ *
+ * Each code comes back once, and each one costs a count in retrieve.ts, so a
+ * pasted list with a number on every line keeps the LEXICAL_MAX_QUERY_TERMS
+ * codes whose rarest part is rarest. They come back sorted, so the same
+ * question always plans the same codes.
+ */
+export function codeCandidates(words: string[][], terms: PlannedLexicalTerm[]): string[][] {
+  const generating = new Map(terms.filter((t) => t.generatesCandidates).map((t) => [t.lexeme, t]));
+  const inSomeWord = new Set(words.flat());
+  const groups = [
+    ...words.map(codeParts),
+    ...[...generating.keys()]
+      .filter((lexeme) => hasDigit(lexeme) && !inSomeWord.has(lexeme))
+      .map((lexeme) => [lexeme]),
+  ].filter((group) => group.some(hasDigit) && group.some((l) => generating.has(l)));
+  const unique = new Map(groups.map((group) => [group.join(" "), group]));
+  const rarestPart = (group: string[]) =>
+    Math.max(...group.map((l) => generating.get(l)?.idf ?? 0));
+  const kept = [...unique.entries()]
+    .sort(([ka, a], [kb, b]) => rarestPart(b) - rarestPart(a) || (ka < kb ? -1 : 1))
+    .slice(0, LEXICAL_MAX_QUERY_TERMS);
+  return kept.sort(([ka], [kb]) => (ka < kb ? -1 : 1)).map(([, group]) => group);
+}
+
+/**
+ * The codes of the question: the candidate words (see {@link codeCandidates})
+ * that weigh at least LEXICAL_RELATIVE_CUTOFF of the question's rarest term.
+ * Each code gets its own cutoff (see {@link LEXICAL_RELATIVE_CUTOFF}). A word
+ * weighs by `df`, the chunks that name it, so a part number whose parts are
+ * each in dozens of chunks still weighs as much as the two data sheets naming
+ * it whole.
+ *
+ * Digits alone don't make a code: a year, or a date like "2024-03", is in far
+ * more chunks than a part number, and counted as one it would give every chunk
+ * naming it a ranking of its own (see the per-code cutoff in retrieve.ts).
+ */
+export function planCodes(
+  candidates: { lexemes: string[]; df: number }[],
+  terms: PlannedLexicalTerm[],
+  n: number
+): string[][] {
+  if (terms.length === 0) return [];
+  const threshold = LEXICAL_RELATIVE_CUTOFF * Math.max(...terms.map((t) => t.idf));
+  return candidates.filter((c) => c.df > 0 && idf(c.df, n) >= threshold).map((c) => c.lexemes);
 }
 
 /**
