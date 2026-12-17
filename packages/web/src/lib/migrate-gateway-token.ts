@@ -1,5 +1,5 @@
 import { existsSync, readFileSync } from "fs";
-import { encryptSettingAtRest, getSetting, setSetting } from "@/lib/settings";
+import { encryptSettingAtRest, getSettingIfDecryptable, setSetting } from "@/lib/settings";
 
 const CONFIG_PATH = process.env.OPENCLAW_CONFIG_PATH || "/openclaw-config/openclaw.json";
 const SETTING_KEY = "openclaw_gateway_token";
@@ -24,8 +24,10 @@ export async function migrateGatewayTokenToDb(): Promise<void> {
     console.log("[pinchy] Encrypted the stored gateway token at rest");
   }
 
-  const existing = await getSetting(SETTING_KEY);
-  if (existing) return;
+  // A row that no longer decrypts (a lost or replaced key) is not missing:
+  // getOrCreateGatewayToken replaces it, so there is nothing to migrate.
+  const existing = await getSettingIfDecryptable(SETTING_KEY);
+  if ("undecryptable" in existing || existing.value) return;
 
   if (!existsSync(CONFIG_PATH)) return;
 

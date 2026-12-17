@@ -40,6 +40,7 @@ import {
   getSettingsByPrefix,
   getSettingsByKeys,
   getSettingIfDecryptable,
+  encryptSettingAtRest,
 } from "@/lib/settings";
 
 describe("getSetting", () => {
@@ -109,6 +110,57 @@ describe("getSettingIfDecryptable", () => {
   it("lets a database error through", async () => {
     vi.mocked(db.query.settings.findFirst).mockRejectedValueOnce(new Error("ECONNRESET"));
     await expect(getSettingIfDecryptable("openclaw_gateway_token")).rejects.toThrow("ECONNRESET");
+  });
+});
+
+describe("encryptSettingAtRest", () => {
+  beforeEach(() => vi.clearAllMocks());
+
+  function updateReturning(rows: unknown[]) {
+    const returning = vi.fn().mockResolvedValue(rows);
+    const where = vi.fn().mockReturnValue({ returning });
+    const set = vi.fn().mockReturnValue({ where });
+    vi.mocked(db).update = vi.fn().mockReturnValue({ set }) as never;
+    return { set };
+  }
+
+  it("encrypts a plaintext row and reports it", async () => {
+    vi.mocked(db.query.settings.findFirst).mockResolvedValueOnce({
+      key: "openclaw_gateway_token",
+      value: "plain-token",
+      encrypted: false,
+    });
+    const { set } = updateReturning([{ key: "openclaw_gateway_token" }]);
+
+    expect(await encryptSettingAtRest("openclaw_gateway_token")).toBe(true);
+    expect(set).toHaveBeenCalledWith({ value: "encrypted:plain-token", encrypted: true });
+  });
+
+  it("leaves a missing or already encrypted row alone", async () => {
+    const { set } = updateReturning([]);
+    vi.mocked(db.query.settings.findFirst).mockResolvedValueOnce(undefined);
+    expect(await encryptSettingAtRest("openclaw_gateway_token")).toBe(false);
+
+    vi.mocked(db.query.settings.findFirst).mockResolvedValueOnce({
+      key: "openclaw_gateway_token",
+      value: "encrypted:tok",
+      encrypted: true,
+    });
+    expect(await encryptSettingAtRest("openclaw_gateway_token")).toBe(false);
+    expect(set).not.toHaveBeenCalled();
+  });
+
+  // The update is conditioned on the plaintext it read. A write that landed in
+  // between makes it match no row, and the newer value stays.
+  it("reports false when a concurrent write changed the row first", async () => {
+    vi.mocked(db.query.settings.findFirst).mockResolvedValueOnce({
+      key: "openclaw_gateway_token",
+      value: "plain-token",
+      encrypted: false,
+    });
+    updateReturning([]);
+
+    expect(await encryptSettingAtRest("openclaw_gateway_token")).toBe(false);
   });
 });
 
