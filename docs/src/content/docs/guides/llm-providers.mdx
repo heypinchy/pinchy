@@ -118,6 +118,8 @@ Every second try is recorded in the audit trail as `chat.refusal_fallback`, with
 
 The second try covers chats in Pinchy's web app. Telegram messages and email automations are not retried yet.
 
+If you later remove the provider of the model you picked, or the model can no longer run agents, the card says so, and refused requests fail as before until you pick another model.
+
 To turn it off, click **Turn off** on the card. Pinchy then stops retrying, and refused requests fail as before.
 
 ## Remove a provider
