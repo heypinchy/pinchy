@@ -279,9 +279,9 @@ OpenClaw 2026.12 retries a model call that the provider turned down up to 15 tim
 
 #### Chats no longer disappear after 30 days without a message
 
-Up to this version, OpenClaw removed every chat nobody had written in for 30 days, along with the oldest chats past its session limit, and the chat list showed at most the 100 most recent sessions of the whole installation. To the user, the chat was gone. Pinchy now tells OpenClaw to keep every chat until a user deletes it, and reads all of an agent's chats. Nothing to configure.
+Up to this version, OpenClaw removed every chat nobody had written in for 30 days, along with the oldest chats past its session limit, and the chat list showed at most the 100 most recent sessions of the whole installation. To the user, the chat was gone. Pinchy now tells OpenClaw to keep every chat, and reads all of an agent's chats. Nothing to configure.
 
-OpenClaw kept an archived copy of each chat it removed on the OpenClaw volume. Pinchy doesn't bring those chats back on its own, so if someone is missing a chat, don't clean up the archives on that volume.
+Chats OpenClaw archived this way come back on their own: when Pinchy connects to OpenClaw, it restores every chat that OpenClaw's cleanup archived, and writes a `chat.sessions_restored` entry to the audit trail for each agent. A chat someone archived on purpose stays archived. Chats removed on Pinchy 0.11 or earlier for being idle were deleted rather than archived, and Pinchy can't bring those back. OpenClaw may still hold a copy on its volume, so if someone is missing such a chat, don't clean up that volume.
 
 #### Deleting the agent with the last Telegram bot unlinks everyone
 

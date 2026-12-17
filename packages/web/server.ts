@@ -53,6 +53,7 @@ import { readGatewayToken } from "./src/lib/gateway-token-reader";
 import { regenerateOpenClawConfig } from "./src/lib/openclaw-config";
 import { regenerateOnConnect } from "./src/server/openclaw-connect-regenerate";
 import { syncTelegramAllowStoresOnConnect } from "./src/server/telegram-allow-store-on-connect";
+import { restoreArchivedChatsOnConnect } from "./src/server/restore-archived-chats";
 import { openClawClientOptions } from "./src/server/openclaw-client-options";
 import { SERVER_WS_MAX_PAYLOAD_BYTES } from "./src/lib/limits";
 import {
@@ -809,6 +810,10 @@ const startup = app.prepare().then(async () => {
       // Telegram allow lists live in OpenClaw's store; writes skipped while it
       // was away land now (see syncTelegramAllowStoresOnConnect).
       void syncTelegramAllowStoresOnConnect();
+
+      // Chats OpenClaw's session maintenance archived before Pinchy pinned
+      // the retention come back (see restoreArchivedChats).
+      void restoreArchivedChatsOnConnect(openclawClient!);
 
       // Start global usage poller. Idempotent — a reconnect won't spawn a
       // second poller. The poller handles sessions.list() failures gracefully.

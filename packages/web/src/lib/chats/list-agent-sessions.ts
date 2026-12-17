@@ -29,13 +29,16 @@ type SessionsListPage =
  */
 export async function listAgentSessions(
   client: SessionsListClient,
-  agentId: string
+  agentId: string,
+  /** `archived: true` lists the sessions OpenClaw archived instead of the live ones. */
+  options: { archived?: boolean } = {}
 ): Promise<RawSession[]> {
   const sessions: RawSession[] = [];
   let offset = 0;
   for (let page = 0; page < MAX_PAGES; page++) {
     const result = (await client.sessions.list({
       agentId,
+      ...(options.archived ? { archived: true } : {}),
       limit: SESSIONS_PAGE_SIZE,
       offset,
     })) as SessionsListPage;

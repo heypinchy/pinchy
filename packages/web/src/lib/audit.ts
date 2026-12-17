@@ -175,6 +175,9 @@ export type AuditEventType =
   | "channel.media_mirrored"
   | "chat.retry_triggered"
   | "chat.session_reset"
+  // Chats OpenClaw's session maintenance had archived, brought back by
+  // restoreArchivedChats on connect. One row per agent, sharing a sweepId.
+  | "chat.sessions_restored"
   | "chat.agent_error"
   | "chat.silent_stream"
   | "chat.run_timed_out"

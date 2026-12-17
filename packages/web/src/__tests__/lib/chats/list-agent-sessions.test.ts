@@ -15,6 +15,19 @@ describe("listAgentSessions", () => {
     expect(list).toHaveBeenCalledWith({ agentId: "agent-1", limit: SESSIONS_PAGE_SIZE, offset: 0 });
   });
 
+  it("asks for archived sessions when told to", async () => {
+    const list = vi.fn().mockResolvedValue({ sessions: [], hasMore: false });
+
+    await listAgentSessions({ sessions: { list } }, "agent-1", { archived: true });
+
+    expect(list).toHaveBeenCalledWith({
+      agentId: "agent-1",
+      archived: true,
+      limit: SESSIONS_PAGE_SIZE,
+      offset: 0,
+    });
+  });
+
   it("reads every page, so chats past OpenClaw's default limit of 100 stay listed", async () => {
     // Unpaged, sessions.list returns the 100 most recent sessions of the whole
     // gateway: on a busy install a user's older chats silently dropped out.
