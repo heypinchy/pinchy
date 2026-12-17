@@ -29,15 +29,17 @@ export const PROVIDER_REJECTED_GENERIC_MESSAGE =
 // The model provider declined to answer (Anthropic's "refusal" stop reason).
 // Honest about who decided: the provider, not Pinchy and not an outage — and it
 // can hit harmless prompts, so we say it may be a false alarm instead of
-// implying the question was improper. OpenClaw ends a refused run without retry
-// or failover, so the hints never promise an automatic fallback: they name what
-// the user can actually do (rephrase) and what an admin can do (another model).
+// implying the question was improper. A refusal reaches the user only when
+// Pinchy's refusal fallback (chat-refusal-fallback.ts) did not or could not take
+// the turn — none configured, another provider without the admin's consent, the
+// fallback refused too — so the member hint promises nothing automatic, and the
+// admin hint names both levers: another model for the agent, or a fallback.
 export const PROVIDER_REFUSAL_MESSAGE =
   "The model provider declined to answer this request. Its safety filters sometimes trigger on harmless questions.";
 export const PROVIDER_REFUSAL_HINT_MEMBER =
   "Try rephrasing your question, or ask your administrator to use a different model for this agent.";
 export const PROVIDER_REFUSAL_HINT_ADMIN =
-  "Try rephrasing the question, or choose a different model for this agent in its settings.";
+  "Try rephrasing the question, choose a different model for this agent, or set a model to retry refused requests with in Settings > AI Provider.";
 
 // A retired model can't be retried as-is — an admin needs to pick a different
 // one for this agent. Deliberately NOT an automatic swap: an admin pinned this

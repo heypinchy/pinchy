@@ -1,0 +1,155 @@
+// @vitest-environment jsdom
+import { describe, it, expect, vi, beforeEach } from "vitest";
+import { render, screen, waitFor } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import "@testing-library/jest-dom";
+import { ApiError } from "@/lib/api-client";
+
+const { apiGetMock, apiPutMock } = vi.hoisted(() => ({
+  apiGetMock: vi.fn(),
+  apiPutMock: vi.fn(),
+}));
+
+vi.mock("@/lib/api-client", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/api-client")>()),
+  apiGet: apiGetMock,
+  apiPut: apiPutMock,
+}));
+
+vi.mock("@/hooks/use-model-capabilities", () => ({
+  useModelCapabilities: () => ({
+    data: undefined,
+    isLoading: false,
+    error: undefined,
+    refetch: vi.fn(),
+  }),
+}));
+
+vi.mock("sonner", () => ({
+  toast: { success: vi.fn(), error: vi.fn() },
+}));
+
+import { RefusalFallbackSettings } from "@/components/refusal-fallback-settings";
+
+const URL = "/api/settings/providers/refusal-fallback";
+
+const anthropic = {
+  id: "anthropic",
+  name: "Anthropic",
+  models: [
+    { id: "anthropic/claude-sonnet-5", name: "Claude Sonnet 5" },
+    { id: "anthropic/claude-haiku-5-5", name: "Claude Haiku 5.5" },
+  ],
+};
+const openai = { id: "openai", name: "OpenAI", models: [{ id: "openai/gpt-5", name: "GPT-5" }] };
+
+type State = { model: string | null; allowCrossProvider: boolean; problem: string | null };
+
+function mockLoad(state: State, providers = [anthropic]) {
+  apiGetMock.mockImplementation(async (url: string) => {
+    if (url === URL) return state;
+    if (url === "/api/providers/models") return { providers };
+    throw new Error(`unexpected GET ${url}`);
+  });
+}
+
+const off: State = { model: null, allowCrossProvider: false, problem: null };
+const sonnet: State = {
+  model: "anthropic/claude-sonnet-5",
+  allowCrossProvider: false,
+  problem: null,
+};
+
+describe("RefusalFallbackSettings", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+  });
+
+  it("explains that refused requests fail today and offers only the model picker", async () => {
+    mockLoad(off, [anthropic, openai]);
+    render(<RefusalFallbackSettings />);
+
+    expect(await screen.findByText(/the request fails/i)).toBeInTheDocument();
+    expect(screen.getByRole("combobox", { name: "Fallback model" })).toBeInTheDocument();
+    expect(screen.queryByRole("checkbox")).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /turn off/i })).not.toBeInTheDocument();
+  });
+
+  it("saves the picked model without consenting to another provider", async () => {
+    mockLoad(off);
+    apiPutMock.mockResolvedValue(sonnet);
+    render(<RefusalFallbackSettings />);
+
+    await userEvent.click(await screen.findByRole("combobox", { name: "Fallback model" }));
+    await userEvent.click(await screen.findByRole("option", { name: /Claude Sonnet 5/ }));
+
+    await waitFor(() =>
+      expect(apiPutMock).toHaveBeenCalledWith(URL, {
+        model: "anthropic/claude-sonnet-5",
+        allowCrossProvider: false,
+      })
+    );
+  });
+
+  it("asks about other providers only when more than one is configured", async () => {
+    mockLoad(sonnet, [anthropic]);
+    const { unmount } = render(<RefusalFallbackSettings />);
+    await screen.findByRole("combobox", { name: "Fallback model" });
+    expect(screen.queryByRole("checkbox")).not.toBeInTheDocument();
+    unmount();
+
+    mockLoad(sonnet, [anthropic, openai]);
+    apiPutMock.mockResolvedValue({ ...sonnet, allowCrossProvider: true });
+    render(<RefusalFallbackSettings />);
+
+    const box = await screen.findByRole("checkbox", { name: /other providers/i });
+    expect(box).not.toBeChecked();
+    await userEvent.click(box);
+
+    await waitFor(() =>
+      expect(apiPutMock).toHaveBeenCalledWith(URL, {
+        model: "anthropic/claude-sonnet-5",
+        allowCrossProvider: true,
+      })
+    );
+  });
+
+  it("turns the fallback off", async () => {
+    mockLoad(sonnet);
+    apiPutMock.mockResolvedValue(off);
+    render(<RefusalFallbackSettings />);
+
+    await userEvent.click(await screen.findByRole("button", { name: /turn off/i }));
+
+    await waitFor(() =>
+      expect(apiPutMock).toHaveBeenCalledWith(URL, { model: null, allowCrossProvider: false })
+    );
+  });
+
+  it("warns when the saved fallback can no longer be used", async () => {
+    mockLoad({ ...sonnet, problem: "Model anthropic/claude-sonnet-5 is not available." });
+    render(<RefusalFallbackSettings />);
+
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      /not available\. Refused requests fail until you pick another model/
+    );
+  });
+
+  it("shows the server's reason inline when saving fails", async () => {
+    mockLoad(off);
+    apiPutMock.mockRejectedValue(new ApiError(400, "Model x is blocked for tool use"));
+    render(<RefusalFallbackSettings />);
+
+    await userEvent.click(await screen.findByRole("combobox", { name: "Fallback model" }));
+    await userEvent.click(await screen.findByRole("option", { name: /Claude Haiku 5.5/ }));
+
+    expect(await screen.findByRole("alert")).toHaveTextContent("Model x is blocked for tool use");
+  });
+
+  it("says so when the settings cannot be loaded", async () => {
+    apiGetMock.mockRejectedValue(new Error("offline"));
+    render(<RefusalFallbackSettings />);
+
+    expect(await screen.findByRole("alert")).toHaveTextContent(/couldn't load/i);
+  });
+});

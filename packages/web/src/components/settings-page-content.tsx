@@ -24,6 +24,7 @@ import { TimezoneSettings } from "@/components/timezone-settings";
 import { KnowledgeIndexScheduleSettings } from "@/components/knowledge-index-schedule-settings";
 import { MemberAccessSettings } from "@/components/member-access-settings";
 import { EmailDeliverySettings } from "@/components/email-delivery-settings";
+import { RefusalFallbackSettings } from "@/components/refusal-fallback-settings";
 import { SecretsProvenanceCard } from "@/components/secrets-provenance-card";
 import { SettingsSupport } from "@/components/settings-support";
 import { useIntegrationHealth } from "@/hooks/use-integration-health";
@@ -359,6 +360,7 @@ export function SettingsPageContent({
                       )}
                     </CardContent>
                   </Card>
+                  <RefusalFallbackSettings />
                 </div>
               </TabsContent>
             )}

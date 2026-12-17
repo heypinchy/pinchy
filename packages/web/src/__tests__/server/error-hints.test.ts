@@ -353,13 +353,14 @@ describe("provider refusal → honest 'the provider declined' message and a way 
     expect(PROVIDER_REFUSAL_HINT_MEMBER).toMatch(/administrator/i);
   });
 
-  it("tells an admin to rephrase or pick a different model in the agent's settings", () => {
+  it("tells an admin to rephrase, pick a different model, or set a refusal fallback", () => {
     expect(getErrorHint(refusal, "admin")).toBe(PROVIDER_REFUSAL_HINT_ADMIN);
     expect(PROVIDER_REFUSAL_HINT_ADMIN).toMatch(/different model/i);
+    // Where the org-wide refusal fallback lives (refusal-fallback-settings.tsx).
+    expect(PROVIDER_REFUSAL_HINT_ADMIN).toMatch(/Settings > AI Provider/);
   });
 
-  it("does not promise a fallback model: OpenClaw ends a refused run without failover", () => {
-    expect(PROVIDER_REFUSAL_HINT_ADMIN).not.toMatch(/fallback/i);
-    expect(PROVIDER_REFUSAL_HINT_MEMBER).not.toMatch(/fallback/i);
+  it("promises a member nothing automatic: only an admin can configure a fallback", () => {
+    expect(PROVIDER_REFUSAL_HINT_MEMBER).not.toMatch(/fallback|automatic/i);
   });
 });
