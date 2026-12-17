@@ -25,6 +25,14 @@
       "odoo_attach_file"
     ]
   },
+  "toolMetadata": {
+    "odoo_list_models": { "replaySafe": true },
+    "odoo_describe_model": { "replaySafe": true },
+    "odoo_schema": { "replaySafe": true },
+    "odoo_read": { "replaySafe": true },
+    "odoo_count": { "replaySafe": true },
+    "odoo_aggregate": { "replaySafe": true }
+  },
   "configSchema": {
     "type": "object",
     "additionalProperties": false,

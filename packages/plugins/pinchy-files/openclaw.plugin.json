@@ -5,6 +5,10 @@
   "contracts": {
     "tools": ["pinchy_ls", "pinchy_read", "pinchy_write", "pinchy_delete", "pinchy_generate_file"]
   },
+  "toolMetadata": {
+    "pinchy_ls": { "replaySafe": true },
+    "pinchy_read": { "replaySafe": true }
+  },
   "configSchema": {
     "type": "object",
     "additionalProperties": false,

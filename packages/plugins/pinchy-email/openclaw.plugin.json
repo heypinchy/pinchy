@@ -12,6 +12,11 @@
       "email_send"
     ]
   },
+  "toolMetadata": {
+    "email_list": { "replaySafe": true },
+    "email_read": { "replaySafe": true },
+    "email_search": { "replaySafe": true }
+  },
   "configSchema": {
     "type": "object",
     "additionalProperties": false,
