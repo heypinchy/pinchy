@@ -65,4 +65,9 @@ describe("knowledge-search skill: search thoroughly before abstaining", () => {
     expect(body).toMatch(/more than one search/i);
     expect(body).toMatch(/one continuous numbering/i);
   });
+
+  it("stops at once when the tool says there is nothing to search", () => {
+    expect(body).toMatch(/nothing to search/i);
+    expect(body).toMatch(/not a miss/i);
+  });
 });

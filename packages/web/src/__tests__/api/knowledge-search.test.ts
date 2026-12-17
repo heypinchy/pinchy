@@ -27,8 +27,10 @@ vi.mock("@/lib/settings", () => ({
 }));
 
 const mockRetrieve = vi.fn();
+const mockHasSearchableContent = vi.fn();
 vi.mock("@/lib/knowledge/retrieve", () => ({
   retrieve: (...args: unknown[]) => mockRetrieve(...args),
+  hasSearchableContent: (...args: unknown[]) => mockHasSearchableContent(...args),
 }));
 
 const mockKbEmbedderAvailable = vi.fn(() => true);
@@ -103,6 +105,7 @@ describe("POST /api/internal/knowledge/search", () => {
     mockKbEmbedderAvailable.mockReturnValue(true);
     mockEmbedTexts.mockResolvedValue([[0.1, 0.2, 0.3]]);
     mockRetrieve.mockResolvedValue(retrievedChunks);
+    mockHasSearchableContent.mockResolvedValue(true);
     POST = (await import("@/app/api/internal/knowledge/search/route")).POST;
   });
 
@@ -157,6 +160,41 @@ describe("POST /api/internal/knowledge/search", () => {
           docName: "handbook.pdf",
         },
       ],
+      searchable: true,
+    });
+  });
+
+  describe("nothing to search vs. no hit", () => {
+    // A miss is "no passage answers this"; an empty corpus is "there is nothing
+    // to answer from". The agent retries on the first and must stop at once on
+    // the second, or every question against an agent with no grants or no index
+    // costs four or five pointless searches.
+    it("flags searchable: false when nothing came back and nothing is indexed under the granted paths", async () => {
+      mockRetrieve.mockResolvedValueOnce([]);
+      mockHasSearchableContent.mockResolvedValueOnce(false);
+      const body = await (await POST(makeRequest(validBody))).json();
+      expect(body).toEqual({ results: [], searchable: false });
+      expect(mockHasSearchableContent).toHaveBeenCalledWith(expect.any(String), ["/data/hr"]);
+    });
+
+    it("keeps searchable: true for a plain miss in an indexed corpus", async () => {
+      mockRetrieve.mockResolvedValueOnce([]);
+      mockHasSearchableContent.mockResolvedValueOnce(true);
+      const body = await (await POST(makeRequest(validBody))).json();
+      expect(body).toEqual({ results: [], searchable: true });
+    });
+
+    it("does not look at the index when there are results", async () => {
+      await POST(makeRequest(validBody));
+      expect(mockHasSearchableContent).not.toHaveBeenCalled();
+    });
+
+    it("answers 502 and audits a failure when the index check itself fails", async () => {
+      mockRetrieve.mockResolvedValueOnce([]);
+      mockHasSearchableContent.mockRejectedValueOnce(new Error("db unavailable"));
+      const res = await POST(makeRequest(validBody));
+      expect(res.status).toBe(502);
+      expect(mockDeferAuditLog.mock.calls[0][0].outcome).toBe("failure");
     });
   });
 

@@ -497,6 +497,69 @@ describe("CITATION_CONTRACT retry sequence", () => {
   });
 });
 
+describe("nothing searchable", () => {
+  // An agent with no granted folders, or whose folders are not indexed yet,
+  // gets an empty result for every query. Retrying with other wording or the
+  // archive cannot change that, so the model must stop at once.
+  async function run(response: unknown, params: Record<string, unknown> = { query: "x" }) {
+    const api = createMockApi(defaultConfig);
+    const { default: plugin } = await import("./index");
+    plugin.register!(api as any);
+    const tool = mockRegisterTool.mock.calls[0][0]({ agentId: "agent-1" });
+    global.fetch = vi
+      .fn()
+      .mockImplementation(async () => new Response(JSON.stringify(response), { status: 200 }));
+    return tool.execute("call-1", params);
+  }
+
+  it("tells the model to stop searching and say there is nothing to search", async () => {
+    const out = await run({ results: [], searchable: false });
+    const text = out.content[0].text as string;
+    expect(text).toMatch(/do not search again/i);
+    expect(text).toMatch(/no documents to search/i);
+    expect(text).toMatch(/language of their question/);
+    expect(text).toMatch(/instead of answering from memory/);
+    // The retry sequence is exactly what must NOT be suggested here.
+    expect(text).not.toContain("include_archived");
+    expect(text).not.toMatch(/different wording/i);
+  });
+
+  it("does the same after an archive-inclusive search", async () => {
+    const out = await run(
+      { results: [], searchable: false },
+      { query: "x", include_archived: true }
+    );
+    expect(out.content[0].text).toMatch(/do not search again/i);
+  });
+
+  it("keeps the retry sequence for a plain miss", async () => {
+    const out = await run({ results: [], searchable: true });
+    expect(out.content[0].text).toContain("include_archived: true");
+  });
+
+  it("treats a response without the flag as a plain miss (a route from before it existed)", async () => {
+    const out = await run({ results: [] });
+    expect(out.content[0].text).toContain("include_archived: true");
+  });
+
+  it("never lets the flag swallow real passages", async () => {
+    const out = await run({
+      results: [
+        {
+          chunkId: "c1",
+          text: "Snippet.",
+          sourcePath: "/data/kb/a.pdf",
+          citationPath: "kb/a.pdf",
+          locator: null,
+          docName: "a.pdf",
+        },
+      ],
+      searchable: false,
+    });
+    expect(out.content[0].text).toContain("[1] kb/a.pdf");
+  });
+});
+
 describe("numbering across several searches", () => {
   // Every search numbers its passages from [1]. After a retry the model holds
   // two lists that both have a [1], and a bare "[1]" in the answer points at

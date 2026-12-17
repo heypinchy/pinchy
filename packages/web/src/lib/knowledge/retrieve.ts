@@ -91,6 +91,44 @@ interface RetrieveRow extends Record<string, unknown> {
 }
 
 /**
+ * An Office document whose chunks came from an artifact of an earlier format
+ * answers nothing until it is converted again: the rules changed because of
+ * what such an artifact may hold (office-format-upgrade.ts). Used by every
+ * query that decides what a search can reach, so the two cannot disagree.
+ */
+function excludeSupersededArtifacts() {
+  return sql`AND NOT ${readFromSupersededArtifact(
+    sql`d.source_path`,
+    sql`d.artifact_format_version`
+  )}`;
+}
+
+/**
+ * Whether a search for this agent can reach anything at all: at least one
+ * indexed chunk, of any status, under the granted paths. False means the
+ * agent has no folders granted or its folders are not indexed yet, which is a
+ * different fact from "no passage answers this query" — the first cannot be
+ * fixed by rephrasing or by the archive, so the tool tells the model to stop
+ * instead of spending four or five searches on it. Archived documents count:
+ * the archive retry can still find them.
+ */
+export async function hasSearchableContent(
+  orgId: string,
+  allowedPaths: string[]
+): Promise<boolean> {
+  if (allowedPaths.length === 0) return false;
+  const pathFilter = buildPathFilter(allowedPaths, sql`c.source_path`);
+  const rows = await db.execute(sql`
+    SELECT 1 AS found
+    FROM kb_chunks c
+    JOIN kb_documents d ON d.id = c.document_id
+    WHERE c.org_id = ${orgId} ${excludeSupersededArtifacts()} AND (${pathFilter})
+    LIMIT 1
+  `);
+  return rows.length > 0;
+}
+
+/**
  * Retrieves the top-`k` kb_chunks for `query`, scoped to `orgId` and
  * `allowedPaths`. An empty `allowedPaths` list denies by default and
  * returns `[]` without calling `deps.embed` — an agent granted no paths
@@ -116,13 +154,7 @@ export async function retrieve(
   const queryVectorLiteral = JSON.stringify(queryVector);
   const pathFilter = buildPathFilter(allowedPaths, sql`c.source_path`);
   const statusFilter = opts.includeArchived ? sql`` : sql`AND d.status = 'active'`;
-  // An Office document whose chunks came from an artifact of an earlier
-  // format answers nothing until it is converted again: the rules changed
-  // because of what such an artifact may hold (office-format-upgrade.ts).
-  const supersededFilter = sql`AND NOT ${readFromSupersededArtifact(
-    sql`d.source_path`,
-    sql`d.artifact_format_version`
-  )}`;
+  const supersededFilter = excludeSupersededArtifacts();
   const baseFilter = sql`c.org_id = ${orgId} ${statusFilter} ${supersededFilter} AND (${pathFilter})`;
 
   return db.transaction(async (tx) => {

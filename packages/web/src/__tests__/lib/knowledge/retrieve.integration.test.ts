@@ -23,7 +23,7 @@ import { describe, expect, it, vi } from "vitest";
 import { db } from "@/db";
 import { kbChunks, kbDocuments } from "@/db/schema";
 import { EMBEDDING_DIMENSIONS } from "@/lib/knowledge/constants";
-import { retrieve, type RetrieveDeps } from "@/lib/knowledge/retrieve";
+import { hasSearchableContent, retrieve, type RetrieveDeps } from "@/lib/knowledge/retrieve";
 import type { ChunkLocator } from "@/lib/knowledge/locator";
 import { OFFICE_ARTIFACT_FORMAT_VERSION } from "@/lib/knowledge/office-artifacts";
 
@@ -597,5 +597,37 @@ describe("an Office document whose chunks came from an earlier artifact format",
     const ids = (await retrieve(ORG_ID, ["/data"], "vacation policy", deps)).map((r) => r.chunkId);
 
     for (const other of others) expect(ids).toContain(other.chunkId);
+  });
+});
+
+describe("hasSearchableContent", () => {
+  it("is false for an agent with no granted paths, without touching the index", async () => {
+    await seedChunk({ sourcePath: "/data/a.pdf", text: "Anything.", embedding: oneHot(0) });
+    expect(await hasSearchableContent(ORG_ID, [])).toBe(false);
+  });
+
+  it("is false while nothing is indexed under the granted paths", async () => {
+    await seedChunk({ sourcePath: "/data/other/a.pdf", text: "Elsewhere.", embedding: oneHot(0) });
+    expect(await hasSearchableContent(ORG_ID, ["/data/hr"])).toBe(false);
+  });
+
+  it("is false for another organization's index", async () => {
+    await seedChunk({ sourcePath: "/data/hr/a.pdf", text: "Ours.", embedding: oneHot(0) });
+    expect(await hasSearchableContent("some-other-org", ["/data/hr"])).toBe(false);
+  });
+
+  it("is true once a granted path holds an indexed chunk", async () => {
+    await seedChunk({ sourcePath: "/data/hr/a.pdf", text: "Ours.", embedding: oneHot(0) });
+    expect(await hasSearchableContent(ORG_ID, ["/data/hr"])).toBe(true);
+  });
+
+  it("is true when only archived documents are indexed: the archive retry can still find them", async () => {
+    await seedChunk({
+      sourcePath: "/data/hr/OLD/a.pdf",
+      text: "Old.",
+      embedding: oneHot(0),
+      status: "archived",
+    });
+    expect(await hasSearchableContent(ORG_ID, ["/data/hr"])).toBe(true);
   });
 });

@@ -322,6 +322,19 @@ const NO_RESULTS =
   "language of their question, that the knowledge base does not cover this instead of " +
   "answering from memory.";
 
+/**
+ * The agent has nothing to search: no folder is granted to it, or its folders
+ * are not indexed yet. Every query comes back empty then, so the retry
+ * sequence above would only burn searches. Says the fact as it is (there is
+ * nothing to search yet) rather than "not covered", which would read as a
+ * statement about the documents.
+ */
+const NOTHING_SEARCHABLE =
+  "There are no documents to search yet: either no folder is granted to this agent or its folders " +
+  "have not been indexed yet. Do not search again, with other wording or otherwise, because " +
+  "nothing can come back. Tell the user, in the language of their question, that the knowledge " +
+  "base has no documents to search at the moment instead of answering from memory.";
+
 /** The empty state after a search that already included the archive: nowhere left to widen. */
 const NO_RESULTS_ARCHIVE_INCLUDED =
   "No matching passages found in the knowledge base, archived documents included. If you " +
@@ -357,9 +370,11 @@ const NO_RESULTS_ARCHIVE_INCLUDED =
 export function formatWithCitations(
   results: KnowledgeSearchResult[],
   question?: AskedQuestion,
-  includedArchived = false
+  includedArchived = false,
+  searchable = true
 ): string {
   if (results.length === 0) {
+    if (!searchable) return NOTHING_SEARCHABLE;
     return includedArchived ? NO_RESULTS_ARCHIVE_INCLUDED : NO_RESULTS;
   }
   const sources = results
@@ -560,7 +575,12 @@ const plugin = {
                 };
               }
 
-              const data = (await res.json()) as { results: KnowledgeSearchResult[] };
+              const data = (await res.json()) as {
+                results: KnowledgeSearchResult[];
+                // Absent from a route that predates the flag: read that as a
+                // plain miss, the behaviour such a route always had.
+                searchable?: boolean;
+              };
               const results = Array.isArray(data.results) ? data.results : [];
 
               return {
@@ -570,7 +590,8 @@ const plugin = {
                     text: formatWithCitations(
                       results,
                       ctx.sessionKey ? askedQuestions.get(ctx.sessionKey) : undefined,
-                      includeArchived
+                      includeArchived,
+                      data.searchable !== false
                     ),
                   },
                 ],
