@@ -371,21 +371,33 @@ export async function runNextIndexJob(opts: RunIndexJobOptions = {}): Promise<Kb
  * exists so the OpenClaw container can reach the database it has no connection
  * to. This worker runs inside the web process and already has one.
  */
+/**
+ * Priced now, with the gateway as it is now. Null — unknown, not free — when
+ * the model has no price, the gateway cannot be asked, or the price entry is
+ * broken: it is config this code does not control, and a bad one must cost the
+ * run its price, not the run its usage row or its audit row.
+ */
+async function costOfRun(ocr: OcrTally): Promise<string | null> {
+  try {
+    const pricing = await tryModelPricing(ocr.model);
+    if (!pricing) return null;
+    // Raw per request (the tier is chosen by that request's prompt), rounded once.
+    const costUsd = ocr.requests.reduce(
+      (sum, r) =>
+        sum +
+        turnCostUsd({ ...r, cacheReadTokens: 0, cacheWriteTokens: 0 }, pricing, r.inputTokens),
+      0
+    );
+    // Postgres numeric accepts NaN, and one NaN row poisons every SUM over it.
+    return Number.isFinite(costUsd) ? costUsd.toFixed(6) : null;
+  } catch (err) {
+    console.warn("[kb-index-worker] could not price OCR usage:", errorLine(err));
+    return null;
+  }
+}
+
 async function recordOcrUsage(job: KbIndexJob, ocr: OcrTally | null): Promise<void> {
   if (!ocr || ocr.inputTokens + ocr.outputTokens === 0) return;
-
-  // Priced now, with the gateway as it is now. Null — unknown, not free — when
-  // the model has no price or the gateway cannot be asked.
-  const pricing = await tryModelPricing(ocr.model);
-  // Raw per request (the tier is chosen by that request's prompt), rounded once.
-  const costUsd = pricing
-    ? ocr.requests.reduce(
-        (sum, r) =>
-          sum +
-          turnCostUsd({ ...r, cacheReadTokens: 0, cacheWriteTokens: 0 }, pricing, r.inputTokens),
-        0
-      )
-    : null;
 
   try {
     await db.insert(usageRecords).values({
@@ -400,7 +412,7 @@ async function recordOcrUsage(job: KbIndexJob, ocr: OcrTally | null): Promise<vo
       outputTokens: ocr.outputTokens,
       cacheReadTokens: 0,
       cacheWriteTokens: 0,
-      estimatedCostUsd: costUsd === null ? null : costUsd.toFixed(6),
+      estimatedCostUsd: await costOfRun(ocr),
     });
   } catch (err) {
     // Telemetry must never take down a reindex that actually happened — the

@@ -81,7 +81,7 @@ With **Pause chats and automations**:
 - The agent's [automations](/guides/email-automations/) pause and pick up again next month. Its **Automations** tab marks them as paused and says why, and **Enable** stays off until the budget allows them to run.
 - An instance budget affects every agent, admins' included. To lift it, raise the limit or remove the budget.
 
-A budget never pauses knowledge-base indexing: only chats, automations and the inbox sweep check it. The cost of an indexing run, including the OCR of scanned pages, is recorded as one line when the run ends. A first index over a large set of scans can therefore use up a pausing instance budget on its own, without the warning at 80% having come first.
+A budget never pauses knowledge-base indexing: only chats, automations and the inbox sweep check it. The cost of an indexing run, including the OCR of scanned pages, is recorded as one line when the run ends, so a run that a restart cuts short records no OCR cost. A first index over a large set of scans can therefore use up a pausing instance budget on its own, without the warning at 80% having come first.
 
 The message that pushes spend over the limit still finishes — spend is recorded after each reply, so it's a following message that's refused. An agent that was just answering may take up to a minute to pause: spend is recorded within a minute of each reply, and a recent all-clear is reused for a few seconds.
 

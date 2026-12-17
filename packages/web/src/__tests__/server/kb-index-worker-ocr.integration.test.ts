@@ -264,6 +264,25 @@ describe("with a vision model resolved", () => {
       expect((await usageRow(job.id)).estimatedCostUsd).toBe("0.000002");
     });
 
+    it.each([
+      [
+        "a price entry that makes the calculation throw",
+        { input: 2, output: 10, tieredPricing: 5 },
+      ],
+      ["a price entry that computes to NaN", { output: 10 }],
+    ])("keeps the audit row, and the tokens, with %s", async (_label, pricing) => {
+      // A broken entry in the model config is data we do not control. It must
+      // cost the run its price, never the audit row of a state change.
+      mockGetModelPricing.mockResolvedValue(pricing as never);
+
+      const { job } = await enqueueAndRun();
+
+      const row = await usageRow(job.id);
+      expect(row.estimatedCostUsd).toBeNull();
+      expect(row.inputTokens).toBe(900);
+      expect(await outcomeAuditDetail(job.id)).toBeDefined();
+    });
+
     it("leaves the cost empty when the table has no price for the model", async () => {
       mockGetModelPricing.mockResolvedValue(null);
 
