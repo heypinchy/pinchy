@@ -646,6 +646,18 @@ describe("hasSearchableContent", () => {
     expect(await hasSearchableContent(ORG_ID, ["/data/hr"])).toBe(true);
   });
 
+  it("is false while the only indexed chunks were read from a superseded Office artifact", async () => {
+    // Search excludes those rows until the upgrade converts the file again, so
+    // counting them would send the model off on searches that cannot succeed.
+    await seedChunk({
+      sourcePath: "/data/hr/deck.pptx",
+      text: "Stale conversion.",
+      embedding: oneHot(0),
+      artifactFormatVersion: OFFICE_ARTIFACT_FORMAT_VERSION - 1,
+    });
+    expect(await hasSearchableContent(ORG_ID, ["/data/hr"])).toBe(false);
+  });
+
   it("is true when only archived documents are indexed: the archive retry can still find them", async () => {
     await seedChunk({
       sourcePath: "/data/hr/OLD/a.pdf",

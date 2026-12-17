@@ -75,4 +75,10 @@ describe("knowledge-search skill: search thoroughly before abstaining", () => {
     expect(body).toMatch(/marked `\(archived\)`/);
     expect(body).toMatch(/not (by )?the folder name|folder name is not/i);
   });
+
+  it("lets a partial answer search for the missing part, within the cap, and names the gap otherwise", () => {
+    expect(body).toMatch(/search for just that part/i);
+    expect(body).toMatch(/within the five searches/i);
+    expect(body).toMatch(/say plainly what is missing|name the gap/i);
+  });
 });

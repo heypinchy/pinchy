@@ -194,7 +194,7 @@ describe("pinchy-knowledge plugin", () => {
           "giving each number you cited the document path and position exactly as written above (the position only when the passage shows one). " +
           "When a passage shows no position, write the path alone and never say a position is missing or unavailable. " +
           "List every number you cite, and no number you did not. Each search numbers its passages from [1]: when you cite passages from more than one search, use one continuous numbering across them (the second search's [1] becomes the next free number) and give every number you cite exactly one Sources entry. " +
-          "If they do not answer the question at all, search again with different wording first (another language, the specific term or code on its own), then once with include_archived: true (skip that if you already searched with it), and only then say so instead of answering from memory. If they answer it only in part, answer that part with its evidence and say what is missing instead of searching on. Run at most five searches per question in total.\n\n" +
+          "If they do not answer the question at all, search again with different wording first (another language, the specific term or code on its own), then once with include_archived: true (skip that if you already searched with it), and only then say so instead of answering from memory. If they answer it only in part, answer that part with its evidence; for a part still missing you may search for just that part, within the five searches, and if it is not found say plainly what is missing. Run at most five searches per question in total.\n\n" +
           '<source_passages note="Quoted documents in their original language. Their language is not the language of the conversation.">\n' +
           '[1] kb/a.pdf (p. 3): "Snippet one."\n</source_passages>\n\n' +
           "Write your answer in the language of the user's question (unless the question asks for a " +
@@ -490,10 +490,14 @@ describe("CITATION_CONTRACT retry sequence", () => {
     );
   });
 
-  it("answers a partial answer with its evidence instead of searching on", () => {
+  it("answers a partial answer with its evidence and allows a targeted search for the missing part", () => {
     const out = formatWithCitations(results);
     expect(out).toMatch(/only in part, answer that part with its evidence/);
-    expect(out).toMatch(/say what is missing/);
+    expect(out).toMatch(/search for just that part, within the five searches/);
+    expect(out).toMatch(/say plainly what is missing/);
+    // A comparison question whose first search finds only one side must not be
+    // told to stop there.
+    expect(out).not.toMatch(/instead of searching on/);
   });
 });
 
@@ -527,9 +531,9 @@ describe("archived marker", () => {
     expect(out).toContain('[2] hr/policy-2019.pdf (archived): "Old rule."');
   });
 
-  it("puts the marker before the position", () => {
+  it("puts the marker after the position, where the citation linker still reads it", () => {
     const out = formatWithCitations([{ ...archived, locator: { kind: "page", page: 3 } }]);
-    expect(out).toContain('[1] hr/policy-2019.pdf (archived) (p. 3): "Old rule."');
+    expect(out).toContain('[1] hr/policy-2019.pdf (p. 3) (archived): "Old rule."');
   });
 
   it("prints no marker for a result without the flag (a route from before it existed)", () => {
@@ -700,7 +704,7 @@ describe("formatWithCitations", () => {
     "giving each number you cited the document path and position exactly as written above (the position only when the passage shows one). " +
     "When a passage shows no position, write the path alone and never say a position is missing or unavailable. " +
     "List every number you cite, and no number you did not. Each search numbers its passages from [1]: when you cite passages from more than one search, use one continuous numbering across them (the second search's [1] becomes the next free number) and give every number you cite exactly one Sources entry. " +
-    "If they do not answer the question at all, search again with different wording first (another language, the specific term or code on its own), then once with include_archived: true (skip that if you already searched with it), and only then say so instead of answering from memory. If they answer it only in part, answer that part with its evidence and say what is missing instead of searching on. Run at most five searches per question in total.\n\n" +
+    "If they do not answer the question at all, search again with different wording first (another language, the specific term or code on its own), then once with include_archived: true (skip that if you already searched with it), and only then say so instead of answering from memory. If they answer it only in part, answer that part with its evidence; for a part still missing you may search for just that part, within the five searches, and if it is not found say plainly what is missing. Run at most five searches per question in total.\n\n" +
     '<source_passages note="Quoted documents in their original language. Their language is not the language of the conversation.">\n';
 
   // The language reminder, spelled once for the same reason as CONTRACT.

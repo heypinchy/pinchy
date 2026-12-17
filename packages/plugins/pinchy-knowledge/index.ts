@@ -211,7 +211,7 @@ const CITATION_CONTRACT =
   // keep a partial answer from sending the model on searching: it answers what
   // it has, with evidence, and names the gap (skill step 8).
   "If they do not answer the question at all, search again with different wording first (another language, the specific term or code on its own), then once with include_archived: true (skip that if you already searched with it), and only then say so instead of answering from memory. " +
-  "If they answer it only in part, answer that part with its evidence and say what is missing instead of searching on. " +
+  "If they answer it only in part, answer that part with its evidence; for a part still missing you may search for just that part, within the five searches, and if it is not found say plainly what is missing. " +
   CAP_SENTENCE;
 
 /**
@@ -394,8 +394,10 @@ export function formatWithCitations(
   const sources = results
     .map((result, index) => {
       const anchor = result.locator ? ` (${formatLocator(result.locator)})` : "";
+      // Behind the position, not between path and position: the citation linker
+      // reads the slide, heading or rows straight after the path.
       const marker = result.archived ? " (archived)" : "";
-      return `[${index + 1}] ${result.citationPath}${marker}${anchor}: "${result.text}"`;
+      return `[${index + 1}] ${result.citationPath}${anchor}${marker}: "${result.text}"`;
     })
     .join("\n\n");
   const language = question ? namedAnswerLanguage(question) : ANSWER_LANGUAGE;
