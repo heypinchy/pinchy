@@ -60,6 +60,15 @@ find "$OPENCLAW_CONFIG_DIR" -maxdepth 1 \
     -o -name '.secret-ref-migrated-v1' \) \
     ! -uid "$PINCHY_UID" -exec chown "$PINCHY_UID:$PINCHY_GID" {} + 2>/dev/null || true
 
+# openclaw.json and every copy of it carry the gateway token: OpenClaw's
+# backups (`.bak*`, `.last-good`, `.clobbered.*`) and a `.tmp` a crash left
+# behind. Up to 0.11 they were created world-readable, and a file keeps its
+# mode across writes. Gated on any group/other bit, spelled out so the test
+# can run it on BSD find too, so a correct file is not touched.
+find "$OPENCLAW_CONFIG_DIR" -maxdepth 1 -type f -name 'openclaw.json*' \
+    \( -perm -040 -o -perm -020 -o -perm -010 -o -perm -004 -o -perm -002 -o -perm -001 \) \
+    -exec chmod go-rwx {} + 2>/dev/null || true
+
 # The two trees. Either may not exist yet on a fresh volume.
 find "$OPENCLAW_CONFIG_DIR/agents" "$OPENCLAW_CONFIG_DIR/workspaces" \
     ! -uid "$PINCHY_UID" -exec chown "$PINCHY_UID:$PINCHY_GID" {} + 2>/dev/null || true

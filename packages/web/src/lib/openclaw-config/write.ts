@@ -1,4 +1,4 @@
-import { writeFileSync, readFileSync, existsSync, mkdirSync, renameSync } from "fs";
+import { writeFileSync, readFileSync, existsSync, mkdirSync, renameSync, rmSync } from "fs";
 import { dirname } from "path";
 import { isDeepStrictEqual } from "node:util";
 import { assertNoPlaintextSecrets } from "@/lib/openclaw-plaintext-scanner";
@@ -75,6 +75,9 @@ export function writeConfigAtomic(content: string) {
   // sides keep read/write access and no other uid gets any. OpenClaw rewrites
   // the file root:0600 on every internal reload; start-openclaw.sh's
   // permission watcher hands it back to the pinchy uid (fix-config-permissions.sh).
+  // `mode` only applies when the file is created: a .tmp a crash left behind
+  // would keep its old mode and publish the token through the rename.
+  rmSync(tmpPath, { force: true });
   writeFileSync(tmpPath, content, { encoding: "utf-8", mode: 0o600 });
   renameSync(tmpPath, CONFIG_PATH);
 }
