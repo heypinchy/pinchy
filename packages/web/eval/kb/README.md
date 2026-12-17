@@ -188,11 +188,12 @@ pnpm -C packages/web test:db
 # `integration` CI job; run it locally against the same stack):
 pnpm -C packages/web kb-eval:selftest
 
-# Regenerate the committed embedding fixtures (needs a reachable Ollama with
-# bge-m3 pulled; only needed when the corpus or the embedding model changes —
-# the resulting diff to embeddings.json should be reviewed like any other
-# change to committed test data):
-KB_EVAL_EMBED_URL=http://localhost:11434 pnpm kb-eval:reembed
+# Regenerate the committed embedding fixtures (needs the embeddinggemma GGUF
+# on disk, the file the image bundles under /opt/embedding-models/; no network
+# or Ollama is involved. Only needed when the corpus or the embedding model
+# changes — the resulting diff to embeddings.json should be reviewed like any
+# other change to committed test data):
+KB_EMBEDDING_MODEL_PATH=<path-to-gguf> pnpm -C packages/web kb-eval:reembed
 
 # Layer 3 — the real, paid groundedness sweep (needs the eval stack up and
 # OLLAMA_CLOUD_API_KEY):

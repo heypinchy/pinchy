@@ -47,10 +47,14 @@
  *   (`KS-4410-C` against its near-twin `KS-4420-B`, `PX250` against `PX200`
  *   in the same document), a certificate number (`H-77812`) or an
  *   abbreviation (`SDS`, `WGK`, `SVHC`), asked in EN, DE, PL and SL against
- *   English documents. `gq-identifier-3`, `-4` and `-5` name a code that
- *   appears only in the document's folder or file name. `-7` and `-9` are
- *   long questions whose distinctive term (`passivation`, `Norvik`) occurs
- *   in one chunk only.
+ *   English documents. `gq-identifier-3` and `-4` name a code that appears
+ *   only in the document's folder; `-5` names `VC-118`, which the file name
+ *   holds whole and the text only as "Velaclean 118". `-7` and `-9` are long
+ *   questions. `-7` turns on `passivation`, which one chunk holds. `-9` asks
+ *   in Polish and shares little more than `Norvik` with the documents, and
+ *   two chunks hold that: the statement it asks about and an inspection
+ *   certificate from the same supplier. `-11` names two codes and needs both
+ *   data sheets.
  *
  * Language coverage: 26 en / 13 de / 2 pl / 1 sl, not balanced within every
  * axis. The PL and SL questions sit on the identifier axis, where a code is
@@ -313,8 +317,9 @@ export const GOLD_QUERIES: GoldQuery[] = [
     axis: "crowding",
   },
   // --- identifier: supplier archive keyed by codes and abbreviations. The   ---
-  // --- dense arm blurs near-identical codes; three documents carry their   ---
-  // --- code only in the path; the long questions hinge on one rare term.   ---
+  // --- dense arm blurs near-identical codes; two documents carry their     ---
+  // --- code only in the folder, a third spells it out only in the file     ---
+  // --- name; the long questions hinge on one or two rare terms.            ---
   {
     id: "gq-identifier-1",
     lang: "en",

@@ -275,11 +275,12 @@ We cap how many passages any one document can contribute to a single answer, so 
 
 A supplier archive is full of codes: part numbers, standards, certificate numbers. Semantic search is good at meaning and bad at `KS-4410-C`, so the full-text half of the search is built for exactly these:
 
-- **A long question still finds the one word that matters.** In "What is the maximum operating temperature of the KS-4410-C seal?", the code is rare in your documents and "temperature" is everywhere, so the code counts for far more. A passage doesn't need every word of your question to match, and passages that share only the everyday words stay out of the results.
+- **A long question still finds the one word that matters.** In "What is the maximum operating temperature of the KS-4410-C seal?", the code is rare in your documents and "temperature" is everywhere, so the code counts for far more. A passage doesn't need every word of your question to match, and passages that share only the everyday words stay out of the keyword ranking. The semantic half can still bring one in when it means the same thing.
 - **A short question made of common words still finds the passage that has them all.** When every word of a question is everywhere in your documents, as "vacation" and "policy" might be, a passage needs all of them to count.
 - **Words that carry no meaning don't count.** "What", "the", "welche", "der" and other English and German filler words are left out of the match.
 - **File names and folders are searchable.** A code that only appears in the path — `suppliers/kestrel-seals/KS-4410-C/declaration-of-conformity.pdf` or `VC-118_SDS.pdf` — finds that document, even when its text never repeats the code. The search still stays inside the folders the agent is granted.
-- **Part of a code is enough.** "seal 4410" finds `KS-4410-C`, because the search splits a code at its dashes.
+- **A question about two codes keeps both.** "How do KS-4410-C and KS-4420-B differ?" ranks each product's data sheet, even when one code is far rarer in your documents than the other.
+- **A part of a code between dashes is enough.** "seal 4410" finds `KS-4410-C`, because the search splits a code at its dashes. It splits nowhere else: a code your documents write without dashes (`KS4410C`, `PX250`) or with a slash (`4410/C`) is one word, and only the whole code finds it.
 
 A code matches the same way whatever language you ask in. The rest of a question in another language is matched by meaning: "Gibt es eine Konformitätserklärung für KS-4420-B?" finds the product's documents through the code, and the English declaration among them through the vector search.
 
