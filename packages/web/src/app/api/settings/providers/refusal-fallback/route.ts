@@ -9,6 +9,7 @@ import {
   REFUSAL_FALLBACK_CROSS_PROVIDER_SETTING,
   REFUSAL_FALLBACK_MODEL_SETTING,
   loadRefusalFallbackConfig,
+  providerOfModelRef,
 } from "@/lib/model-resolver/refusal-fallback";
 
 // The org-wide refusal fallback: when a provider refuses a chat turn, Pinchy
@@ -39,8 +40,20 @@ export const PUT = withAdmin(async (request, _ctx, session) => {
   const parsed = await parseRequestBody(setRefusalFallbackSchema, request);
   if ("error" in parsed) return parsed.error;
   const model = parsed.data.model;
+  const previous = await loadRefusalFallbackConfig();
   // Consent to another provider means nothing without a fallback to go to.
-  const allowCrossProvider = model !== null && parsed.data.allowCrossProvider;
+  // And it was given for one provider: when the fallback moves to another, a
+  // stored consent does not carry over. A client that sends it along (the
+  // card used to) has not asked the admin again. Consent the admin gives in
+  // this very request (it was off before) stands.
+  const movedProvider =
+    model !== null &&
+    previous.model !== null &&
+    providerOfModelRef(model) !== providerOfModelRef(previous.model);
+  const allowCrossProvider =
+    model !== null &&
+    parsed.data.allowCrossProvider &&
+    !(movedProvider && previous.allowCrossProvider);
 
   // Same server-side gate as every agent-model write: a configured provider
   // lists it and the blocklist allows it for a tool-calling agent.
@@ -49,7 +62,6 @@ export const PUT = withAdmin(async (request, _ctx, session) => {
     if (invalid) return NextResponse.json({ error: invalid }, { status: 400 });
   }
 
-  const previous = await loadRefusalFallbackConfig();
   if (previous.model === model && previous.allowCrossProvider === allowCrossProvider) {
     return NextResponse.json(await currentState());
   }

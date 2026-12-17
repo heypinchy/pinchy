@@ -110,7 +110,7 @@ Pinchy only sends a request a second time when that is safe:
 - **Nothing was changed yet.** If the agent already ran a tool that can change something (a draft, an Odoo record, a file), the request is not sent again. Pinchy's own tools that only read, such as searching the knowledge base, reading a file or looking up Odoo records, don't count.
 - **The user didn't press Stop.**
 - **The model can handle the request.** A request with an image only goes to a model that can see images.
-- **The request stays with the provider.** By default the second try only happens for agents on the same provider as the model you picked. When you have more than one provider set up, the card offers **Also use it for agents on other providers**. Turn it on only if requests may leave for that provider: for many organisations, where data goes is not a technical detail.
+- **The request stays with the provider.** By default the second try only happens for agents on the same provider as the model you picked. When you have more than one provider set up, the card offers **Also use it for agents on other providers**. Turn it on only if requests may leave for that provider: for many organizations, where data goes is not a technical detail. If you later pick a model on another provider, the switch turns off again, so you decide again for the new provider.
 
 A provider stop for possible misalignment ("Chat stopped as a precaution") is never sent to another model. That stop is the provider's safeguard, and a second model would route around it.
 

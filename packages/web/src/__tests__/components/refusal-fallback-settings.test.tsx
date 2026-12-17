@@ -114,6 +114,46 @@ describe("RefusalFallbackSettings", () => {
     );
   });
 
+  it("asks again for consent when the model moves to another provider", async () => {
+    mockLoad({ ...sonnet, allowCrossProvider: true }, [anthropic, openai]);
+    apiPutMock.mockResolvedValue({
+      model: "openai/gpt-5",
+      allowCrossProvider: false,
+      problem: null,
+    });
+    render(<RefusalFallbackSettings />);
+
+    await userEvent.click(await screen.findByRole("combobox", { name: "Fallback model" }));
+    await userEvent.click(await screen.findByRole("option", { name: /GPT-5/ }));
+
+    await waitFor(() =>
+      expect(apiPutMock).toHaveBeenCalledWith(URL, {
+        model: "openai/gpt-5",
+        allowCrossProvider: false,
+      })
+    );
+  });
+
+  it("keeps the consent when the model stays on the same provider", async () => {
+    mockLoad({ ...sonnet, allowCrossProvider: true }, [anthropic, openai]);
+    apiPutMock.mockResolvedValue({
+      model: "anthropic/claude-haiku-5-5",
+      allowCrossProvider: true,
+      problem: null,
+    });
+    render(<RefusalFallbackSettings />);
+
+    await userEvent.click(await screen.findByRole("combobox", { name: "Fallback model" }));
+    await userEvent.click(await screen.findByRole("option", { name: /Claude Haiku 5.5/ }));
+
+    await waitFor(() =>
+      expect(apiPutMock).toHaveBeenCalledWith(URL, {
+        model: "anthropic/claude-haiku-5-5",
+        allowCrossProvider: true,
+      })
+    );
+  });
+
   it("turns the fallback off", async () => {
     mockLoad(sonnet);
     apiPutMock.mockResolvedValue(off);

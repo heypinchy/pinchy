@@ -38,6 +38,11 @@ function splitRef(ref: string): { provider: string; model: string } | null {
   return { provider: ref.slice(0, slash), model: ref.slice(slash + 1) };
 }
 
+/** The provider of a `provider/model` ref, or null when it names none. */
+export function providerOfModelRef(ref: string): string | null {
+  return splitRef(ref)?.provider ?? null;
+}
+
 /**
  * Does the refusal fallback apply to this turn, and where does it go?
  *

@@ -89,6 +89,11 @@ left out: the question an admin answers is "which model do we trust for the
 hard cases", and that answer does not change per agent. A per-agent override
 can come later without changing the stored setting.
 
+The switch is consent for one provider. When the admin picks a fallback on
+another provider, the card sends it as off, and the route drops a stored
+consent that a client sends along with a model on a new provider. Consent
+given in the same request (the switch was off before) stands.
+
 Settings keys: `refusal_fallback_model`, `refusal_fallback_cross_provider`.
 Route: `GET/PUT /api/settings/providers/refusal-fallback`, audited as
 `config.changed` / `refusal_fallback_changed`.

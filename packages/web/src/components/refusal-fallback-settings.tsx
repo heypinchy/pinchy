@@ -15,6 +15,8 @@ import type { SetRefusalFallbackInput } from "@/lib/schemas/refusal-fallback";
 
 const URL = "/api/settings/providers/refusal-fallback";
 
+const providerOf = (model: string) => model.slice(0, model.indexOf("/"));
+
 interface RefusalFallbackState {
   model: string | null;
   allowCrossProvider: boolean;
@@ -112,7 +114,15 @@ export function RefusalFallbackSettings() {
                   deprecatedModelId={state.model ?? undefined}
                   onChange={(model) =>
                     void save(
-                      { model, allowCrossProvider: state.allowCrossProvider },
+                      {
+                        model,
+                        // Consent was given for one provider; a model on another
+                        // one asks again.
+                        allowCrossProvider:
+                          state.allowCrossProvider &&
+                          state.model !== null &&
+                          providerOf(model) === providerOf(state.model),
+                      },
                       "Declined requests will get a second try on this model"
                     )
                   }

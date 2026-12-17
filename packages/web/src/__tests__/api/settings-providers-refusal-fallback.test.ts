@@ -180,6 +180,64 @@ describe("/api/settings/providers/refusal-fallback", () => {
       });
     });
 
+    // Consent to another provider was given for one provider. A client that
+    // sends the old consent along with a model on a different provider has not
+    // asked the admin again, so the server drops it.
+    it("drops the cross-provider consent when the model moves to another provider", async () => {
+      stored({
+        refusal_fallback_model: "anthropic/claude-sonnet-5",
+        refusal_fallback_cross_provider: "true",
+      });
+
+      const res = await PUT(
+        putRequest({ model: "openai/gpt-5", allowCrossProvider: true }),
+        routeContext()
+      );
+
+      expect(await res.json()).toEqual({
+        model: "openai/gpt-5",
+        allowCrossProvider: false,
+        problem: null,
+      });
+      expect(setSetting).toHaveBeenCalledWith("refusal_fallback_cross_provider", "false", false);
+      const entry = vi.mocked(appendAuditLog).mock.calls[0][0];
+      expect(entry.detail).toMatchObject({
+        new: { model: "openai/gpt-5", allowCrossProvider: false },
+      });
+    });
+
+    it("keeps consent given in the same request that moves to another provider", async () => {
+      stored({
+        refusal_fallback_model: "anthropic/claude-sonnet-5",
+        refusal_fallback_cross_provider: "false",
+      });
+
+      const res = await PUT(
+        putRequest({ model: "openai/gpt-5", allowCrossProvider: true }),
+        routeContext()
+      );
+
+      expect(await res.json()).toMatchObject({ model: "openai/gpt-5", allowCrossProvider: true });
+    });
+
+    it("keeps the cross-provider consent when the model stays on the same provider", async () => {
+      stored({
+        refusal_fallback_model: "anthropic/claude-sonnet-5",
+        refusal_fallback_cross_provider: "true",
+      });
+
+      const res = await PUT(
+        putRequest({ model: "anthropic/claude-opus-5", allowCrossProvider: true }),
+        routeContext()
+      );
+
+      expect(await res.json()).toMatchObject({
+        model: "anthropic/claude-opus-5",
+        allowCrossProvider: true,
+      });
+      expect(setSetting).toHaveBeenCalledWith("refusal_fallback_cross_provider", "true", false);
+    });
+
     it("writes nothing when neither value changed", async () => {
       stored({ refusal_fallback_model: "anthropic/claude-sonnet-5" });
 
