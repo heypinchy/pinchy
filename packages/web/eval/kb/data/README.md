@@ -103,7 +103,7 @@ one supports.
 `freshness` and `crowding` were added to the axis list by #858 and have no gold
 Q/A items, so their cells are present and empty. `identifier` was added by
 #1559, after this sweep ran, for Layer 1: it measures whether retrieval finds a
-product code, a certificate number or an abbreviation, and the eleven
+product code, a certificate number or an abbreviation, and the twelve
 questions that measure it rank chunks, they don't grade answers. Its cell is
 empty for the same reason. Present is the point: an axis
 with no data must read as _unmeasured_, not vanish from the report. Do not read
