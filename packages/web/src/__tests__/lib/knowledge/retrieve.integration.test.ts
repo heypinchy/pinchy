@@ -677,6 +677,63 @@ describe("the lexical arm", () => {
     for (const o of ordinary) expect(ids).not.toContain(o);
   });
 
+  it("leaves the question's filler words out of the match", async () => {
+    await seedVectorNeighbours(2);
+    const statement = await seedChunk({
+      sourcePath: "/data/suppliers/surface-treatment-statement.md",
+      text: "Passivierung nach ASTM A967.",
+      embedding: oneHot(200),
+    });
+    // Chunks full of the question's filler words. Counted as terms, five of
+    // them outweigh the one word the question is about.
+    const chatter: string[] = [];
+    for (let i = 0; i < 3; i++) {
+      const { chunkId } = await seedChunk({
+        sourcePath: `/data/minutes/meeting-${i}.md`,
+        text: `Was ist mit der Liste, die das Team ${i} schickt?`,
+        embedding: oneHot(300 + i),
+      });
+      chatter.push(chunkId);
+    }
+
+    const { deps } = fakeDeps();
+    const ids = (
+      await retrieve(ORG_ID, ["/data"], "Was ist mit der Passivierung, die das Werk macht?", deps, {
+        candidateK: 2,
+        k: 8,
+      })
+    ).map((r) => r.chunkId);
+
+    expect(ids).toContain(statement.chunkId);
+    for (const c of chatter) expect(ids).not.toContain(c);
+  });
+
+  it("leaves a chunk out of the lexical ranking that holds only a lesser word of the question", async () => {
+    // Ten chunks in all: few enough and "nitric", in two of them, would
+    // weigh too little to search for chunks, which is a different rule.
+    await seedVectorNeighbours(8);
+    const statement = await seedChunk({
+      sourcePath: "/data/suppliers/surface-treatment-statement.md",
+      text: "Passivation in nitric acid, per ASTM A967.",
+      embedding: oneHot(200),
+    });
+    // "nitric" is rare enough to search for chunks on its own, but this
+    // chunk's score, its weight alone, is under 0.7 of the statement's.
+    const pickling = await seedChunk({
+      sourcePath: "/data/suppliers/pickling-note.md",
+      text: "Pickling bath: nitric acid.",
+      embedding: oneHot(201),
+    });
+
+    const { deps } = fakeDeps();
+    const ids = (
+      await retrieve(ORG_ID, ["/data"], "passivation nitric", deps, { candidateK: 2, k: 8 })
+    ).map((r) => r.chunkId);
+
+    expect(ids).toContain(statement.chunkId);
+    expect(ids).not.toContain(pickling.chunkId);
+  });
+
   it("finds a document by a product code that appears only in its file name or folder", async () => {
     await seedVectorNeighbours(2);
     const declaration = await seedChunk({
@@ -692,9 +749,9 @@ describe("the lexical arm", () => {
 
     const { deps } = fakeDeps();
     const byFolder = await retrieve(ORG_ID, ["/data"], "KS-4410-C REACH", deps, { candidateK: 2 });
-    const byFileName = await retrieve(ORG_ID, ["/data"], "VC-118 flash point", deps, {
-      candidateK: 2,
-    });
+    // Every word of this question is in the path only: the text says "flash
+    // point" but never "VC-118" or "SDS".
+    const byFileName = await retrieve(ORG_ID, ["/data"], "VC-118 SDS", deps, { candidateK: 2 });
 
     expect(byFolder.map((r) => r.chunkId)).toContain(declaration.chunkId);
     expect(byFileName.map((r) => r.chunkId)).toContain(sds.chunkId);
@@ -883,8 +940,8 @@ describe("the lexical arm", () => {
     const datasheet = await seedChunk({
       sourcePath: "/data/suppliers/kestrel-seals/datasheet.md",
       // The tokenizer reads "KS-4410-C" as "ks", "-4410", "c": the number
-      // keeps the hyphen as a sign.
-      text: "Seal KS-4410-C: FKM compound, rated from -20 °C to 200 °C.",
+      // keeps the hyphen as a sign. No other word of the question is here.
+      text: "KS-4410-C: FKM compound, rated from -20 °C to 200 °C.",
       embedding: oneHot(200),
     });
 
