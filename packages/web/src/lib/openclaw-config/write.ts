@@ -70,13 +70,12 @@ export function writeConfigAtomic(content: string) {
   // Throws UnderReadSideLineError, leaving the file as it is.
   guardFileWrite(readCurrentContent(), content);
   const tmpPath = CONFIG_PATH + ".tmp";
-  // Mode 0o666: Pinchy and OpenClaw both need read/write access. OpenClaw
-  // rewrites the file as root:0600 on every internal SIGUSR1 restart and
-  // relies on start-openclaw.sh's permission watcher to restore 666, which
-  // races the Docker smoke test's permissions check. Pinchy writes are
-  // within OUR control — emit 666 directly so we never need that repair. (Production: shared volume mode 666 is fine
-  // because the volume itself is namespaced inside Docker; not exposed.)
-  writeFileSync(tmpPath, content, { encoding: "utf-8", mode: 0o666 });
+  // Mode 0o600: the file holds the gateway token. Pinchy owns what it renames
+  // in, and OpenClaw runs as root, which mode bits do not restrict, so both
+  // sides keep read/write access and no other uid gets any. OpenClaw rewrites
+  // the file root:0600 on every internal reload; start-openclaw.sh's
+  // permission watcher hands it back to the pinchy uid (fix-config-permissions.sh).
+  writeFileSync(tmpPath, content, { encoding: "utf-8", mode: 0o600 });
   renameSync(tmpPath, CONFIG_PATH);
 }
 
@@ -158,7 +157,7 @@ export function readExistingConfig(): Record<string, unknown> {
  *
  * Retries briefly on EACCES. OpenClaw rewrites openclaw.json as root:0600 on
  * every internal SIGUSR1 restart; start-openclaw.sh's permission watcher opens
- * it back up to 0666 within milliseconds of the write's event, but Pinchy
+ * it back to the pinchy uid within milliseconds of the write's event, but Pinchy
  * (uid 999) can hit that window where the file is unreadable. 5 × 100ms covers
  * it with room to spare. A persistent
  * EACCES THROWS: an unreadable file is not a missing one, and a caller that

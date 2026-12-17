@@ -33,8 +33,17 @@ fix_config_permissions() {
     # file (the fallback for a change config.apply refuses, such as retiring the
     # implicit `main` agent on a fresh install) was never reloaded, and every
     # later config.apply failed "config changed since last load".
-    find "$OPENCLAW_STATE_DIR/openclaw.json" -maxdepth 0 -type f -not -perm 0666 \
-        -exec chmod 666 {} \; 2>/dev/null || true
+    #
+    # Ownership, not a wide mode. OpenClaw (root) rewrites the file root:0600 on
+    # every internal reload; Pinchy (uid 999) has to read and write it. Root
+    # ignores mode bits, so a pinchy-owned 0600 file serves both and nobody
+    # else. Up to v0.11 this was `chmod 666`, which left the file that holds the
+    # gateway token writable by every uid sharing the volume (OpenClaw's own
+    # `security audit` reports that as fs.config.perms_writable).
+    find "$OPENCLAW_STATE_DIR/openclaw.json" -maxdepth 0 -type f ! -uid "$PINCHY_UID" \
+        -exec chown "$PINCHY_UID:$PINCHY_GID" {} \; 2>/dev/null || true
+    find "$OPENCLAW_STATE_DIR/openclaw.json" -maxdepth 0 -type f -not -perm 0600 \
+        -exec chmod 0600 {} \; 2>/dev/null || true
     # Re-take ownership of secrets.json. Pinchy writes it as uid 999 (the
     # pinchy user inside its container); OpenClaw's secret-resolver requires
     # owner == process uid (root) and refuses to reload otherwise. The
@@ -283,8 +292,8 @@ restore_openclaw_ownership() {
 #
 # What the tick guaranteed still holds:
 #
-#   * openclaw.json is 0666 again within milliseconds of OpenClaw writing it
-#     root-only (rename → moved_to, in-place chmod → attrib). Pinchy's
+#   * openclaw.json is pinchy-owned 0600 again within milliseconds of OpenClaw
+#     writing it root-only (rename → moved_to, in-place chmod → attrib). Pinchy's
 #     readExistingConfig retries 5 × 100 ms and then writes a stripped config.
 #   * A new agents/<id>, agents/<id>/agent, workspaces/<id> or bootstrap file
 #     is handed to the pinchy uid as soon as OpenClaw creates it (#934, #1095).
