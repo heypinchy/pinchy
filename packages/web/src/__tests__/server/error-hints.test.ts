@@ -8,6 +8,7 @@ import {
   PROVIDER_REFUSAL_MESSAGE,
   PROVIDER_REFUSAL_HINT_ADMIN,
   PROVIDER_REFUSAL_HINT_MEMBER,
+  PROVIDER_REFUSAL_HINT_OWNER,
   CONTEXT_OVERFLOW_HINT,
   CONTEXT_OVERFLOW_MESSAGE,
   MODEL_RETIRED_MESSAGE,
@@ -347,6 +348,17 @@ describe("provider refusal → honest 'the provider declined' message and a way 
     expect(PROVIDER_REFUSAL_MESSAGE).not.toMatch(/LLM request failed/i);
   });
 
+  it.each([
+    "Chat stopped as a precaution. Review the findings in chat before continuing.",
+    "The provider stopped this request as a safety precaution (misalignment).",
+    "Anthropic refusal (category: bio)",
+  ])("shows our message, not OpenClaw's, for %s", (text) => {
+    // Pinchy shows no "findings" in chat, so OpenClaw's wording would point at
+    // something the user cannot see.
+    expect(presentProviderError(text, "gpt-5")).toBe(PROVIDER_REFUSAL_MESSAGE);
+    expect(getErrorHint(text, "member")).toBe(PROVIDER_REFUSAL_HINT_MEMBER);
+  });
+
   it("tells a member to rephrase or ask an administrator for another model", () => {
     expect(getErrorHint(refusal, "member")).toBe(PROVIDER_REFUSAL_HINT_MEMBER);
     expect(PROVIDER_REFUSAL_HINT_MEMBER).toMatch(/rephras/i);
@@ -362,5 +374,43 @@ describe("provider refusal → honest 'the provider declined' message and a way 
 
   it("promises a member nothing automatic: only an admin can configure a fallback", () => {
     expect(PROVIDER_REFUSAL_HINT_MEMBER).not.toMatch(/fallback|automatic/i);
+  });
+});
+
+describe("hints for someone who can change the agent's model without being an admin", () => {
+  const refusal =
+    "The provider refused this request (category: bio). Revise the request and try again.";
+  const retired = '410 "qwen3-vl:235b-instruct was retired at 2026-06-16 00:00:00 -0700 PDT"';
+
+  it("points the owner of a personal agent at the agent settings for a refusal", () => {
+    expect(getErrorHint(refusal, "member", true)).toBe(PROVIDER_REFUSAL_HINT_OWNER);
+    expect(PROVIDER_REFUSAL_HINT_OWNER).toMatch(/different model/i);
+  });
+
+  it("does not send the owner to the refusal fallback, which only an admin can set", () => {
+    // Settings > AI Provider is admin-only; an owner sent there finds nothing.
+    expect(PROVIDER_REFUSAL_HINT_OWNER).not.toMatch(/AI Provider|fallback|automatic/i);
+  });
+
+  it("still gives an admin the fallback lever on someone else's agent", () => {
+    expect(getErrorHint(refusal, "admin", true)).toBe(PROVIDER_REFUSAL_HINT_ADMIN);
+  });
+
+  it("points the owner of a personal agent at the agent settings for a retired model", () => {
+    expect(getErrorHint(retired, "member", true)).toBe(MODEL_RETIRED_HINT_ADMIN);
+  });
+
+  it("still tells a member without write access to ask an administrator", () => {
+    expect(getErrorHint(refusal, "member", false)).toBe(PROVIDER_REFUSAL_HINT_MEMBER);
+    expect(getErrorHint(retired, "member", false)).toBe(MODEL_RETIRED_HINT_MEMBER);
+  });
+
+  it("keeps provider-account hints admin-only even when the agent is editable", () => {
+    expect(getErrorHint("API key invalid", "member", true)).not.toBe(PROVIDER_SETTINGS_HINT);
+  });
+
+  it("defaults to the role when nobody says whether the agent is editable", () => {
+    expect(getErrorHint(refusal, "admin")).toBe(PROVIDER_REFUSAL_HINT_ADMIN);
+    expect(getErrorHint(refusal, "member")).toBe(PROVIDER_REFUSAL_HINT_MEMBER);
   });
 });

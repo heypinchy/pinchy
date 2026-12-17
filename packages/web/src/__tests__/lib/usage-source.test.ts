@@ -25,6 +25,17 @@ describe("classifyUsageSource", () => {
     expect(classifyUsageSource("plugin:pinchy-audit")).toBe("plugin");
   });
 
+  it("classifies knowledge-base indexing runs as 'indexing'", () => {
+    // The OCR a full index spends is the dominant cost of a corpus of scans;
+    // lumped into "system" with onboarding and cron it could not be told apart.
+    expect(classifyUsageSource("kb-index:0f6c2f4e-5d52-4b6a-9d4d-2f0c3b1a7e11")).toBe("indexing");
+  });
+
+  it("does not mistake a chat session that merely mentions kb-index for indexing", () => {
+    expect(classifyUsageSource("agent:smithers:direct:kb-index:x")).toBe("chat");
+    expect(classifyUsageSource("agent:smithers:cron:kb-index:x")).toBe("system");
+  });
+
   it("classifies main sessions as 'system'", () => {
     expect(classifyUsageSource("agent:smithers:main")).toBe("system");
   });

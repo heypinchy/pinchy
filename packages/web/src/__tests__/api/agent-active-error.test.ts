@@ -11,9 +11,13 @@ vi.mock("@/lib/auth", () => ({
 }));
 
 const mockGetAgentWithAccess = vi.fn();
-vi.mock("@/lib/agent-access", () => ({
-  getAgentWithAccess: (...args: unknown[]) => mockGetAgentWithAccess(...args),
-}));
+vi.mock("@/lib/agent-access", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/agent-access")>();
+  return {
+    ...actual,
+    getAgentWithAccess: (...args: unknown[]) => mockGetAgentWithAccess(...args),
+  };
+});
 
 const mockGetActive = vi.fn();
 const mockDismiss = vi.fn();
@@ -124,6 +128,41 @@ describe("/api/agents/[agentId]/active-error", () => {
       const res = await GET(getRequest(), ctx as never);
       const body = await res.json();
       expect(body.error.hint).toBe("Please contact your administrator.");
+    });
+
+    it("tells the owner of a personal agent to change the model themselves", async () => {
+      // A refusal or a retired model is fixed in the agent settings, and the
+      // owner of a personal agent may open them — "ask your administrator" would
+      // send them away from something they can do.
+      mockGetAgentWithAccess.mockResolvedValueOnce({
+        id: "agent-1",
+        name: "Penny",
+        isPersonal: true,
+        ownerId: "user-1",
+      });
+      mockGetActive.mockResolvedValueOnce({
+        ...activeRow,
+        errorClass: "provider_refusal",
+        transientReason: null,
+        providerError:
+          "The provider refused this request (category: bio). Revise the request and try again.",
+      });
+      const res = await GET(getRequest(), ctx as never);
+      const body = await res.json();
+      expect(body.error.hint).toMatch(/different model for this agent in its settings/);
+    });
+
+    it("still tells a member on a shared agent to ask an administrator", async () => {
+      mockGetActive.mockResolvedValueOnce({
+        ...activeRow,
+        errorClass: "provider_refusal",
+        transientReason: null,
+        providerError:
+          "The provider refused this request (category: bio). Revise the request and try again.",
+      });
+      const res = await GET(getRequest(), ctx as never);
+      const body = await res.json();
+      expect(body.error.hint).toMatch(/administrator/);
     });
 
     it("scopes the lookup to the chatId when provided", async () => {

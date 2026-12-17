@@ -66,6 +66,7 @@ import {
 import { attachmentIdsSchema } from "@/lib/schemas/uploads";
 import { chatIdSchema } from "@/lib/schemas/sessions";
 import { StreamPipe, GENERIC_RUN_FAILURE_MESSAGE } from "@/server/stream-pipe";
+import type { AgentForErrorHint } from "@/server/stream-pipe";
 import { getUserSocketRegistry, refuseDeactivatedSocket } from "@/server/user-sockets";
 import {
   abortSessionRun,
@@ -1489,7 +1490,7 @@ export class ClientRouter {
   private async pipeStream(
     clientWs: WebSocket,
     stream: AsyncIterable<ChatChunk>,
-    agent: { id: string; name: string; model?: string | null },
+    agent: AgentForErrorHint,
     sessionKey: string,
     initialMessageId: string
   ): Promise<void> {

@@ -190,6 +190,44 @@ describe("UsageDashboard", () => {
       expect(screen.getByText("$0.92")).toBeInTheDocument();
     });
 
+    it("shows what knowledge-base indexing cost as its own card", async () => {
+      // The OCR of a first full index can dwarf everything the chat spent; it
+      // must not be folded into "System" where nobody would look for it.
+      mockBothEndpoints({
+        agents: mockSummaryResponse.agents,
+        totals: {
+          chat: { inputTokens: "500000", outputTokens: "700000", cost: "3.50" },
+          system: { inputTokens: "0", outputTokens: "0", cost: null },
+          plugin: { inputTokens: "0", outputTokens: "0", cost: null },
+          indexing: { inputTokens: "5900000", outputTokens: "100000", cost: "29.87" },
+        },
+      });
+      render(<UsageDashboard />);
+
+      await waitFor(() => {
+        expect(screen.getByText("Indexing / OCR")).toBeInTheDocument();
+      });
+      expect(screen.getByText("6.0M")).toBeInTheDocument();
+      expect(screen.getByText("$29.87")).toBeInTheDocument();
+    });
+
+    it("still renders when the API predates the indexing bucket", async () => {
+      mockBothEndpoints({
+        agents: mockSummaryResponse.agents,
+        totals: {
+          chat: { inputTokens: "500000", outputTokens: "700000", cost: "3.50" },
+          system: { inputTokens: "50000", outputTokens: "10000", cost: "0.40" },
+          plugin: { inputTokens: "0", outputTokens: "0", cost: null },
+        },
+      });
+      render(<UsageDashboard />);
+
+      await waitFor(() => {
+        expect(screen.getByText("Chat Tokens")).toBeInTheDocument();
+      });
+      expect(screen.queryByText("Indexing / OCR")).not.toBeInTheDocument();
+    });
+
     it("hides system card when system tokens are zero", async () => {
       mockBothEndpoints({
         agents: mockSummaryResponse.agents,

@@ -267,7 +267,8 @@ This avoids having to hunt through menus when a model goes down.
 Sometimes the model provider refuses a request outright. Anthropic does this when its safety filters trigger, and they sometimes trigger on harmless questions, for example routine food-microbiology lab work. Pinchy then shows "The model provider declined to answer this request" instead of a generic failure. A refusal is the provider's decision: it is not an outage, your API key is fine, and sending the same message again will most likely be refused again.
 
 - **Rephrase the question.** Adding context about the legitimate purpose often helps.
-- **Ask an administrator to use a different model.** Admins can pick one in the agent's settings (gear icon → **General → Model**), or set a model that refused requests get a second try on (see [When the provider refuses](#when-the-provider-refuses)).
+- **Use a different model.** Admins, and the owner of a personal agent, can pick one in the agent's settings (gear icon → **General → Model**). Everyone else on a shared agent can ask an administrator.
+- **Let refused requests get a second try.** Admins can set a model that a refused request is sent to once more (see [When the provider refuses](#when-the-provider-refuses)).
 
 Without that setting, Pinchy does not switch models for you. OpenClaw ends a refused run without retrying it and without moving on to the agent's fallback models. The audit trail records the event as `chat.agent_error` with `errorClass: provider_refusal`; filter on it to see how often your agents run into this.
 
@@ -278,7 +279,7 @@ When a provider stops serving a model, Pinchy removes it from the model list (mo
 - On a built-in provider (Anthropic, OpenAI, Google, Ollama Cloud, Ollama Local) that is still configured, the agent falls back to the provider's default model, so it keeps answering, but every message first costs a failed request to the removed model.
 - Without a fallback, for example on an OpenAI-compatible provider, every message fails with an error. If the provider's error says the model is retired or unknown, Pinchy says the model is no longer available. Otherwise you see the provider's own error with the model named, and for a server error the model-unavailable bubble described above.
 
-Either way, the agent's **Model** field marks the old model **(no longer available)**. To resolve it:
+Either way, the agent's **Model** field marks the old model **(no longer available)**. Admins and the owner of a personal agent can resolve it; everyone else on a shared agent is told to contact an administrator. To resolve it:
 
 1. Open the agent's settings (gear icon → **General → Model**), or click **Switch model →** if the error shows it.
 2. Select a replacement from the same provider. On Ollama Cloud, `kimi-k2.6` is a good like-for-like option.

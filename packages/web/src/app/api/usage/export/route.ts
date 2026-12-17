@@ -42,6 +42,7 @@ export async function GET(request: NextRequest) {
       "cacheReadTokens",
       "cacheWriteTokens",
       "estimatedCostUsd",
+      "sessionKey",
     ];
     const rows = records.map((r) =>
       headers

@@ -201,7 +201,7 @@ describe("classifyAgentError", () => {
 });
 
 describe("classifyAgentError — provider refusal", () => {
-  // OpenClaw 2026.9.2 (assistant-error-format: formatProviderRefusalText) turns
+  // OpenClaw 2026.9.2+ (verified on 2026.12.1; formatProviderRefusalText) turns
   // a `provider_refusal` diagnostic into exactly this text and ends the run
   // without retry or failover. The category is a safe slug from the provider.
   const refusal =
@@ -219,6 +219,36 @@ describe("classifyAgentError — provider refusal", () => {
 
   it("classifies the raw stop reason when it survives over the wire", () => {
     expect(classifyAgentError("Unhandled stop reason: refusal")).toBe("provider_refusal");
+  });
+
+  it("classifies OpenAI's precaution notice, which names no 'refusal'", () => {
+    expect(
+      classifyAgentError(
+        "Chat stopped as a precaution. Review the findings in chat before continuing."
+      )
+    ).toBe("provider_refusal");
+  });
+
+  it("classifies OpenAI's legacy misalignment notice", () => {
+    expect(
+      classifyAgentError("The provider stopped this request as a safety precaution (misalignment).")
+    ).toBe("provider_refusal");
+  });
+
+  it("classifies OpenClaw's raw 'Anthropic refusal' error message", () => {
+    expect(classifyAgentError("Anthropic refusal (category: bio)")).toBe("provider_refusal");
+  });
+
+  it("classifies a refusal before the retirement check, even with a 410 in the text", () => {
+    expect(
+      classifyAgentError(
+        "410 The provider refused this request (category: bio). Revise the request and try again."
+      )
+    ).toBe("provider_refusal");
+  });
+
+  it("leaves ordinary error text that merely says 'stopped' as unknown", () => {
+    expect(classifyAgentError("Request stopped as requested")).toBe("unknown");
   });
 
   it("does not swallow the collapsed 'LLM request failed.' into provider_refusal", () => {

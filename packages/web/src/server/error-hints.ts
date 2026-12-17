@@ -32,14 +32,18 @@ export const PROVIDER_REJECTED_GENERIC_MESSAGE =
 // implying the question was improper. A refusal reaches the user only when
 // Pinchy's refusal fallback (chat-refusal-fallback.ts) did not or could not take
 // the turn — none configured, another provider without the admin's consent, the
-// fallback refused too — so the member hint promises nothing automatic, and the
-// admin hint names both levers: another model for the agent, or a fallback.
+// fallback refused too — so no hint promises anything automatic. Each names the
+// levers its reader has: a member can rephrase or ask; the owner of a personal
+// agent can also pick another model; an admin can also set the org-wide
+// fallback, which lives in the admin-only provider settings.
 export const PROVIDER_REFUSAL_MESSAGE =
   "The model provider declined to answer this request. Its safety filters sometimes trigger on harmless questions.";
 export const PROVIDER_REFUSAL_HINT_MEMBER =
   "Try rephrasing your question, or ask your administrator to use a different model for this agent.";
 export const PROVIDER_REFUSAL_HINT_ADMIN =
   "Try rephrasing the question, choose a different model for this agent, or set a model to retry refused requests with in Settings > AI Provider.";
+export const PROVIDER_REFUSAL_HINT_OWNER =
+  "Try rephrasing the question, or choose a different model for this agent in its settings.";
 
 // A retired model can't be retried as-is — an admin needs to pick a different
 // one for this agent. Deliberately NOT an automatic swap: an admin pinned this
@@ -75,15 +79,28 @@ export const CONTEXT_OVERFLOW_HINT =
 export const CONTEXT_OVERFLOW_MESSAGE =
   "This conversation is too long for the model's context window.";
 
-export function getErrorHint(errorText: string, userRole: string): string | null {
+/**
+ * `canEditAgent` says whether the viewer may change this agent's model: an admin
+ * always, and the owner of a personal agent too (`canWriteAgent`). It decides
+ * the hints that send someone to the agent settings (a refusal, a retired
+ * model); the provider-account hints stay admin-only because the provider
+ * settings are, and so does the refusal fallback. Callers that don't know
+ * default to the role.
+ */
+export function getErrorHint(
+  errorText: string,
+  userRole: string,
+  canEditAgent: boolean = userRole === "admin"
+): string | null {
   if (PROVIDER_REFUSAL_PATTERN.test(errorText)) {
-    return userRole === "admin" ? PROVIDER_REFUSAL_HINT_ADMIN : PROVIDER_REFUSAL_HINT_MEMBER;
+    if (userRole === "admin") return PROVIDER_REFUSAL_HINT_ADMIN;
+    return canEditAgent ? PROVIDER_REFUSAL_HINT_OWNER : PROVIDER_REFUSAL_HINT_MEMBER;
   }
 
   // Retirement first, same reasoning as context-overflow: specific, and must
   // not fall through to the generic/provider branches.
   if (matchesRetirement(errorText)) {
-    return userRole === "admin" ? MODEL_RETIRED_HINT_ADMIN : MODEL_RETIRED_HINT_MEMBER;
+    return canEditAgent ? MODEL_RETIRED_HINT_ADMIN : MODEL_RETIRED_HINT_MEMBER;
   }
 
   // Context-overflow next: it's specific, role-independent, and must not fall

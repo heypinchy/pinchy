@@ -56,6 +56,7 @@ export async function GET(request: NextRequest) {
   // packages/web/src/lib/usage-source.ts.
   const sourceExpr = sql<UsageSource>`CASE
     WHEN ${usageRecords.sessionKey} LIKE 'plugin:%' THEN 'plugin'
+    WHEN ${usageRecords.sessionKey} LIKE 'kb-index:%' THEN 'indexing'
     WHEN ${usageRecords.sessionKey} LIKE 'agent:%:direct:%' THEN 'chat'
     ELSE 'system'
   END`;
@@ -77,6 +78,7 @@ export async function GET(request: NextRequest) {
     chat: { ...ZERO_BUCKET },
     system: { ...ZERO_BUCKET },
     plugin: { ...ZERO_BUCKET },
+    indexing: { ...ZERO_BUCKET },
   };
   for (const row of bySource) {
     totals[row.source] = {
