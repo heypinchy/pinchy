@@ -146,33 +146,16 @@ describe("listMcpTools", () => {
     }, 3000); // vitest test timeout: 3s is plenty for a 100ms abort
   });
 
-  // The SSE transport goes through the MCP SDK rather than our own fetch, so
-  // its auth failures arrive as the SDK's SseError (which carries the HTTP
-  // status on `.code`) and must be translated back onto our typed errors.
-  // These run against the real SDK transport — mocking it would prove nothing
-  // about the shape the SDK actually throws.
-  describe("SSE transport", () => {
-    it("translates a 401 from the SDK transport into McpAuthError", async () => {
-      mock = await createMcpMockServer("auth-error");
+  // Legacy HTTP+SSE cannot be carried by Pinchy's proxy (the client must POST
+  // to an `endpoint` URL the server announces, which the proxy cannot map), so
+  // a "successful" discovery would promise tools no agent can ever call.
+  describe("legacy SSE transport", () => {
+    it("refuses an sse connection without touching the network", async () => {
       await expect(
-        listMcpTools({
-          url: `http://127.0.0.1:${mock.port}/sse`,
-          transport: "sse",
-          token: "bad-token",
-        })
-      ).rejects.toThrow(McpAuthError);
-    }, 10000);
-
-    it("translates a 403 from the SDK transport into McpAuthError", async () => {
-      mock = await createMcpMockServer("forbidden");
-      await expect(
-        listMcpTools({
-          url: `http://127.0.0.1:${mock.port}/sse`,
-          transport: "sse",
-          token: "under-scoped-token",
-        })
-      ).rejects.toThrow(McpAuthError);
-    }, 10000);
+        listMcpTools({ url: "https://mcp.example.com/sse", transport: "sse", token: "t" })
+      ).rejects.toThrow(/legacy HTTP\+SSE.*not supported/i);
+      expect(mockResolveExternalUrlTarget).not.toHaveBeenCalled();
+    });
   });
 
   describe("SSRF guard", () => {
@@ -220,18 +203,6 @@ describe("listMcpTools", () => {
       });
       expect(tools).toHaveLength(2);
     });
-
-    it("SSE: connects to the guard's addresses instead of resolving the name again", async () => {
-      mock = await createMcpMockServer("auth-error");
-      // A 401 is an answer from the mock — reaching it at all is the point.
-      await expect(
-        listMcpTools({
-          url: `http://mcp-upstream.invalid:${mock.port}/sse`,
-          transport: "sse",
-          token: "bad-token",
-        })
-      ).rejects.toThrow(McpAuthError);
-    }, 10000);
   });
 
   describe("originPinnedFetch", () => {

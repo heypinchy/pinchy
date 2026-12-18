@@ -50,7 +50,7 @@ const TOOL_NAME_MAX_TOTAL = 64; // full `<server>__<tool>` budget
 export interface NativeMcpConnectionInput {
   id: string;
   /** Transport OpenClaw must speak to reach the (proxied) server. */
-  transport: "http" | "sse" | "streamable-http";
+  transport: "http" | "streamable-http";
   /** agentId → granted (drift-filtered) tool names for this connection. */
   agentTools: Record<string, string[]>;
   /**

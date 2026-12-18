@@ -53,7 +53,7 @@ describe("buildNativeMcp", () => {
     },
     {
       id: "ghl-1",
-      transport: "sse" as const,
+      transport: "http" as const,
       agentTools: { "agent-a": ["contacts_get"], "agent-b": ["contacts_get"] },
       connectionTools: ["contacts_get"],
     },
@@ -71,9 +71,9 @@ describe("buildNativeMcp", () => {
     expect(out.servers["mghl1"].url).toBe("http://pinchy:7777/api/internal/mcp-proxy/ghl-1");
   });
 
-  it("normalizes transport (http → streamable-http), preserves sse", () => {
+  it("normalizes transport (http → streamable-http)", () => {
     expect(out.servers["mgh1"].transport).toBe("streamable-http");
-    expect(out.servers["mghl1"].transport).toBe("sse");
+    expect(out.servers["mghl1"].transport).toBe("streamable-http");
   });
 
   it("emits ONLY the gateway token in headers — no third-party credential, no env template", () => {

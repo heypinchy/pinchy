@@ -137,7 +137,7 @@ const mcpFormSchema = z
   .object({
     preset: z.enum(MCP_PRESET_IDS),
     url: z.string().url("Must be a valid URL"),
-    transport: z.enum(["http", "sse"]),
+    transport: z.enum(["http"]),
     token: z.string().min(1, "Token is required"),
     name: z.string().optional(),
     // HighLevel needs a Sub-Account (Location) ID alongside the token — sent

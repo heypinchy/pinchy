@@ -48,7 +48,6 @@
     "@dicebear/notionists": "^9.4.2",
     "@hookform/resolvers": "^7.0.9",
     "@kenjiuno/msgreader": "1.29.0",
-    "@modelcontextprotocol/sdk": "^1.29.0",
     "@napi-rs/canvas": "^1.2.0",
     "@types/pdfkit": "^0.17.7",
     "ajv": "^8.20.0",

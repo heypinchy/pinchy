@@ -642,6 +642,18 @@ describe("probeIntegrationCredentials", () => {
       expect(mockListMcpTools).not.toHaveBeenCalled();
     });
 
+    it("explains a stored legacy sse connection as a non-transient failure, without probing", async () => {
+      const res = await probeIntegrationCredentials("mcp", validCreds, {
+        data: { ...validData, transport: "sse" },
+      });
+
+      expect(res.success).toBe(false);
+      if (res.success) return;
+      expect(res.transient).toBeFalsy();
+      expect(res.reason).toMatch(/legacy HTTP\+SSE/);
+      expect(mockListMcpTools).not.toHaveBeenCalled();
+    });
+
     it("returns non-transient failure without probing when data is missing url/transport", async () => {
       const res = await probeIntegrationCredentials("mcp", validCreds, {
         data: { preset: "github" },
