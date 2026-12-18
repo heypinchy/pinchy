@@ -27,7 +27,7 @@ const usagePayloadSchema = z
 export async function POST(request: NextRequest) {
   // Authenticate first. /api/internal/* is reachable by anyone who can reach
   // the Pinchy port, and the window below is one process-wide bucket: counting
-  // unauthenticated calls against it would let a flood make the plugins' usage
+  // unauthenticated calls against it would let a flood make pinchy-files' usage
   // reports 429 (they are never retried), and those rows feed the budgets. The
   // gateway token is a high-entropy secret compared in constant time, so it
   // cannot be guessed at line rate and needs no throttle of its own.
