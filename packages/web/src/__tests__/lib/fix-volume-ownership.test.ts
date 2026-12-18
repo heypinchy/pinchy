@@ -355,6 +355,56 @@ describe("fix-volume-ownership.sh", () => {
   });
 });
 
+// chmod has no no-follow form, and find's `-type f` is stale by the time chmod
+// runs: root in the OpenClaw container can swap the name for a symlink in
+// between. The mode repair opens with O_NOFOLLOW and fchmods the descriptor
+// (perl, which node:24-slim has), so it is never the chmod on PATH.
+describe("fix-volume-ownership.sh mode repair", () => {
+  it("closes openclaw.json without calling the chmod on PATH", () => {
+    const realChmod = execFileSync("bash", ["-c", "command -v chmod"], {
+      encoding: "utf8",
+    }).trim();
+    const chmodLog = join(root, "chmod.log");
+    writeFileSync(
+      join(binDir, "chmod"),
+      `#!/bin/bash\necho "$@" >> '${chmodLog}'\nexec '${realChmod}' "$@"\n`
+    );
+    chmodSync(join(binDir, "chmod"), 0o755);
+    for (const name of ["openclaw.json", "openclaw.json.bak"]) {
+      writeFileSync(join(configDir, name), "{}\n");
+      chmodSync(join(configDir, name), 0o666);
+    }
+
+    run();
+
+    expect(statSync(join(configDir, "openclaw.json")).mode & 0o777).toBe(0o600);
+    expect(statSync(join(configDir, "openclaw.json.bak")).mode & 0o777).toBe(0o600);
+    // Only the volume root's `chmod 0755` is the PATH chmod's business.
+    const calls = existsSync(chmodLog) ? readFileSync(chmodLog, "utf8") : "";
+    expect(calls).not.toContain("openclaw.json");
+  });
+
+  it("refuses to run without perl rather than leave the modes open", () => {
+    expect(() =>
+      execFileSync("/bin/sh", [SCRIPT], {
+        env: { PATH: binDir, OPENCLAW_CONFIG_DIR: configDir },
+        stdio: ["ignore", "pipe", "pipe"],
+        encoding: "utf8",
+      })
+    ).toThrow(/perl missing/);
+  });
+
+  // config/fix-config-permissions.sh is copied into the OpenClaw image and this
+  // script into the Pinchy image, so they cannot share a file without a new COPY
+  // in each Dockerfile; the one line is kept in step instead.
+  it("uses the same no-follow perl as fix-config-permissions.sh", () => {
+    const pl = (file: string) =>
+      readFileSync(resolve(REPO_ROOT, file), "utf8").match(/^CHMOD_NOFOLLOW_PL='(.*)'$/m)?.[1];
+    expect(pl("config/fix-volume-ownership.sh")).toContain("O_NOFOLLOW");
+    expect(pl("config/fix-volume-ownership.sh")).toBe(pl("config/fix-config-permissions.sh"));
+  });
+});
+
 describe("entrypoint.sh volume-ownership wiring", () => {
   it("delegates the ownership repair to fix-volume-ownership.sh", () => {
     expect(ENTRYPOINT).toContain("/fix-volume-ownership.sh");

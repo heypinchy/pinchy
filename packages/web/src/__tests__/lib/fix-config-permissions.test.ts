@@ -1197,6 +1197,27 @@ describe("start-openclaw.sh ensure_secrets_root_owned", () => {
     expect(statSync(outside).mode & 0o777).toBe(0o644);
   });
 
+  // The helper is perl, and every call is `2>/dev/null || true`: without perl
+  // the secrets file would keep whatever mode it has, silently.
+  it("start-openclaw.sh stops at boot when perl is missing", () => {
+    const emptyBin = join(root, "empty-bin");
+    mkdirSync(emptyBin);
+
+    let stderr = "";
+    try {
+      execFileSync("/bin/bash", [START_SCRIPT], {
+        env: { PATH: emptyBin },
+        stdio: ["ignore", "pipe", "pipe"],
+        encoding: "utf8",
+      });
+    } catch (err) {
+      stderr = String((err as { stderr?: string }).stderr);
+      expect((err as { status?: number }).status).toBe(1);
+    }
+
+    expect(stderr).toContain("perl missing");
+  });
+
   it("chowns without following a symlink", () => {
     writeFileSync(secretsFile, "{}\n");
 

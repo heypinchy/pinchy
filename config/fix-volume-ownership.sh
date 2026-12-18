@@ -58,6 +58,16 @@
 # real script against temp dirs; production uses the defaults.
 set -e
 
+# The mode repair below is perl (O_NOFOLLOW + fchmod: coreutils chmod has no
+# no-follow form), and every call is `|| true`. Without perl the modes would
+# silently stay open, so stop instead. Same line as config/fix-config-permissions.sh,
+# which is copied into the other image; a test keeps the two in step.
+command -v perl >/dev/null 2>&1 || {
+    echo "[entrypoint] perl missing, cannot set file modes safely" >&2
+    exit 1
+}
+CHMOD_NOFOLLOW_PL='use Fcntl; my $m = oct(shift); for my $p (@ARGV) { sysopen(my $f, $p, O_RDONLY | O_NOFOLLOW) or next; chmod($m, $f); close $f }'
+
 # Trailing slash stripped so the -path match below matches what find prints.
 OPENCLAW_CONFIG_DIR="${OPENCLAW_CONFIG_DIR:-/openclaw-config}"
 OPENCLAW_CONFIG_DIR="${OPENCLAW_CONFIG_DIR%/}"
@@ -79,7 +89,7 @@ find "$OPENCLAW_CONFIG_DIR" -maxdepth 1 \
 # this script on macOS too, whose BSD find has no `/mode`: hence six tests.
 find "$OPENCLAW_CONFIG_DIR" -maxdepth 1 -type f -name 'openclaw.json*' \
     \( -perm -040 -o -perm -020 -o -perm -010 -o -perm -004 -o -perm -002 -o -perm -001 \) \
-    -exec chmod go-rwx {} + 2>/dev/null || true
+    -execdir perl -e "$CHMOD_NOFOLLOW_PL" 0600 {} + 2>/dev/null || true
 
 # The two trees. Either may not exist yet on a fresh volume.
 find "$OPENCLAW_CONFIG_DIR/agents" "$OPENCLAW_CONFIG_DIR/workspaces" \

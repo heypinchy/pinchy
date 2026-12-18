@@ -1,6 +1,14 @@
 #!/bin/bash
 set -e
 
+# secrets.json and openclaw.json are moded with perl (chmod_nofollow in
+# fix-config-permissions.sh), and every call is `2>/dev/null || true`. Without
+# perl the modes would silently stay as they are, so refuse to start.
+command -v perl >/dev/null 2>&1 || {
+    echo "[start-openclaw] perl missing, cannot set file modes safely" >&2
+    exit 1
+}
+
 echo "OpenClaw Gateway starting..."
 
 # Path to the secrets file Pinchy writes via writeSecretsFile().
