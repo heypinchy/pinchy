@@ -79,12 +79,12 @@ The **very first** provider you configure — built-in or custom — automatical
 
 When you create an agent from a template, Pinchy doesn't ask you for a model. Each template says how much model it needs — **fast**, **balanced** or **reasoning** — and Pinchy picks that model from your default provider, unless you've [set a default model for new agents](#set-a-default-model-for-new-agents):
 
-| Provider     | Fast                  | Balanced        | Reasoning       |
-| ------------ | --------------------- | --------------- | --------------- |
-| Anthropic    | Claude Haiku 4.5      | Claude Sonnet 5 | Claude Opus 4.7 |
-| OpenAI       | GPT-5.4 Mini          | GPT-5.5         | GPT-5.5         |
-| Google       | Gemini 2.5 Flash-Lite | Gemini 2.5 Pro  | Gemini 2.5 Pro  |
-| Ollama Cloud | Kimi K2.6             | Kimi K2.6       | Kimi K2.6       |
+| Provider     | Fast                  | Balanced         | Reasoning        |
+| ------------ | --------------------- | ---------------- | ---------------- |
+| Anthropic    | Claude Haiku 4.5      | Claude Sonnet 5  | Claude Opus 4.7  |
+| OpenAI       | GPT-5.4 Mini          | GPT-5.5          | GPT-5.5          |
+| Google       | Gemini 2.5 Flash-Lite | Gemini 3.8 Flash | Gemini 3.8 Flash |
+| Ollama Cloud | Kimi K2.6             | Kimi K2.6        | Kimi K2.6        |
 
 For Anthropic, OpenAI and Google, the balanced model is also what a **Custom Agent** starts on, and it's the model behind Pinchy's **PDF and image tools** — which also read the scanned pages your knowledge base sends out at index time (see [What indexing sends to your provider](/guides/mount-data-directories/#what-indexing-sends-to-your-provider)). With several providers configured, that reading goes to Anthropic first, then Google, then OpenAI, then Ollama Cloud. On Ollama Cloud, a Custom Agent starts on Kimi K2.6 too, but the PDF and image tools use MiniMax M3.
 
