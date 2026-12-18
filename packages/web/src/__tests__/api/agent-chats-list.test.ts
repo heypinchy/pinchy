@@ -209,6 +209,21 @@ describe("GET /api/agents/[agentId]/chats", () => {
     expect(res.status).toBe(502);
   });
 
+  it("logs why the list failed, on one line, naming the agent", async () => {
+    const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+    mockList.mockRejectedValueOnce(new Error("OpenClaw WS disconnected\nforged line"));
+
+    await GET(makeRequest(), ctx as never);
+
+    expect(logged).toHaveBeenCalledExactlyOnceWith(
+      expect.stringMatching(
+        /^\[agent-chats\] could not list chats for agent agent-1: Error: OpenClaw WS disconnected\\nforged line/
+      )
+    );
+    expect(logged.mock.calls[0][0]).not.toContain("\n");
+    logged.mockRestore();
+  });
+
   // ── Fix 2: derive list titles from the first user message ────────────────
 
   describe("title derivation from the first user message", () => {
