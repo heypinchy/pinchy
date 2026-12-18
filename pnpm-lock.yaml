@@ -332,6 +332,9 @@ importers:
       drizzle-orm:
         specifier: ^0.45.4
         version: 0.45.4(@opentelemetry/api@1.9.1)(@types/better-sqlite3@9.6.0)(@types/pg@8.23.1)(better-sqlite3@13.2.0)(kysely@0.29.5)(pg@8.23.1)(postgres@4.1.1)
+      eventsource-parser:
+        specifier: ^3.0.8
+        version: 3.0.8
       exceljs:
         specifier: ^4.4.0
         version: 4.4.0
