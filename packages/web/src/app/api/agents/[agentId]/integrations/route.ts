@@ -11,6 +11,7 @@ import { summarizeListForAudit } from "@/lib/audit-list-summary";
 import { parseRequestBody } from "@/lib/api-validation";
 import { setAgentIntegrationsSchema } from "@/lib/schemas/agent-integrations";
 import { regenerateOpenClawConfig } from "@/lib/openclaw-config";
+import { ambiguousMcpToolNames } from "@/lib/openclaw-config/native-mcp";
 import type { McpIntegrationData } from "@/lib/integrations/types";
 
 type RouteContext = { params: Promise<{ agentId: string }> };
@@ -175,6 +176,18 @@ export const PUT = withAdmin<RouteContext>(async (request, { params }, session) 
         return NextResponse.json(
           {
             error: `Unknown MCP tool(s), not present in the connection's synced tool list: ${unknownTools.join(", ")}`,
+          },
+          { status: 400 }
+        );
+      }
+      const ambiguous = ambiguousMcpToolNames(connection.id, [...syncedTools]);
+      const ambiguousGrants = mcpPermissions
+        .map((p) => p.operation)
+        .filter((toolName) => ambiguous.has(toolName));
+      if (ambiguousGrants.length > 0) {
+        return NextResponse.json(
+          {
+            error: `MCP tool(s) can't be granted: their names become identical to another tool's once made safe (case, punctuation, length): ${ambiguousGrants.join(", ")}`,
           },
           { status: 400 }
         );

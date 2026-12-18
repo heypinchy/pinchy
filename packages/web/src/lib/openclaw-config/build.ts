@@ -1467,6 +1467,7 @@ async function regenerateOpenClawConfigOnce(options: RegenerateOptions): Promise
         id: connId,
         transport: data.transport ?? "http",
         agentTools,
+        connectionTools: (data.tools ?? []).map((t) => t.name),
       });
     }
 

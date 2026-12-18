@@ -97,6 +97,8 @@ A connection alone doesn't give any agent access — you grant specific tools pe
 
 Grant only what the agent actually needs — it's easier to add more later than to explain why an agent took an action you didn't expect.
 
+A few tools can't be granted: if two tools on one server have names that become identical once made safe (differing only in case, punctuation, or past the length limit, like `foo.bar` and `foo-bar`), Pinchy can't tell them apart, so it refuses both. Ask the server's maintainer to give them distinct names.
+
 ## 4. Test it
 
 Open the agent's chat and ask it to do something with a tool you granted. If the agent doesn't respond as expected, check:

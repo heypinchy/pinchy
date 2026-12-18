@@ -386,6 +386,47 @@ describe("MCP config generation (native + proxy)", () => {
     expect(agentEntry.tools?.allow).not.toContain(nativeMcpToolName("conn-drift", "create_issue"));
   });
 
+  it("COLLISION: never allows a tool whose safe name collides with a sibling on the same connection", async () => {
+    // OpenClaw hands `X` to one of foo.bar / foo-bar and `X-2` to the other,
+    // while we would emit `X` for both: an agent granted only one could get the
+    // other. Fail closed — neither is allowed — but the sibling still is.
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const a = makeAgent({ id: "agent-a" });
+    const b = makeAgent({ id: "agent-b" });
+    const conn = makeMcpConnection({
+      id: "conn-coll",
+      tools: [
+        { name: "foo.bar", description: "", inputSchema: {} },
+        { name: "foo-bar", description: "", inputSchema: {} },
+        { name: "list_repos", description: "", inputSchema: {} },
+      ],
+    });
+    mockDb(
+      [a, b],
+      [
+        makeMcpPermRow("agent-a", "foo-bar", conn),
+        makeMcpPermRow("agent-a", "list_repos", conn),
+        makeMcpPermRow("agent-b", "foo.bar", conn),
+      ]
+    );
+    mockedReadFileSync.mockReturnValue(JSON.stringify(gatewayConfig));
+
+    await regenerateOpenClawConfig();
+
+    const config = JSON.parse(getWrittenConfigString());
+    const allowA = (config.agents.entries["agent-a"] as { tools?: { allow?: string[] } }).tools
+      ?.allow;
+    const allowB = (config.agents.entries["agent-b"] as { tools?: { allow?: string[] } }).tools
+      ?.allow;
+    const colliding = nativeMcpToolName("conn-coll", "foo-bar");
+    expect(colliding).toBe(nativeMcpToolName("conn-coll", "foo.bar"));
+    expect(allowA).not.toContain(colliding);
+    expect(allowB ?? []).not.toContain(colliding);
+    expect(allowA).toContain(nativeMcpToolName("conn-coll", "list_repos"));
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining("conn-coll"));
+    warn.mockRestore();
+  });
+
   it("DRIFT FILTER: omits the connection from mcp.servers when EVERY granted tool has drifted out", async () => {
     const agent = makeAgent({ id: "agent-all-drifted" });
     const conn = makeMcpConnection({
