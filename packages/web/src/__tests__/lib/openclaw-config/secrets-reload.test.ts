@@ -371,7 +371,7 @@ describe("reloadSecretsInBackground (#943)", () => {
 
       await vi.advanceTimersByTimeAsync(600_000);
       expect(request).toHaveBeenCalledTimes(4);
-      expect(warnings().at(-1)).toMatch(/OpenClaw's log.*restart OpenClaw/s);
+      expect(warnings().at(-1)).toMatch(/OpenClaw's log[\s\S]*restart OpenClaw/);
     });
 
     it("lets a new request replace the pending retry and start over", async () => {
@@ -388,16 +388,21 @@ describe("reloadSecretsInBackground (#943)", () => {
       expect(request).toHaveBeenCalledTimes(5);
     });
 
-    it("waits for a config write in flight before asking again", async () => {
+    // A first request gives up waiting after 15s and goes out beside the
+    // write. A retry is in no hurry, and an unanswered config.apply is exactly
+    // when OpenClaw is replacing plugins: it would refuse or stall on it.
+    it("never asks again beside an unanswered config write", async () => {
       request.mockRejectedValueOnce(refusal);
       reloadSecretsInBackground();
       await vi.advanceTimersByTimeAsync(19_000);
 
-      void trackConfigWrite(new Promise(() => {}));
-      await vi.advanceTimersByTimeAsync(5_000);
+      let answer!: () => void;
+      void trackConfigWrite(new Promise<void>((resolve) => (answer = resolve)));
+      await vi.advanceTimersByTimeAsync(120_000);
       expect(request).toHaveBeenCalledTimes(1);
 
-      await vi.advanceTimersByTimeAsync(15_000);
+      answer();
+      await vi.advanceTimersByTimeAsync(2_000);
       expect(request).toHaveBeenCalledTimes(2);
     });
 

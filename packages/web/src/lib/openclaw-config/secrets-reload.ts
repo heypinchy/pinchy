@@ -281,8 +281,20 @@ function retryRefusedReload(reason: string): void {
   }
   q.refusals++;
   console.warn(`${refused} Trying again in ${String(waitMs / 1000)}s.`);
+  scheduleRetry(waitMs);
+}
+
+/**
+ * Unlike a first request, a retry never goes out beside an unanswered config
+ * write: it looks again until the writes are quiet (every write times out).
+ */
+function scheduleRetry(waitMs: number): void {
+  const q = queue();
   clearTimeout(q.retry);
-  q.retry = setTimeout(queueReload, waitMs);
+  q.retry = setTimeout(() => {
+    if (configWritesQuiet()) queueReload();
+    else scheduleRetry(PENDING_PUSH_POLL_MS);
+  }, waitMs);
   // Never the reason the process stays up.
   (q.retry as { unref?: () => void }).unref?.();
 }
