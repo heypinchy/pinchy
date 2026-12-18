@@ -25,15 +25,20 @@ const usagePayloadSchema = z
   .passthrough();
 
 export async function POST(request: NextRequest) {
-  // Defense-in-depth rate limit — runs BEFORE token validation so a brute
-  // forcer cannot guess the gateway token at line rate. See
-  // `src/lib/usage-record-rate-limiter.ts` for the window configuration.
-  if (!tryAcquireUsageRecordSlot()) {
-    return NextResponse.json({ error: "Too many requests" }, { status: 429 });
-  }
-
+  // Authenticate first. /api/internal/* is reachable by anyone who can reach
+  // the Pinchy port, and the window below is one process-wide bucket: counting
+  // unauthenticated calls against it would let a flood make pinchy-files' usage
+  // reports 429 (they are never retried), and those rows feed the budgets. The
+  // gateway token is a high-entropy secret compared in constant time, so it
+  // cannot be guessed at line rate and needs no throttle of its own.
   if (!validateGatewayToken(request.headers)) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+  }
+
+  // Defense-in-depth rate limit for authenticated callers only (a runaway
+  // plugin or a leaked token). See `src/lib/usage-record-rate-limiter.ts`.
+  if (!tryAcquireUsageRecordSlot()) {
+    return NextResponse.json({ error: "Too many requests" }, { status: 429 });
   }
 
   const parsed = await parseRequestBody(usagePayloadSchema, request);

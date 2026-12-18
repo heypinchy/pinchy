@@ -342,8 +342,8 @@ function sleep(ms: number): Promise<void> {
  * CLOSED. Calling a 429 definitive would abort the tool call of every agent
  * for as long as Pinchy is shedding load — turning a self-healing overload
  * into a platform-wide outage. `/api/internal/usage/record` already answers
- * 429 from a pre-auth rate limiter, so this is one sibling route away from
- * being live rather than hypothetical.
+ * 429 from a rate limiter, so this is one sibling route away from being live
+ * rather than hypothetical.
  *
  * 401 counts as definitive here, which the budget gate relies on. The audit
  * hook still retries it — see the 401 note in postToolAuditEvent.

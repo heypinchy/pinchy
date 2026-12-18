@@ -8,8 +8,9 @@
  *
  * The limit is generous enough to absorb a burst of vision API calls from a
  * single PDF read (tens of concurrent calls) but bounded enough to fail fast
- * on abuse. The route applies it BEFORE token validation so brute-forcing the
- * gateway token is also rate-limited.
+ * on abuse. The route applies it AFTER token validation: the bucket is shared
+ * by every caller, so unauthenticated requests must not be able to fill it and
+ * starve the plugins' (never retried) usage reports.
  */
 
 import { FixedWindowRateLimiter } from "./fixed-window-rate-limiter";
