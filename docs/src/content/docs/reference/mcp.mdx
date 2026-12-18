@@ -9,7 +9,7 @@ This page is the technical reference for MCP integrations in Pinchy. For step-by
 
 ## Not a plugin
 
-Every other Pinchy integration — Odoo, email, web search — is a `packages/plugins/pinchy-*` package that talks to Pinchy's internal API and enforces its own permission checks at tool-call time. MCP is different: OpenClaw speaks the MCP protocol natively, so there is no `pinchy-mcp` plugin. All of MCP's gating instead lives directly in the OpenClaw config Pinchy generates — the `mcp.servers` block and each agent's `tools.allow` array (see [Config emission](#config-emission) below).
+Every other Pinchy integration — Odoo, email, web search — is a `packages/plugins/pinchy-*` package that talks to Pinchy's internal API and enforces its own permission checks at tool-call time. MCP is different: OpenClaw speaks the MCP protocol natively, so there is no `pinchy-mcp` plugin. Per-agent gating instead lives directly in the OpenClaw config Pinchy generates — the `mcp.servers` block and each agent's `tools.allow` array (see [Config emission](#config-emission) below). The MCP proxy is a second, per-connection wall behind it; see [MCP security boundary](/explanation/mcp-security-boundary/).
 
 ## Feature flag
 
@@ -105,7 +105,7 @@ A tool grant can outlive the tool it names: a re-sync can remove a tool from a c
 
 ## Tool naming
 
-OpenClaw materializes each MCP tool as `<serverKey>__<sanitizedToolName>`, where `serverKey` is the sanitized `mcp.servers` key for the connection (see below). Pinchy computes this name with `nativeMcpToolName()` and uses it both when writing `tools.allow` and when rendering an agent's dynamic skill, so the two always agree on exactly what the agent can call.
+OpenClaw materializes each MCP tool as `<serverKey>__<sanitizedToolName>`, where `serverKey` is the sanitized `mcp.servers` key for the connection (see below). Sanitizing replaces characters OpenClaw doesn't allow with `-`, prefixes `tool-` when the name doesn't start with a letter, and cuts the tool part so the whole name fits in 64 characters. Pinchy computes this name with `nativeMcpToolName()` and uses it both when writing `tools.allow` and when rendering an agent's dynamic skill, so the two always agree on exactly what the agent can call.
 
 `serverKey` is `mcpServerKey(connectionId)`: a stable, ≤30-character, letter-initial, alphanumeric-only key derived from the connection's UUID (prefixed with `m`, non-alphanumerics stripped, truncated to 30 chars). This is deliberately **not** the raw connection ID — OpenClaw's own key sanitizer would otherwise transform a raw UUID (which starts with a digit about as often as a letter) in a way that no longer matches what Pinchy writes into `tools.allow`, silently denying every tool on that connection. Keying with an already-sanitized ID makes OpenClaw's sanitizer an identity operation.
 
@@ -143,7 +143,7 @@ Pinchy never writes a third-party MCP token into `openclaw.json`. Instead, `rege
 
 Only connections with `status: "active"` and at least one surviving grant get an `mcp.servers` entry — a connection nobody has been granted tools on would just be a wasted upstream connection attempt. The `Authorization` header carries the gateway bootstrap token OpenClaw already uses to reach Pinchy's internal API (the same trust root as every other Pinchy plugin) — never a third-party secret. `tools.allow` for MCP tools is appended **after** the fail-closed base [`computeAllowedTools()`](/concepts/agent-permissions/#how-permissions-reach-openclaw) computes, never replacing it.
 
-Granting or revoking an agent's MCP tools regenerates and pushes the config live (`config.apply`) immediately — unlike Odoo and email, whose gating happens inside their plugin at tool-call time and doesn't depend on config content, MCP's _entire_ enforcement lives in this config, so a revoked tool must stop being emitted right away.
+Granting or revoking an agent's MCP tools regenerates and pushes the config live (`config.apply`) immediately — unlike Odoo and email, whose gating happens inside their plugin at tool-call time and doesn't depend on config content, MCP's per-agent enforcement lives in this config, so a revoked tool must stop being emitted right away.
 
 ## Dynamic per-connection skills
 
@@ -173,7 +173,7 @@ Every state-changing MCP operation is recorded in the audit trail with `outcome`
 
 Discovery failures during connection creation are **not** audited — nothing was persisted, mirroring how a failed credential probe on other integration types isn't audited either.
 
-Individual tool calls (an agent actually invoking `create_issue`) are audited separately by OpenClaw's `before_tool_call`/`after_tool_call` hooks via the `pinchy-audit` plugin, as `tool.<serverKey>__<toolName>` events — the same mechanism every other tool call uses, not something MCP-specific.
+Individual tool calls (an agent actually invoking `create_issue`) are audited separately by OpenClaw's `before_tool_call`/`after_tool_call` hooks via the `pinchy-audit` plugin, as `tool.<serverKey>__<sanitizedToolName>` events (the materialized name above, not always the server's raw tool name) — the same mechanism every other tool call uses, not something MCP-specific.
 
 ## Security
 

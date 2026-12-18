@@ -148,7 +148,7 @@ Both templates only appear as available once you've connected the matching provi
 
 **"[Provider]'s response doesn't look like a valid MCP tool list."** — The server responded, but not in a way Pinchy's MCP client could parse. For a custom server, double check the URL points at the actual MCP endpoint and that the server is MCP-compliant.
 
-**Agent can't use a tool it should have** — Confirm the tool is checked in the agent's **Permissions** tab and that it still appears in the connection's tool list (re-sync if you're not sure). A tool that drifted out of the connection's synced list is silently unusable even if it still shows as granted somewhere stale in the UI.
+**Agent can't use a tool it should have** — Confirm the tool is checked in the agent's **Permissions** tab and that it still appears in the connection's tool list (re-sync if you're not sure). A tool that drifted out of the connection's synced list is unusable, and the Permissions tab no longer shows it as granted.
 
 ## What's next
 
