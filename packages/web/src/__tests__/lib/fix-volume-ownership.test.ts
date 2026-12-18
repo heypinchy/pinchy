@@ -421,7 +421,7 @@ describe("fix-volume-ownership.sh mode repair", () => {
   it("refuses to run without perl rather than leave the modes open", () => {
     expect(() =>
       execFileSync("/bin/sh", [SCRIPT], {
-        env: { PATH: binDir, OPENCLAW_CONFIG_DIR: configDir },
+        env: { PATH: binDir, OPENCLAW_CONFIG_DIR: configDir, NODE_ENV: "test" },
         stdio: ["ignore", "pipe", "pipe"],
         encoding: "utf8",
       })

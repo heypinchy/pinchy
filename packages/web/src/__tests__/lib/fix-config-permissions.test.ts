@@ -1206,7 +1206,7 @@ describe("start-openclaw.sh ensure_secrets_root_owned", () => {
     let stderr = "";
     try {
       execFileSync("/bin/bash", [START_SCRIPT], {
-        env: { PATH: emptyBin },
+        env: { PATH: emptyBin, NODE_ENV: "test" },
         stdio: ["ignore", "pipe", "pipe"],
         encoding: "utf8",
       });
