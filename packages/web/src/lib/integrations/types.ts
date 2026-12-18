@@ -15,6 +15,8 @@ export type McpIntegrationData = {
     | "intercom"
     | "highlevel"
     | "generic";
+  // "sse" is legacy: no longer creatable, but rows written before the API
+  // dropped it still carry it. The column is untyped jsonb, so reading one is safe.
   transport: "http" | "sse";
   url: string;
   tools: McpTool[];
@@ -59,3 +61,11 @@ export interface IntegrationConnection {
   updatedAt: string;
   cannotDecrypt: boolean;
 }
+
+/**
+ * Why a stored legacy `sse` MCP connection is inactive. Legacy HTTP+SSE needs
+ * the client to POST to an `endpoint` URL the server announces in the stream,
+ * which Pinchy's credential proxy cannot map back to the upstream.
+ */
+export const LEGACY_SSE_UNSUPPORTED_MESSAGE =
+  "This connection uses the legacy HTTP+SSE transport, which is not supported. Reconnect the server over Streamable HTTP.";

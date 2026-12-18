@@ -91,6 +91,7 @@ vi.mock("@/lib/provider-models", () => {
 import { writeFileSync, readFileSync, existsSync } from "fs";
 import { regenerateOpenClawConfig } from "@/lib/openclaw-config";
 import { mcpServerKey, nativeMcpToolName } from "@/lib/openclaw-config/native-mcp";
+import { mcpSkillId } from "@/lib/skills/mcp-skill";
 import { computeAllowedTools } from "@/lib/tool-registry";
 import { db } from "@/db";
 import { mockJoinedPermissionsDb } from "@/test-helpers/db-mock";
@@ -231,6 +232,39 @@ describe("MCP config generation (native + proxy)", () => {
 
   afterEach(() => {
     vi.unstubAllEnvs();
+  });
+
+  it("fails closed for a legacy sse connection: no server, no tools.allow, no skill, one warning", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const agent = makeAgent({ id: "agent-xyz" });
+    const sseConn = makeMcpConnection({ id: "conn-sse", transport: "sse" });
+    const httpConn = makeMcpConnection({ id: "conn-http" });
+    mockDb(
+      [agent],
+      [
+        makeMcpPermRow("agent-xyz", "create_issue", sseConn),
+        makeMcpPermRow("agent-xyz", "list_repos", sseConn),
+        makeMcpPermRow("agent-xyz", "create_issue", httpConn),
+      ]
+    );
+    mockedReadFileSync.mockReturnValue(JSON.stringify(gatewayConfig));
+
+    await regenerateOpenClawConfig();
+
+    const out = getWrittenConfigString();
+    const config = JSON.parse(out);
+    expect(config.mcp?.servers?.[mcpServerKey("conn-sse")]).toBeUndefined();
+    expect(config.mcp?.servers?.[mcpServerKey("conn-http")]).toBeDefined();
+    expect(out).not.toContain(mcpServerKey("conn-sse") + "__");
+    // No skill either: nothing is written under the sse connection's skill id.
+    const skillWrites = mockedWriteFileSync.mock.calls.filter(
+      (c) => typeof c[0] === "string" && (c[0] as string).includes(mcpSkillId("conn-sse"))
+    );
+    expect(skillWrites).toHaveLength(0);
+    const sseWarnings = warn.mock.calls.filter((c) => String(c[0]).includes("conn-sse"));
+    expect(sseWarnings).toHaveLength(1);
+    expect(String(sseWarnings[0][0])).toMatch(/legacy HTTP\+SSE/);
+    warn.mockRestore();
   });
 
   it("emits mcp.servers pointing at the Pinchy proxy + per-agent tools.allow", async () => {

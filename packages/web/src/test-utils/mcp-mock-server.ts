@@ -11,8 +11,7 @@
  *   - "hang": never responds (used to test timeout)
  *
  * The two auth modes answer ANY method, not just POST: a server that rejects
- * your token rejects the SSE transport's GET handshake too, and the SSE tests
- * depend on that.
+ * your token rejects every request, whatever its method.
  *
  * Usage:
  *   const { server, port, close } = await createMcpMockServer("normal");
@@ -105,7 +104,7 @@ export async function createMcpMockServer(mode: MockServerMode): Promise<McpMock
     }
 
     // Auth rejections come before the method check: a server that refuses the
-    // token refuses every method, including the SSE transport's GET handshake.
+    // token refuses every method.
     if (mode === "auth-error") {
       res.writeHead(401, { "Content-Type": "application/json" });
       res.end(JSON.stringify({ error: "Unauthorized" }));

@@ -14,6 +14,7 @@ import { resolveExternalUrlTarget } from "@/lib/integrations/url-validation";
 import { withPinnedOdoo, type PinnedOdooFetch } from "@/lib/integrations/odoo-pin";
 import { authenticateOdoo } from "@/lib/integrations/odoo-calls";
 import { listMcpTools, McpAuthError } from "@/lib/integrations/mcp-client";
+import { LEGACY_SSE_UNSUPPORTED_MESSAGE } from "@/lib/integrations/types";
 
 /**
  * Verify that credentials work for the given integration type.
@@ -159,6 +160,9 @@ export async function probeIntegrationCredentials(
       // hiccup — reconnecting won't help until the connection itself is
       // fixed, so it must never be transient.
       return { success: false, reason: "This connection is missing its server details." };
+    }
+    if (transport === "sse") {
+      return { success: false, reason: LEGACY_SSE_UNSUPPORTED_MESSAGE };
     }
     const token = credentials.token;
     if (typeof token !== "string" || !token) {

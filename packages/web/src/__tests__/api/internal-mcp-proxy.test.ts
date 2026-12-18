@@ -133,6 +133,19 @@ afterEach(() => {
 });
 
 describe("MCP credential proxy route", () => {
+  it("refuses a stored legacy sse connection with 403 and never forwards the token", async () => {
+    mockDbSelectResult(
+      makeConn({ data: { ...makeConn().data, transport: "sse" } } as Partial<ConnRow>)
+    );
+    const { POST } = await import("@/app/api/internal/mcp-proxy/[connectionId]/route");
+
+    const res = await POST(makeRequest(), { params });
+
+    expect(res.status).toBe(403);
+    expect(global.fetch).not.toHaveBeenCalled();
+    expect(mockPinnedFetch).not.toHaveBeenCalled();
+  });
+
   it("rejects requests without a valid gateway token (401, no DB/fetch)", async () => {
     mockValidate.mockReturnValue(false);
     const res = await POST(makeRequest(), { params });

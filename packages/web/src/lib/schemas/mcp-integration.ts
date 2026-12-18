@@ -13,7 +13,7 @@ export const mcpCreateSchema = z
     name: z.string().min(1).max(100),
     description: z.string().max(500).default(""),
     preset: z.enum(MCP_PRESET_IDS),
-    transport: z.enum(["http", "sse"]),
+    transport: z.enum(["http"]),
     url: z.string().url(),
     token: z.string().min(1),
     // Per-connection metadata the MCP credential proxy injects as HTTP headers
@@ -54,7 +54,7 @@ export type McpCreateInput = z.infer<typeof mcpCreateSchema>;
 // mcpCreateSchema minus name/description, since nothing is persisted here.
 export const mcpTestCredentialsSchema = z.object({
   type: z.literal("mcp"),
-  transport: z.enum(["http", "sse"]),
+  transport: z.enum(["http"]),
   url: z.string().url(),
   token: z.string().min(1),
   extraHeaders: z.record(z.string(), z.string()).optional(),

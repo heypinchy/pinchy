@@ -1,5 +1,5 @@
 /**
- * MCP client — lists tools from a remote MCP server over HTTP or SSE transport.
+ * MCP client — lists tools from a remote MCP server over Streamable HTTP.
  *
  * Typed errors:
  *   McpAuthError   — server returned 401 or 403 (see the class for why both)
@@ -15,12 +15,10 @@
  * Client class for HTTP transport because the SDK's StreamableHTTPClientTransport
  * creates its own internal AbortController and does not propagate the signal from
  * requestInit to its fetch calls. Direct fetch gives us full abort signal control.
- * For SSE transport we use the SDK transport as SSE requires event-source handling.
  */
 
-import { Client } from "@modelcontextprotocol/sdk/client/index.js";
-import { SSEClientTransport } from "@modelcontextprotocol/sdk/client/sse.js";
 import type { McpTool } from "./types";
+import { LEGACY_SSE_UNSUPPORTED_MESSAGE } from "./types";
 import type { McpErrorCode } from "./mcp-error-messages";
 import { resolveExternalUrlTarget } from "./url-validation";
 import {
@@ -135,6 +133,12 @@ export async function listMcpTools(
   signal?: AbortSignal,
   timeoutMs: number = DEFAULT_TIMEOUT_MS
 ): Promise<McpTool[]> {
+  // A stored legacy sse row can still reach here (sync, test); refuse it rather
+  // than "succeed" for a transport the proxy cannot carry to an agent.
+  if (opts.transport === "sse") {
+    throw new Error(LEGACY_SSE_UNSUPPORTED_MESSAGE);
+  }
+
   // SSRF protection — must happen before any network activity
   const validation = await resolveExternalUrlTarget(opts.url);
   if (!validation.valid) {
@@ -152,11 +156,7 @@ export async function listMcpTools(
     : timeoutController.signal;
 
   try {
-    if (opts.transport === "http") {
-      return await listToolsViaHttp(opts, combinedSignal, pinned.fetch);
-    } else {
-      return await listToolsViaSse(opts, combinedSignal, pinned.fetch);
-    }
+    return await listToolsViaHttp(opts, combinedSignal, pinned.fetch);
   } finally {
     clearTimeout(timeoutId);
     await pinned.close();
@@ -367,52 +367,6 @@ async function parseFirstSseEvent(response: Response): Promise<unknown> {
 }
 
 // ---------------------------------------------------------------------------
-// SSE transport — uses SDK (SSE requires event-source handling)
-// ---------------------------------------------------------------------------
-
-async function listToolsViaSse(
-  opts: ListMcpToolsOptions,
-  signal: AbortSignal,
-  fetch: FetchFn
-): Promise<McpTool[]> {
-  const serverUrl = new URL(opts.url);
-  const requestInit: RequestInit = {
-    headers: {
-      Authorization: `Bearer ${opts.token}`,
-      ...sanitiseExtraHeaders(opts.extraHeaders),
-    },
-  };
-
-  const client = new Client({ name: "pinchy-mcp-client", version: "1.0.0" }, { capabilities: {} });
-
-  // `fetch` carries both the stream and the POSTs, so the SDK never resolves
-  // the host itself.
-  const transport = new SSEClientTransport(serverUrl, { requestInit, fetch });
-
-  // Wire up abort: if signal fires, close the transport
-  const abortHandler = () => {
-    transport.close().catch(() => {});
-  };
-  signal.addEventListener("abort", abortHandler, { once: true });
-
-  try {
-    await client.connect(transport);
-
-    if (signal.aborted) {
-      throw new DOMException("Aborted", "AbortError");
-    }
-
-    const result = await client.listTools();
-    return validateAndMapTools(result);
-  } catch (err) {
-    throw translateSdkError(err);
-  } finally {
-    signal.removeEventListener("abort", abortHandler);
-    await client.close().catch(() => {});
-  }
-}
-
-// ---------------------------------------------------------------------------
 // Shared helpers
 // ---------------------------------------------------------------------------
 
@@ -444,38 +398,6 @@ function validateAndMapTools(result: unknown): McpTool[] {
       inputSchema: (tool.inputSchema ?? {}) as Record<string, unknown>,
     };
   });
-}
-
-function translateSdkError(err: unknown): Error {
-  if (
-    err instanceof McpAuthError ||
-    err instanceof McpServerError ||
-    err instanceof McpSchemaError
-  ) {
-    return err;
-  }
-
-  if (err instanceof Error) {
-    // The SDK's SseError carries the HTTP status on `.code`.
-    const asHttpErr = err as Error & { code?: unknown };
-    if (typeof asHttpErr.code === "number") {
-      const statusCode = asHttpErr.code;
-      // Same 401/403 pairing as the HTTP transport above — the transport a
-      // connection happens to use must not change how we classify its errors.
-      if (statusCode === 401 || statusCode === 403) return new McpAuthError();
-      if (statusCode >= 500 && statusCode < 600) {
-        return new McpServerError(statusCode, err.message);
-      }
-    }
-
-    if (err.name === "$ZodError" || err.constructor?.name === "$ZodError") {
-      return new McpSchemaError(`MCP server returned invalid tool schema: ${err.message}`);
-    }
-
-    return err;
-  }
-
-  return new Error(String(err));
 }
 
 /**

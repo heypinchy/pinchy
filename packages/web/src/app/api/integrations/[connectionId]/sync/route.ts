@@ -16,7 +16,7 @@ import { listMcpTools, McpAuthError } from "@/lib/integrations/mcp-client";
 import { diffMcpTools } from "@/lib/integrations/mcp-tool-diff";
 import { isMcpEnabled } from "@/lib/feature-flags";
 import { regenerateOpenClawConfig } from "@/lib/openclaw-config";
-import type { McpIntegrationData } from "@/lib/integrations/types";
+import { LEGACY_SSE_UNSUPPORTED_MESSAGE, type McpIntegrationData } from "@/lib/integrations/types";
 
 type RouteContext = { params: Promise<{ connectionId: string }> };
 
@@ -43,6 +43,20 @@ export const POST = withAdmin<RouteContext>(async (_req, { params }, session) =>
       const data = connection.data as McpIntegrationData;
       const decrypted = JSON.parse(decrypt(connection.credentials)) as { token?: unknown };
       const token = typeof decrypted.token === "string" ? decrypted.token : "";
+
+      if (data.transport === "sse") {
+        // Same short-circuit as probe.ts: a legacy transport is a fact about the
+        // stored connection, not a network hiccup, so it is not "try again".
+        await setIntegrationAuthFailed({
+          connectionId,
+          reason: LEGACY_SSE_UNSUPPORTED_MESSAGE,
+          actor,
+        });
+        return NextResponse.json(
+          { success: false, error: LEGACY_SSE_UNSUPPORTED_MESSAGE },
+          { status: 200 }
+        );
+      }
 
       let after;
       try {
