@@ -5,6 +5,7 @@ import {
   mkdirSync,
   existsSync,
   readFileSync,
+  realpathSync,
   writeFileSync,
   chmodSync,
   statSync,
@@ -13,6 +14,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve, delimiter } from "node:path";
+import { GNU_FIND, installFindShim } from "./find-execdir";
 
 // config/fix-volume-ownership.sh is the pinchy-container entrypoint's ownership
 // repair for the shared `openclaw-config` volume, extracted into its own script
@@ -67,8 +69,30 @@ let binDir: string;
 let chownLog: string;
 
 function stubChown(): void {
+  // Two logs: `chown.log` with the name `find -execdir` passes (`./name` on GNU
+  // find, `name` on BSD) expanded
+  // against the directory chown ran in, and `chown.log.raw` with the call as
+  // made, preceded by that directory and a tab.
   const bin = join(binDir, "chown");
-  writeFileSync(bin, `#!/bin/bash\necho "$@" >> '${chownLog}'\nexit 0\n`);
+  writeFileSync(
+    bin,
+    `#!/bin/bash
+out=()
+i=0
+for a in "$@"; do
+  i=$((i+1))
+  # With -h, argument 1 is the flag, 2 the owner and the rest are paths: a path
+  # that is not absolute is relative to the directory find ran chown in.
+  case "$a" in
+    /*|-h) out+=("$a");;
+    *) if [ "$1" = "-h" ] && [ "$i" -gt 2 ]; then out+=("$PWD/\${a#./}"); else out+=("$a"); fi;;
+  esac
+done
+echo "\${out[*]}" >> '${chownLog}'
+printf '%s\t%s\n' "$PWD" "$*" >> '${chownLog}.raw'
+exit 0
+`
+  );
   chmodSync(bin, 0o755);
 }
 
@@ -92,7 +116,7 @@ function run(pinchyUid: string = FOREIGN_UID): string {
 }
 
 beforeEach(() => {
-  root = mkdtempSync(join(tmpdir(), "pinchy-fix-volume-ownership-"));
+  root = mkdtempSync(join(realpathSync(tmpdir()), "pinchy-fix-volume-ownership-"));
   configDir = join(root, "openclaw-config");
   binDir = join(root, "bin");
   chownLog = join(root, "chown.log");
@@ -107,6 +131,7 @@ beforeEach(() => {
     "{}\n"
   );
   stubChown();
+  installFindShim(binDir);
 });
 
 afterEach(() => {
@@ -288,6 +313,35 @@ describe("fix-volume-ownership.sh", () => {
     // Real entries are still handed over.
     expect(chowned).toContain(join(configDir, "openclaw.json"));
   });
+
+  // `find ! -type l` only checks; chown acts afterwards and re-resolves its
+  // argument. This volume is writable by uid 0 in the OpenClaw container, which
+  // can retrigger this pass at will, so a name that was a real file when find
+  // looked can be a symlink by the time chown runs — or a parent directory can.
+  // `-h` makes chown act on the link itself; `-execdir` runs it from inside the
+  // directory on a bare name, so there is no parent path left to swap.
+  it.skipIf(!GNU_FIND)(
+    "chowns with -h, from inside the containing directory, on a bare name",
+    () => {
+      mkdirSync(join(configDir, "workspaces", "a1"), { recursive: true });
+      writeFileSync(join(configDir, "workspaces", "a1", "AGENTS.md"), "# a1\n");
+
+      run();
+
+      const calls = readFileSync(`${chownLog}.raw`, "utf8").split("\n").filter(Boolean);
+      expect(calls.length).toBeGreaterThan(0);
+      for (const call of calls) {
+        const [, argLine] = call.split("\t");
+        const args = argLine.split(" ");
+        expect(args[0], call).toBe("-h");
+        for (const path of args.slice(2)) expect(path, call).toMatch(/^(\.\/)?[^/]+$/);
+      }
+      // And that is not an accident of one directory: a file two levels down is
+      // chowned from the directory it lives in.
+      const agentDir = join(configDir, "workspaces", "a1");
+      expect(calls.some((call) => call.startsWith(`${agentDir}\t`))).toBe(true);
+    }
+  );
 
   // The Dockerfile's `mkdir -p` creates /openclaw-config as root:0755, but the
   // directory mode is not always 0755 in fresh CI volumes and uid 999 has to be

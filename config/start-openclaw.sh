@@ -38,6 +38,12 @@ ensure_secrets_root_owned() {
         echo "[secrets-fix] $SECRETS_FILE does not exist, skipping"
         return 0
     fi
+    # /openclaw-secrets is owned by uid 999, so a symlink here is not ours and
+    # chown/chmod would act on its target in this container.
+    if [ -L "$SECRETS_FILE" ]; then
+        echo "[secrets-fix] $SECRETS_FILE is a symlink, skipping"
+        return 0
+    fi
     local before
     before=$(stat -c "%U:%G %a" "$SECRETS_FILE" 2>/dev/null || echo "stat-failed")
     # Fix BOTH ownership and mode. Ownership: OpenClaw's resolver requires

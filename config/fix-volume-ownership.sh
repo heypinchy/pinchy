@@ -48,6 +48,12 @@
 # target — a path in THIS container, e.g. /entrypoint.sh, which uid 999 could
 # then rewrite and root would run on the next start.
 #
+# `! -type l` only checks; chown acts later and resolves its argument again, and
+# root in the OpenClaw container can retrigger this pass. So the chown is
+# `-execdir chown -h … {}`: -h is lchown (a name swapped for a symlink after the
+# check is chowned as the link, not its target), and -execdir runs it from
+# inside the directory on a bare ./name, so no parent path is left to swap.
+#
 # Paths and the target uid are env-overridable so the unit test can drive the
 # real script against temp dirs; production uses the defaults.
 set -e
@@ -63,7 +69,7 @@ PINCHY_GID="${PINCHY_GID:-999}"
 find "$OPENCLAW_CONFIG_DIR" -maxdepth 1 \
     \( -path "$OPENCLAW_CONFIG_DIR" -o -name 'openclaw.json*' -o -name 'pinchy-*' \
     -o -name '.secret-ref-migrated-v1' \) \
-    ! -type l ! -uid "$PINCHY_UID" -exec chown "$PINCHY_UID:$PINCHY_GID" {} + 2>/dev/null || true
+    ! -type l ! -uid "$PINCHY_UID" -execdir chown -h "$PINCHY_UID:$PINCHY_GID" {} + 2>/dev/null || true
 
 # openclaw.json and every copy of it carry the gateway token: OpenClaw's
 # backups (`.bak*`, `.last-good`, `.clobbered.*`) and a `.tmp` a crash left
@@ -77,7 +83,7 @@ find "$OPENCLAW_CONFIG_DIR" -maxdepth 1 -type f -name 'openclaw.json*' \
 
 # The two trees. Either may not exist yet on a fresh volume.
 find "$OPENCLAW_CONFIG_DIR/agents" "$OPENCLAW_CONFIG_DIR/workspaces" \
-    ! -type l ! -uid "$PINCHY_UID" -exec chown "$PINCHY_UID:$PINCHY_GID" {} + 2>/dev/null || true
+    ! -type l ! -uid "$PINCHY_UID" -execdir chown -h "$PINCHY_UID:$PINCHY_GID" {} + 2>/dev/null || true
 
 # Belt-and-suspenders: ensure pinchy can stat AND write the directory itself.
 # The Dockerfile mkdir -p creates /openclaw-config as root:0755; the chown above
