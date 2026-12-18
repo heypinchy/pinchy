@@ -53,6 +53,12 @@ export interface NativeMcpConnectionInput {
   transport: "http" | "sse" | "streamable-http";
   /** agentId → granted (drift-filtered) tool names for this connection. */
   agentTools: Record<string, string[]>;
+  /**
+   * Every tool name the connection currently exposes (full synced data.tools),
+   * granted or not: a tool is ambiguous because of its SIBLINGS, so the check
+   * cannot run on the granted subset alone.
+   */
+  connectionTools: string[];
 }
 
 export interface NativeMcpOptions {
@@ -96,6 +102,61 @@ export function nativeMcpToolName(connectionId: string, toolName: string): strin
   return `${key}__${sanitizeToolFragment(toolName).slice(0, maxToolChars)}`;
 }
 
+/**
+ * Raw tool names of one connection that cannot be gated safely: their
+ * materialized name equals (case-insensitively) another tool's. OpenClaw's
+ * buildSafeToolName resolves such a clash statefully — it keeps `X` for one
+ * tool and renames the other `X-2` — while this module emits the stateless `X`
+ * for both, so an agent granted only one of them could be handed the other
+ * (and the proxy authorizes by the union of raw names granted on the
+ * connection). Fail closed: neither is ever allowed or grantable.
+ * Clashes come from sanitizing (`a.b` / `a-b`), case (`getIssue` / `getissue`)
+ * and truncation to the tool budget.
+ */
+export function ambiguousMcpToolNames(connectionId: string, toolNames: string[]): Set<string> {
+  const unique = [...new Set(toolNames)];
+  const budget = Math.max(1, TOOL_NAME_MAX_TOTAL - mcpServerKey(connectionId).length - 2);
+  const fragment = (raw: string) => sanitizeToolFragment(raw).slice(0, budget).toLowerCase();
+
+  const byName = new Map<string, string[]>();
+  for (const raw of unique) {
+    const key = fragment(raw);
+    byName.set(key, [...(byName.get(key) ?? []), raw]);
+  }
+  const ambiguous = new Set<string>();
+  for (const group of byName.values()) {
+    if (group.length > 1) group.forEach((raw) => ambiguous.add(raw));
+  }
+
+  // Rename chains. OpenClaw renames the loser of a clash to `X-2`, `X-3`, … from
+  // one shared reserved set, so a renamed tool can land on the plain name of a
+  // sibling that has no clash of its own (`list`, `List`, `list-2`: `List` becomes
+  // `list-2`'s name, `list-2` moves to `list-2-2`). A tool is only ever renamed
+  // when it clashes or when another renamed tool took its name, so: flag every
+  // tool whose own name is `<flagged tool's name>-N`, until nothing new is
+  // flagged. Independent of OpenClaw's sort order, hence safe for any of them.
+  let grew = true;
+  while (grew) {
+    grew = false;
+    for (const raw of unique) {
+      if (ambiguous.has(raw)) continue;
+      const mine = fragment(raw);
+      const suffix = /-\d+$/.exec(mine)?.[0];
+      if (!suffix) continue;
+      const takenByRename = [...ambiguous].some(
+        (other) =>
+          other !== raw &&
+          fragment(other).slice(0, Math.max(1, budget - suffix.length)) + suffix === mine
+      );
+      if (takenByRename) {
+        ambiguous.add(raw);
+        grew = true;
+      }
+    }
+  }
+  return ambiguous;
+}
+
 /** Pinchy proxy URL for a connection — OpenClaw points its mcp.server here. */
 export function mcpProxyUrl(proxyBaseUrl: string, connectionId: string): string {
   return `${proxyBaseUrl.replace(/\/$/, "")}/api/internal/mcp-proxy/${connectionId}`;
@@ -130,8 +191,22 @@ export function buildNativeMcp(
       },
     };
 
+    const ambiguous = ambiguousMcpToolNames(conn.id, conn.connectionTools);
+    const dropped = new Set(
+      Object.values(conn.agentTools)
+        .flat()
+        .filter((t) => ambiguous.has(t))
+    );
+    if (dropped.size > 0) {
+      console.warn(
+        `[mcp] connection ${conn.id}: tools whose safe names collide are never allowed: ${[...dropped].join(", ")}`
+      );
+    }
+
     for (const [agentId, tools] of Object.entries(conn.agentTools)) {
-      const names = tools.map((t) => nativeMcpToolName(conn.id, t));
+      const names = tools
+        .filter((t) => !ambiguous.has(t))
+        .map((t) => nativeMcpToolName(conn.id, t));
       toolAllowByAgent[agentId] = [...(toolAllowByAgent[agentId] ?? []), ...names];
     }
   }
