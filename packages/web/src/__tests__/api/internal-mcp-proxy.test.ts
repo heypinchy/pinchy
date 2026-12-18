@@ -509,7 +509,7 @@ describe("MCP credential proxy route", () => {
   it("streams the upstream body back WITHOUT buffering it (no .text()/.json())", async () => {
     const upstream = upstreamResponse({ jsonrpc: "2.0", id: 1, result: { tools: [] } });
     vi.mocked(global.fetch).mockResolvedValue(upstream);
-    const res = await POST(makeRequest(), { params });
+    const res = await POST(makeRequest({ jsonrpc: "2.0", id: 1, method: "ping" }), { params });
     expect(upstream.bodyUsed).toBe(false);
     expect(res.body).not.toBeNull();
   });
@@ -549,5 +549,363 @@ describe("MCP credential proxy route", () => {
     const res = await POST(makeRequest(), { params });
     expect(res.headers.get("content-encoding")).toBeNull();
     expect(res.headers.get("connection")).toBeNull();
+  });
+
+  describe("tools/list is limited to the synced tools", () => {
+    const LIST = { jsonrpc: "2.0", id: 7, method: "tools/list", params: {} };
+    const tool = (name: string) => ({ name, inputSchema: { type: "object" } });
+    const listed = (res: unknown) =>
+      ((res as { result: { tools: { name: string }[] } }).result.tools ?? []).map((t) => t.name);
+
+    it("drops a tool the upstream lists but the last sync never saw, keeping the other fields", async () => {
+      vi.mocked(global.fetch).mockResolvedValue(
+        upstreamResponse({
+          jsonrpc: "2.0",
+          id: 7,
+          result: {
+            tools: [tool("create_issue"), tool("brand_new"), tool("list_repos")],
+            nextCursor: "page-2",
+          },
+        })
+      );
+      const res = await POST(makeRequest(LIST), { params });
+      const json = await res.json();
+      expect(res.status).toBe(200);
+      expect(listed(json)).toEqual(["create_issue", "list_repos"]);
+      expect(json.result.nextCursor).toBe("page-2");
+      expect(json.id).toBe(7);
+      expect(res.headers.get("content-length")).toBe(
+        String(new TextEncoder().encode(JSON.stringify(json)).byteLength)
+      );
+    });
+
+    it("lists synced tools no agent is granted, so OpenClaw names them as Pinchy computed", async () => {
+      vi.mocked(global.fetch).mockResolvedValue(
+        upstreamResponse({
+          jsonrpc: "2.0",
+          id: 7,
+          result: { tools: [tool("create_issue"), tool("list_repos")] },
+        })
+      );
+      const json = await (await POST(makeRequest(LIST), { params })).json();
+      expect(listed(json)).toEqual(["create_issue", "list_repos"]);
+    });
+
+    it("filters every list in a batch response and leaves other responses alone", async () => {
+      vi.mocked(global.fetch).mockResolvedValue(
+        upstreamResponse([
+          { jsonrpc: "2.0", id: 7, result: { tools: [tool("create_issue"), tool("extra")] } },
+          { jsonrpc: "2.0", id: 8, result: { something: "else" } },
+        ])
+      );
+      const batch = [LIST, { jsonrpc: "2.0", id: 8, method: "ping" }];
+      const json = await (await POST(makeRequest(batch), { params })).json();
+      expect(listed(json[0])).toEqual(["create_issue"]);
+      expect(json[1]).toEqual({ jsonrpc: "2.0", id: 8, result: { something: "else" } });
+    });
+
+    it("filters a tools/list answered over text/event-stream, passing other events through", async () => {
+      const notification =
+        'event: message\ndata: {"jsonrpc":"2.0","method":"notifications/progress"}\n\n';
+      const other = 'data: {"jsonrpc":"2.0","id":99,"result":{"content":[]}}\n\n';
+      const list = `id: 5\nevent: message\ndata: ${JSON.stringify({
+        jsonrpc: "2.0",
+        id: 7,
+        result: { tools: [tool("create_issue"), tool("extra")] },
+      })}\n\n`;
+      vi.mocked(global.fetch).mockResolvedValue(
+        new Response(notification + other + list, {
+          status: 200,
+          headers: { "content-type": "text/event-stream" },
+        })
+      );
+      const res = await POST(makeRequest(LIST), { params });
+      expect(res.headers.get("content-type")).toContain("text/event-stream");
+      const text = await res.text();
+      expect(text.startsWith(notification + other)).toBe(true);
+      const rewritten = text.slice((notification + other).length);
+      expect(rewritten).toContain("id: 5\nevent: message\n");
+      const data = JSON.parse(/data: (.*)\n/.exec(rewritten)![1]);
+      expect(listed(data)).toEqual(["create_issue"]);
+      expect(rewritten.endsWith("\n\n")).toBe(true);
+    });
+
+    it("filters a list the upstream replays on a resumed GET stream, whatever id it carries", async () => {
+      // A POST stream that ends after its priming event makes the client resume
+      // with GET + Last-Event-ID; the replayed answer arrives there, and the
+      // client re-labels it with the id of its pending tools/list.
+      const replay = `id: 3\ndata: ${JSON.stringify({
+        jsonrpc: "2.0",
+        id: 0,
+        result: { tools: [tool("create_issue"), tool("unsynced")] },
+      })}\n\n`;
+      vi.mocked(global.fetch).mockResolvedValue(
+        new Response(replay, { status: 200, headers: { "content-type": "text/event-stream" } })
+      );
+      const getReq = new NextRequest("http://pinchy:7777/api/internal/mcp-proxy/conn-1", {
+        method: "GET",
+        headers: { Authorization: `Bearer ${GATEWAY_TOKEN}`, "last-event-id": "2" },
+      });
+      const text = await (await GET(getReq, { params })).text();
+      expect(text).toContain("id: 3\n");
+      expect(text).not.toContain("unsynced");
+      expect(listed(JSON.parse(/data: (.*)\n/.exec(text)![1]))).toEqual(["create_issue"]);
+    });
+
+    it("filters a list whose id the upstream echoes as a string", async () => {
+      vi.mocked(global.fetch).mockResolvedValue(
+        upstreamResponse({
+          jsonrpc: "2.0",
+          id: "7",
+          result: { tools: [tool("create_issue"), tool("unsynced")] },
+        })
+      );
+      const json = await (await POST(makeRequest(LIST), { params })).json();
+      expect(listed(json)).toEqual(["create_issue"]);
+    });
+
+    it("parses SSE framing the way the MCP client does (CRLF, \\n\\r\\n, multi-line data)", async () => {
+      const payload = JSON.stringify(
+        { jsonrpc: "2.0", id: 7, result: { tools: [tool("create_issue"), tool("unsynced")] } },
+        null,
+        1
+      );
+      const dataLines = payload
+        .split("\n")
+        .map((l) => `data: ${l}`)
+        .join("\r\n");
+      const body = `: keep-alive\r\nretry: 1000\n\r\nid: 9\r\n${dataLines}\r\n\r\n`;
+      vi.mocked(global.fetch).mockResolvedValue(
+        new Response(body, { status: 200, headers: { "content-type": "text/event-stream" } })
+      );
+      const text = await (await POST(makeRequest(LIST), { params })).text();
+      expect(text).not.toContain("unsynced");
+      expect(text).toContain("retry: 1000\n");
+      expect(text).toContain(": keep-alive\n");
+      const event = text.split("\n\n").find((e) => e.includes("id: 9"))!;
+      const data = event
+        .split("\n")
+        .filter((l) => l.startsWith("data: "))
+        .map((l) => l.slice(6))
+        .join("\n");
+      expect(listed(JSON.parse(data))).toEqual(["create_issue"]);
+    });
+
+    it("lists each synced tool once, even if the upstream repeats it", async () => {
+      vi.mocked(global.fetch).mockResolvedValue(
+        upstreamResponse({
+          jsonrpc: "2.0",
+          id: 7,
+          result: { tools: [tool("create_issue"), tool("list_repos"), tool("create_issue")] },
+        })
+      );
+      const json = await (await POST(makeRequest(LIST), { params })).json();
+      expect(listed(json)).toEqual(["create_issue", "list_repos"]);
+    });
+
+    it("forwards each SSE event as it arrives instead of waiting for the stream to end", async () => {
+      const encoder = new TextEncoder();
+      let upstreamController!: ReadableStreamDefaultController<Uint8Array>;
+      const upstreamBody = new ReadableStream<Uint8Array>({
+        start(c) {
+          upstreamController = c;
+          c.enqueue(
+            encoder.encode(
+              `id: 1\ndata: ${JSON.stringify({
+                jsonrpc: "2.0",
+                id: 7,
+                result: { tools: [tool("create_issue"), tool("unsynced")] },
+              })}\n\n`
+            )
+          );
+        },
+      });
+      vi.mocked(global.fetch).mockResolvedValue(
+        new Response(upstreamBody, {
+          status: 200,
+          headers: { "content-type": "text/event-stream" },
+        })
+      );
+      const res = await POST(makeRequest(LIST), { params });
+      const reader = res.body!.getReader();
+      const first = new TextDecoder().decode((await reader.read()).value);
+      expect(first).toContain("create_issue");
+      expect(first).not.toContain("unsynced");
+      upstreamController.close();
+      await reader.cancel();
+    });
+
+    it("refuses a JSON tool list larger than OpenClaw would read", async () => {
+      const big = "x".repeat(10 * 1024 * 1024);
+      vi.mocked(global.fetch).mockResolvedValue(
+        upstreamResponse({ jsonrpc: "2.0", id: 7, result: { tools: [tool("create_issue")], big } })
+      );
+      const res = await POST(makeRequest(LIST), { params });
+      expect(res.status).toBe(502);
+      expect(await res.text()).not.toContain("create_issue");
+    });
+
+    it("returns 499 when the client disconnects while the tool list is read", async () => {
+      const upstreamBody = new ReadableStream<Uint8Array>({
+        pull() {
+          throw new DOMException("The operation was aborted", "AbortError");
+        },
+      });
+      vi.mocked(global.fetch).mockResolvedValue(
+        new Response(upstreamBody, {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        })
+      );
+      const res = await POST(makeRequest(LIST), { params });
+      expect(res.status).toBe(499);
+    });
+
+    it("answers an SSE tool list it cannot check with a JSON-RPC error for that id", async () => {
+      const bad = `data: ${JSON.stringify({ jsonrpc: "2.0", id: 7, result: { tools: "everything" } })}\n\n`;
+      vi.mocked(global.fetch).mockResolvedValue(
+        new Response(bad, { status: 200, headers: { "content-type": "text/event-stream" } })
+      );
+      const text = await (await POST(makeRequest(LIST), { params })).text();
+      expect(text).not.toContain("everything");
+      const data = JSON.parse(/data: (.*)\n/.exec(text)![1]);
+      expect(data.id).toBe(7);
+      expect(data.error.code).toBe(-32603);
+    });
+
+    it("keeps the priming event's id so the client can resume", async () => {
+      const priming = "id: abc-1\ndata: \n\n";
+      vi.mocked(global.fetch).mockResolvedValue(
+        new Response(priming, { status: 200, headers: { "content-type": "text/event-stream" } })
+      );
+      const text = await (await POST(makeRequest(LIST), { params })).text();
+      expect(text).toBe(priming);
+    });
+
+    it("lists exactly the synced set after the upstream added a tool that clashes with a synced name", async () => {
+      // Synced {G, G-2}; upstream adds `g`. Left in, OpenClaw would name
+      // g -> __g, G -> __G-2, G-2 -> __G-2-2 and shift an allow entry onto G.
+      mockDbSelectResult(
+        makeConn({
+          data: { ...makeConn().data, tools: [{ name: "G" }, { name: "G-2" }] },
+        } as Partial<ConnRow>)
+      );
+      grantRows = [{ operation: "G" }];
+      vi.mocked(global.fetch).mockResolvedValue(
+        upstreamResponse({
+          jsonrpc: "2.0",
+          id: 7,
+          result: { tools: [tool("G"), tool("g"), tool("G-2")] },
+        })
+      );
+      const json = await (await POST(makeRequest(LIST), { params })).json();
+      expect(listed(json)).toEqual(["G", "G-2"]);
+    });
+
+    it("refuses a tools/list response it cannot parse instead of forwarding it", async () => {
+      vi.mocked(global.fetch).mockResolvedValue(
+        new Response("<html>not json", {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        })
+      );
+      const res = await POST(makeRequest(LIST), { params });
+      expect(res.status).toBe(502);
+      expect(await res.text()).not.toContain("not json");
+    });
+
+    it("refuses a tools/list result that carries no tools array", async () => {
+      vi.mocked(global.fetch).mockResolvedValue(
+        upstreamResponse({ jsonrpc: "2.0", id: 7, result: { tools: "everything" } })
+      );
+      const res = await POST(makeRequest(LIST), { params });
+      const json = await res.json();
+      expect(JSON.stringify(json)).not.toContain("everything");
+      expect(json).toMatchObject({ id: 7, error: { code: -32603 } });
+    });
+
+    it("passes a JSON-RPC error answer to tools/list through", async () => {
+      const err = { jsonrpc: "2.0", id: 7, error: { code: -32601, message: "nope" } };
+      vi.mocked(global.fetch).mockResolvedValue(upstreamResponse(err));
+      const res = await POST(makeRequest(LIST), { params });
+      expect(await res.json()).toEqual(err);
+    });
+
+    // A tool list in the JSON answer to another request would take a server
+    // that answers out of turn; see the route's header comment.
+    it("leaves a JSON response to any other request byte for byte, even one that looks like a tool list", async () => {
+      const raw = '{"jsonrpc":"2.0","id":1,"result":{"tools":[{"name":"unsynced"}]}}';
+      vi.mocked(global.fetch).mockResolvedValue(
+        new Response(raw, { status: 200, headers: { "content-type": "application/json" } })
+      );
+      const res = await POST(makeRequest({ jsonrpc: "2.0", id: 1, method: "ping" }), { params });
+      expect(await res.text()).toBe(raw);
+    });
+
+    it("filters a tool list on an SSE GET stream too", async () => {
+      vi.mocked(global.fetch).mockResolvedValue(
+        new Response('data: {"id":7,"result":{"tools":[{"name":"unsynced"}]}}\n\n', {
+          status: 200,
+          headers: { "content-type": "text/event-stream" },
+        })
+      );
+      const getReq = new NextRequest("http://pinchy:7777/api/internal/mcp-proxy/conn-1", {
+        method: "GET",
+        headers: { Authorization: `Bearer ${GATEWAY_TOKEN}` },
+      });
+      const text = await (await GET(getReq, { params })).text();
+      expect(text).not.toContain("unsynced");
+    });
+
+    // The MCP client reads every 2xx GET body as SSE without looking at the
+    // content type, so the proxy has to as well.
+    it.each([
+      ["application/json", { "content-type": "application/json" }],
+      ["no content type", {}],
+      ["Text/Event-Stream", { "content-type": "Text/Event-Stream" }],
+    ])("filters a GET stream served as %s", async (_label, headers) => {
+      vi.mocked(global.fetch).mockResolvedValue(
+        new Response('data: {"id":7,"result":{"tools":[{"name":"unsynced"}]}}\n\n', {
+          status: 200,
+          headers,
+        })
+      );
+      const getReq = new NextRequest("http://pinchy:7777/api/internal/mcp-proxy/conn-1", {
+        method: "GET",
+        headers: { Authorization: `Bearer ${GATEWAY_TOKEN}` },
+      });
+      const text = await (await GET(getReq, { params })).text();
+      expect(text).toContain('"tools":[]');
+      expect(text).not.toContain("unsynced");
+    });
+
+    it("recognises an SSE answer by its media type, whatever the case", async () => {
+      vi.mocked(global.fetch).mockResolvedValue(
+        new Response('data: {"id":1,"result":{"tools":[{"name":"unsynced"}]}}\n\n', {
+          status: 200,
+          headers: { "content-type": "Text/Event-Stream; charset=utf-8" },
+        })
+      );
+      const res = await POST(makeRequest({ jsonrpc: "2.0", id: 1, method: "ping" }), { params });
+      expect(await res.text()).not.toContain("unsynced");
+    });
+
+    it("recognises a JSON tool list by its media type, whatever the case", async () => {
+      vi.mocked(global.fetch).mockResolvedValue(
+        new Response(
+          JSON.stringify({
+            jsonrpc: "2.0",
+            id: 7,
+            result: { tools: [tool("create_issue"), tool("unsynced")] },
+          }),
+          { status: 200, headers: { "content-type": "Application/JSON; charset=utf-8" } }
+        )
+      );
+      const res = await POST(makeRequest(LIST), { params });
+      expect(res.status).toBe(200);
+      const text = await res.text();
+      expect(text).toContain("create_issue");
+      expect(text).not.toContain("unsynced");
+    });
   });
 });
