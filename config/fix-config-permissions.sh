@@ -39,7 +39,7 @@ OPENCLAW_UID="${OPENCLAW_UID:-0}"
 
 # chmod MODE PATH... that never follows a symlink. One process for any number of
 # paths, which matters at the watcher's 50 ms tick.
-CHMOD_NOFOLLOW_PL='use Fcntl; my $m = oct(shift); for my $p (@ARGV) { sysopen(my $f, $p, O_RDONLY | O_NOFOLLOW) or next; chmod($m, $f); close $f }'
+CHMOD_NOFOLLOW_PL='use Fcntl; my $a = shift; for my $p (@ARGV) { sysopen(my $f, $p, O_RDONLY | O_NOFOLLOW) or next; my $m = $a eq "go-rwx" ? (stat $f)[2] & 07700 : oct($a); chmod($m, $f); close $f }'
 chmod_nofollow() {
     perl -e "$CHMOD_NOFOLLOW_PL" "$@"
 }

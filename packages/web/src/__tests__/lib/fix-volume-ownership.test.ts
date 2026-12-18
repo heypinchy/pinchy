@@ -384,6 +384,20 @@ describe("fix-volume-ownership.sh mode repair", () => {
     expect(calls).not.toContain("openclaw.json");
   });
 
+  // `chmod go-rwx` cleared the group and other bits and kept the owner's.
+  it.each([
+    ["755", "700"],
+    ["644", "600"],
+  ])("takes a %s openclaw.json* to %s, keeping the owner's bits", (before, after) => {
+    const file = join(configDir, "openclaw.json.bak");
+    writeFileSync(file, "{}\n");
+    chmodSync(file, parseInt(before, 8));
+
+    run();
+
+    expect(statSync(file).mode & 0o777).toBe(parseInt(after, 8));
+  });
+
   it("refuses to run without perl rather than leave the modes open", () => {
     expect(() =>
       execFileSync("/bin/sh", [SCRIPT], {
