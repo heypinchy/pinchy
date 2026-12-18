@@ -1,8 +1,8 @@
 import { beforeEach, describe, expect, it } from "vitest";
 import {
-  MAX_TOOL_START_MARKERS,
   clearToolStartMarkers,
   recordToolStart,
+  toolStartMarkerCount,
   toolNamesStartedSince,
 } from "@/lib/tool-start-markers";
 
@@ -31,15 +31,43 @@ describe("tool start markers", () => {
     expect(toolNamesStartedSince("a1", "ABC123", new Date(now - 1000))).toEqual(["email_send"]);
   });
 
-  it("drops old entries on write and caps the size", () => {
+  it("drops markers older than the TTL on write", () => {
     const now = Date.now();
-    recordToolStart({ agentId: "a1", userId: "u1", toolName: "old", at: now - 60 * 60_000 });
+    recordToolStart({ agentId: "a1", userId: "u1", toolName: "old", at: now - 11 * 60_000 });
     recordToolStart({ agentId: "a1", userId: "u1", toolName: "new", at: now });
     expect(toolNamesStartedSince("a1", "u1", new Date(0))).toEqual(["new"]);
-    for (let i = 0; i < MAX_TOOL_START_MARKERS + 50; i++) {
-      recordToolStart({ agentId: "a1", userId: "u1", toolName: `t${i}`, at: now });
+    // A stale key of another agent is pruned by any later write, too.
+    recordToolStart({ agentId: "a9", userId: "u9", toolName: "stale", at: now - 11 * 60_000 });
+    recordToolStart({ agentId: "a1", userId: "u1", toolName: "new2", at: now });
+    expect(toolNamesStartedSince("a9", "u9", new Date(0))).toEqual([]);
+    expect(toolStartMarkerCount()).toBe(2);
+  });
+
+  it("keeps a turn's email_send start no matter how many starts happen elsewhere", () => {
+    const now = Date.now();
+    recordToolStart({ agentId: "A", userId: "U", toolName: "email_send", at: now });
+    for (let i = 0; i < 1200; i++) {
+      recordToolStart({
+        agentId: `other-${i}`,
+        userId: `user-${i}`,
+        toolName: "email_send",
+        at: now,
+      });
+      recordToolStart({ agentId: "A", userId: "U", toolName: `read_${i}`, at: now });
     }
-    expect(toolNamesStartedSince("a1", "u1", new Date(0)).length).toBe(MAX_TOOL_START_MARKERS);
+    expect(toolNamesStartedSince("A", "U", new Date(now - 1000))).toContain("email_send");
+  });
+
+  it("updates the time of a repeated start instead of growing storage", () => {
+    const now = Date.now();
+    for (let i = 0; i < 1000; i++) {
+      recordToolStart({ agentId: "a1", userId: "u1", toolName: "email_send", at: now - 5000 + i });
+    }
+    expect(toolStartMarkerCount()).toBe(1);
+    recordToolStart({ agentId: "a1", userId: "u1", toolName: "email_send", at: now });
+    expect(toolStartMarkerCount()).toBe(1);
+    // The latest time wins: a window opened after the early starts still sees it.
+    expect(toolNamesStartedSince("a1", "u1", new Date(now - 1))).toEqual(["email_send"]);
   });
 
   it("shares one registry through globalThis", async () => {
