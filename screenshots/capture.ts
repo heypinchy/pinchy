@@ -109,8 +109,68 @@ async function screenshot(page: Page, name: string, target?: string | Locator) {
     const locator = typeof target === "string" ? page.locator(target) : target;
     await locator.first().screenshot({ path: out, animations: "disabled" });
   } else {
-    await page.screenshot({ path: out, fullPage: false });
+    // Same freeze for the full window: a dialog that just opened is still in
+    // its 200 ms fade/zoom, and `toBeVisible` passes at opacity 0.
+    await page.screenshot({
+      path: out,
+      fullPage: false,
+      animations: "disabled",
+    });
   }
+}
+
+/**
+ * Opens an integration's connect step the way an admin does: Settings →
+ * Integrations → "Add Integration" (a link to the picker page since the
+ * native-MCP work), then the type's tile, which opens the connect dialog.
+ *
+ * Every step asserts. These captures used to look for an "Add Integration"
+ * *button* behind `if (isVisible())`, so when it became a link two of them
+ * went on photographing the integrations list under a wizard's file name, and
+ * only the one that asserted noticed — by failing the v0.12.0 docs deploy.
+ */
+async function openIntegrationConnectStep(
+  page: Page,
+  tile: RegExp,
+  heading: RegExp,
+  origin: string = BASE_URL,
+) {
+  await page.goto(`${origin}/settings?tab=integrations`);
+  const addLink = page.getByRole("link", { name: /add integration/i });
+  await expect(addLink).toBeVisible({ timeout: 15000 });
+  await addLink.click();
+  await page.waitForURL(/\/settings\/integrations\/new/);
+  await page.getByRole("button", { name: tile }).first().click();
+  // The connect step, not the picker it was launched from.
+  await expect(page.getByRole("heading", { name: heading })).toBeVisible({
+    timeout: 10000,
+  });
+}
+
+/**
+ * Shows the app to this page under `https://pinchy.example.com`, for the one
+ * capture that needs a secure page. Google's connect step renders its Client
+ * ID / Client Secret form only when `window.location` is `https:` (Google
+ * rejects non-HTTPS redirect URIs), and the capture stack speaks plain HTTP —
+ * so `integrations-google-wizard.png` used to show the "HTTPS is required"
+ * notice under a guide step that promises the credential form.
+ *
+ * Playwright answers every request to that origin from BASE_URL, so there is
+ * no certificate, proxy or DNS involved; the context's cookie jar adds the
+ * session cookie to the forwarded request. The redirect URI the step shows is
+ * built from the page's own origin, so the shot reads like a real install
+ * rather than localhost.
+ */
+const SECURE_ORIGIN = "https://pinchy.example.com";
+
+async function serveUnderSecureOrigin(page: Page) {
+  await page.route(`${SECURE_ORIGIN}/**`, async (route) => {
+    const { pathname, search } = new URL(route.request().url());
+    const response = await route.fetch({
+      url: `${BASE_URL}${pathname}${search}`,
+    });
+    await route.fulfill({ response });
+  });
 }
 
 // Get agent ID from API
@@ -122,7 +182,14 @@ async function getAgentId(page: Page, name: string): Promise<string | null> {
 }
 
 test.describe("Feature screenshots", () => {
-  test.use({ viewport: VIEWPORT, deviceScaleFactor: 2 });
+  // No shot shows the service worker, and on the secure-origin page it could
+  // take over fetches that serveUnderSecureOrigin must answer — requests a
+  // service worker handles never reach page.route.
+  test.use({
+    viewport: VIEWPORT,
+    deviceScaleFactor: 2,
+    serviceWorkers: "block",
+  });
 
   test.beforeEach(async ({ page }) => {
     await login(page);
@@ -343,58 +410,29 @@ test.describe("Feature screenshots", () => {
   });
 
   test("integrations odoo wizard", async ({ page }) => {
-    await page.goto(`${BASE_URL}/settings`);
-    await page.waitForTimeout(1500);
-    const integrationsTab = page.getByRole("tab", { name: /integrations/i });
-    if (await integrationsTab.isVisible({ timeout: 3000 }).catch(() => false)) {
-      await integrationsTab.click();
-    } else {
-      await page
-        .locator("text=Integrations")
-        .first()
-        .click()
-        .catch(() => {});
-    }
-    await page.waitForTimeout(1500);
-    const addButton = page.getByRole("button", { name: /add integration/i });
-    if (await addButton.isVisible({ timeout: 2000 }).catch(() => false)) {
-      await addButton.click();
-      await page.waitForTimeout(800);
-      const odooOption = page.getByRole("button", { name: /odoo/i }).first();
-      if (await odooOption.isVisible({ timeout: 2000 }).catch(() => false)) {
-        await odooOption.click();
-        await page.waitForTimeout(1000);
-      }
-    }
+    await openIntegrationConnectStep(page, /^odoo/i, /connect odoo/i);
     await screenshot(page, "integrations-odoo-wizard.png");
   });
 
   test("integrations google wizard", async ({ page }) => {
-    await page.goto(`${BASE_URL}/settings`);
-    await page.waitForTimeout(1500);
-    const integrationsTab = page.getByRole("tab", { name: /integrations/i });
-    if (await integrationsTab.isVisible({ timeout: 3000 }).catch(() => false)) {
-      await integrationsTab.click();
-    } else {
-      await page
-        .locator("text=Integrations")
-        .first()
-        .click()
-        .catch(() => {});
-    }
-    await page.waitForTimeout(1500);
-    const addButton = page.getByRole("button", { name: /add integration/i });
-    if (await addButton.isVisible({ timeout: 2000 }).catch(() => false)) {
-      await addButton.click();
-      await page.waitForTimeout(800);
-      const googleOption = page
-        .getByRole("button", { name: /google/i })
-        .first();
-      if (await googleOption.isVisible({ timeout: 2000 }).catch(() => false)) {
-        await googleOption.click();
-        await page.waitForTimeout(1000);
-      }
-    }
+    await serveUnderSecureOrigin(page);
+    await openIntegrationConnectStep(
+      page,
+      /^google/i,
+      /connect google/i,
+      SECURE_ORIGIN,
+    );
+    // Without OAuth credentials the step is the inline Client ID / Secret
+    // form — the state the connect-email-google guide shows. Wait it out of
+    // its loading state.
+    await expect(page.getByLabel("Client ID")).toBeVisible({ timeout: 10000 });
+    await expect(
+      page.getByText(`${SECURE_ORIGIN}/api/integrations/oauth/callback`),
+    ).toBeVisible();
+    // The dialog focuses its close button on open; the focus ring is noise.
+    await page.evaluate(() =>
+      (document.activeElement as HTMLElement | null)?.blur(),
+    );
     await screenshot(page, "integrations-google-wizard.png");
   });
 
@@ -431,17 +469,11 @@ test.describe("Feature screenshots", () => {
   });
 
   test("integrations imap wizard", async ({ page }) => {
-    await page.goto(`${BASE_URL}/settings?tab=integrations`);
-    const addButton = page.getByRole("button", { name: /add integration/i });
-    await expect(addButton).toBeVisible({ timeout: 15000 });
-    await addButton.click();
-    await page.getByRole("button", { name: /imap \/ other email/i }).click();
-    // The connect step, not the picker it was launched from.
-    await expect(
-      page.getByRole("heading", { name: /connect imap/i }),
-    ).toBeVisible({
-      timeout: 10000,
-    });
+    await openIntegrationConnectStep(
+      page,
+      /^imap \/ other email/i,
+      /connect imap/i,
+    );
     await screenshot(page, "integrations-imap-wizard.png");
   });
 
