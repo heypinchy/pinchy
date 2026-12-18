@@ -20,7 +20,7 @@ const CASES: Array<{ templateId: string; provider: ProviderName; expected: strin
   {
     templateId: "odoo-sales-analyst",
     provider: "google",
-    expected: "google/gemini-2.5-pro",
+    expected: "google/gemini-3.8-flash",
   },
 
   // Fast tier
@@ -51,7 +51,7 @@ const CASES: Array<{ templateId: string; provider: ProviderName; expected: strin
     expected: "anthropic/claude-sonnet-5",
   },
   { templateId: "contract-analyzer", provider: "openai", expected: "openai/gpt-5.5" },
-  { templateId: "contract-analyzer", provider: "google", expected: "google/gemini-2.5-pro" },
+  { templateId: "contract-analyzer", provider: "google", expected: "google/gemini-3.8-flash" },
 ];
 
 describe("template + provider resolves to expected model", () => {

@@ -78,7 +78,7 @@ describe("balanced default — drift resistance", () => {
     it.each([
       ["anthropic", "anthropic/claude-sonnet-5"],
       ["openai", "openai/gpt-5.5"],
-      ["google", "google/gemini-2.5-pro"],
+      ["google", "google/gemini-3.8-flash"],
       ["ollama-cloud", "ollama-cloud/kimi-k2.6"],
     ] as const)("%s: empty candidate list → anchor %s", (provider, anchor) => {
       const noMatch = [{ id: `${provider}/something-totally-unexpected`, name: "x" }];
@@ -177,7 +177,7 @@ describe("balanced default — curated models first", () => {
   it.each([
     ["anthropic", "anthropic/claude-sonnet-5", ANTHROPIC_LIVE],
     ["openai", "openai/gpt-5.5", OPENAI_LIVE],
-    ["google", "google/gemini-2.5-pro", GOOGLE_LIVE],
+    ["google", "google/gemini-3.8-flash", GOOGLE_LIVE],
   ] as const)("%s: a real live catalog resolves to %s", (provider, expected, live) => {
     expect(selectDefaultModel(provider, [...live])).toBe(expected);
   });
