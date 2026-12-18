@@ -8,6 +8,9 @@ import type {
 import { listAgentSessions } from "@/lib/chats/list-agent-sessions";
 import { chatWithDispatchRaceRetry } from "@/server/chat-dispatch-retry";
 import { chatWithRefusalFallback } from "@/server/chat-refusal-fallback";
+import { agentToolNamesSince } from "@/server/chat-session-errors";
+import { toolNamesStartedSince } from "@/lib/tool-start-markers";
+import { getReplaySafePinchyToolNames } from "@/lib/openclaw-config/plugin-manifest-loader";
 import {
   loadRefusalFallbackConfig,
   resolveRefusalFallback,
@@ -667,8 +670,23 @@ export class ClientRouter {
       const turnNeedsVision = chatAttachments.some(
         (a) => requiredCapabilityForFile(a.mimeType ?? "") === "vision"
       );
+      // OpenClaw delivers no tool_use chunk to Pinchy (it needs the
+      // `tool-events` cap), so what the refused attempt ran comes from two
+      // places, over the same window stream-pipe uses for `sideEffects`: the
+      // start markers (written by the awaited before-tool hook, so present
+      // before the next model call can refuse) and the audit trail (the end
+      // hook's row, which can land late).
+      const turnStartedAt = new Date(Date.now() - 2000);
       const resolveTurnRefusalFallback = async () => {
         if (!turnModelRef) return null;
+        // Fail closed: a tool that is not read-only, or a trail that cannot be
+        // read, means the user sees the refusal rather than a second run.
+        const ranTools = [
+          ...toolNamesStartedSince(agent.id, this.userId, turnStartedAt),
+          ...(await agentToolNamesSince(agent.id, this.userId, turnStartedAt)),
+        ];
+        const replaySafe = getReplaySafePinchyToolNames();
+        if (ranTools.some((name) => !replaySafe.has(name))) return null;
         const decision = resolveRefusalFallback({
           turnModel: turnModelRef,
           config: await loadRefusalFallbackConfig(),

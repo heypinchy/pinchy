@@ -5,6 +5,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "fs";
 import { join } from "path";
 import { tmpdir } from "os";
 import type { LicenseState } from "@/lib/license-state";
+import { clearToolStartMarkers, recordToolStart } from "@/lib/tool-start-markers";
 
 const {
   mockChat,
@@ -25,6 +26,7 @@ const {
   mockRecordChatSessionError,
   mockSupersedeChatSessionErrors,
   mockAgentRanToolSince,
+  mockAgentToolNamesSince,
   mockUploadedFileRows,
 } = vi.hoisted(() => ({
   mockChat: vi.fn(),
@@ -46,6 +48,7 @@ const {
   mockRecordChatSessionError: vi.fn().mockResolvedValue(undefined),
   mockSupersedeChatSessionErrors: vi.fn().mockResolvedValue(undefined),
   mockAgentRanToolSince: vi.fn().mockResolvedValue(false),
+  mockAgentToolNamesSince: vi.fn().mockResolvedValue([]),
   // Rows the #1195 upload-id recovery reads back for history user turns.
   // Empty by default: every other history test asserts `files` without an
   // `uploadId`, which is what "no matching upload row" produces.
@@ -224,6 +227,7 @@ vi.mock("@/server/chat-session-errors", () => ({
   recordChatSessionError: (...args: unknown[]) => mockRecordChatSessionError(...args),
   supersedeChatSessionErrors: (...args: unknown[]) => mockSupersedeChatSessionErrors(...args),
   agentRanToolSince: (...args: unknown[]) => mockAgentRanToolSince(...args),
+  agentToolNamesSince: (...args: unknown[]) => mockAgentToolNamesSince(...args),
 }));
 
 vi.mock("@/server/model-unavailable-throttle", () => ({
@@ -305,6 +309,7 @@ describe("ClientRouter", () => {
   beforeEach(() => {
     vi.clearAllMocks();
     mockAgentRanToolSince.mockResolvedValue(false);
+    mockAgentToolNamesSince.mockResolvedValue([]);
     // Default: no refusal fallback configured.
     mockLoadRefusalFallbackConfig.mockResolvedValue({ model: null, allowCrossProvider: false });
     mockValidateAgentModel.mockResolvedValue(null);
@@ -5744,6 +5749,103 @@ describe("ClientRouter", () => {
       expect(events.find((e) => e.eventType === "chat.agent_error")?.detail.errorClass).toBe(
         "provider_refusal"
       );
+    });
+
+    // OpenClaw delivers no tool_use chunk to Pinchy, so the stream cannot say
+    // what the refused attempt ran: the audit trail is asked instead.
+    describe("tools the refused attempt ran (read from the audit trail)", () => {
+      beforeEach(() => {
+        clearToolStartMarkers();
+        mockLoadRefusalFallbackConfig.mockResolvedValue({
+          model: "anthropic/claude-sonnet-5",
+          allowCrossProvider: false,
+        });
+      });
+
+      async function send() {
+        const clientWs = createMockClientWs();
+        await router.handleMessage(clientWs as any, {
+          type: "message",
+          content: "Mail the result to the lab",
+          agentId: "agent-1",
+        });
+        return clientWs;
+      }
+
+      it("keeps the refusal when a tool that changes something ran", async () => {
+        mockAgentToolNamesSince.mockResolvedValue(["knowledge_search", "email_send"]);
+        refused();
+
+        const clientWs = await send();
+
+        expect(mockChat).toHaveBeenCalledTimes(1);
+        const events = mockAppendAuditLog.mock.calls.map((c) => c[0]);
+        expect(events.some((e) => e.eventType === "chat.refusal_fallback")).toBe(false);
+        const sent = clientWs.sent.map((s: string) => JSON.parse(s));
+        expect(sent.some((m: { type: string }) => m.type === "error")).toBe(true);
+        expect(mockAgentToolNamesSince).toHaveBeenCalledWith("agent-1", "user-1", expect.any(Date));
+      });
+
+      // pinchy-audit's `after_tool_call` POST is not awaited by OpenClaw and
+      // can land after the refusal; the awaited `before_tool_call` start POST
+      // cannot. A start marker alone must be enough to block the fallback.
+      it("keeps the refusal when only a start marker exists for a tool that changes something", async () => {
+        mockAgentToolNamesSince.mockResolvedValue([]);
+        mockChat.mockImplementationOnce(() =>
+          (async function* () {
+            recordToolStart({ agentId: "agent-1", userId: "user-1", toolName: "email_send" });
+            yield { type: "error" as const, text: REFUSAL, runId: "run-1" };
+            yield { type: "done" as const, text: "", runId: "run-1" };
+          })()
+        );
+
+        await send();
+
+        expect(mockChat).toHaveBeenCalledTimes(1);
+        const events = mockAppendAuditLog.mock.calls.map((c) => c[0]);
+        expect(events.some((e) => e.eventType === "chat.refusal_fallback")).toBe(false);
+      });
+
+      it("sends the turn again when only a read-only tool started", async () => {
+        mockAgentToolNamesSince.mockResolvedValue([]);
+        recordToolStart({ agentId: "agent-1", userId: "user-1", toolName: "knowledge_search" });
+        refusedThenAnswered();
+
+        await send();
+
+        expect(mockChat).toHaveBeenCalledTimes(2);
+      });
+
+      it("ignores start markers of another user or agent", async () => {
+        mockAgentToolNamesSince.mockResolvedValue([]);
+        recordToolStart({ agentId: "agent-1", userId: "user-2", toolName: "email_send" });
+        recordToolStart({ agentId: "agent-2", userId: "user-1", toolName: "email_send" });
+        refusedThenAnswered();
+
+        await send();
+
+        expect(mockChat).toHaveBeenCalledTimes(2);
+      });
+
+      it("sends the turn again when the agent only ran read-only tools", async () => {
+        mockAgentToolNamesSince.mockResolvedValue(["knowledge_search"]);
+        refusedThenAnswered();
+
+        await send();
+
+        expect(mockChat).toHaveBeenCalledTimes(2);
+      });
+
+      it("keeps the refusal when the audit trail cannot be read", async () => {
+        mockAgentToolNamesSince.mockRejectedValue(new Error("db down"));
+        refused();
+
+        await send();
+
+        expect(mockChat).toHaveBeenCalledTimes(1);
+        const events = mockAppendAuditLog.mock.calls.map((c) => c[0]);
+        expect(events.some((e) => e.eventType === "chat.refusal_fallback")).toBe(false);
+      });
     });
 
     it("passes the refusal through when the fallback model can no longer be used", async () => {
