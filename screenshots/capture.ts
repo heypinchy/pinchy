@@ -109,7 +109,13 @@ async function screenshot(page: Page, name: string, target?: string | Locator) {
     const locator = typeof target === "string" ? page.locator(target) : target;
     await locator.first().screenshot({ path: out, animations: "disabled" });
   } else {
-    await page.screenshot({ path: out, fullPage: false });
+    // Same freeze for the full window: a dialog that just opened is still in
+    // its 200 ms fade/zoom, and `toBeVisible` passes at opacity 0.
+    await page.screenshot({
+      path: out,
+      fullPage: false,
+      animations: "disabled",
+    });
   }
 }
 
@@ -127,8 +133,9 @@ async function openIntegrationConnectStep(
   page: Page,
   tile: RegExp,
   heading: RegExp,
+  origin: string = BASE_URL,
 ) {
-  await page.goto(`${BASE_URL}/settings?tab=integrations`);
+  await page.goto(`${origin}/settings?tab=integrations`);
   const addLink = page.getByRole("link", { name: /add integration/i });
   await expect(addLink).toBeVisible({ timeout: 15000 });
   await addLink.click();
@@ -137,6 +144,32 @@ async function openIntegrationConnectStep(
   // The connect step, not the picker it was launched from.
   await expect(page.getByRole("heading", { name: heading })).toBeVisible({
     timeout: 10000,
+  });
+}
+
+/**
+ * Shows the app to this page under `https://pinchy.example.com`, for the one
+ * capture that needs a secure page. Google's connect step renders its Client
+ * ID / Client Secret form only when `window.location` is `https:` (Google
+ * rejects non-HTTPS redirect URIs), and the capture stack speaks plain HTTP —
+ * so `integrations-google-wizard.png` used to show the "HTTPS is required"
+ * notice under a guide step that promises the credential form.
+ *
+ * Playwright answers every request to that origin from BASE_URL, so there is
+ * no certificate, proxy or DNS involved; the context's cookie jar adds the
+ * session cookie to the forwarded request. The redirect URI the step shows is
+ * built from the page's own origin, so the shot reads like a real install
+ * rather than localhost.
+ */
+const SECURE_ORIGIN = "https://pinchy.example.com";
+
+async function serveUnderSecureOrigin(page: Page) {
+  await page.route(`${SECURE_ORIGIN}/**`, async (route) => {
+    const { pathname, search } = new URL(route.request().url());
+    const response = await route.fetch({
+      url: `${BASE_URL}${pathname}${search}`,
+    });
+    await route.fulfill({ response });
   });
 }
 
@@ -375,11 +408,24 @@ test.describe("Feature screenshots", () => {
   });
 
   test("integrations google wizard", async ({ page }) => {
-    await openIntegrationConnectStep(page, /^google/i, /connect google/i);
+    await serveUnderSecureOrigin(page);
+    await openIntegrationConnectStep(
+      page,
+      /^google/i,
+      /connect google/i,
+      SECURE_ORIGIN,
+    );
     // Without OAuth credentials the step is the inline Client ID / Secret
     // form — the state the connect-email-google guide shows. Wait it out of
     // its loading state.
     await expect(page.getByLabel("Client ID")).toBeVisible({ timeout: 10000 });
+    await expect(
+      page.getByText(`${SECURE_ORIGIN}/api/integrations/oauth/callback`),
+    ).toBeVisible();
+    // The dialog focuses its close button on open; the focus ring is noise.
+    await page.evaluate(() =>
+      (document.activeElement as HTMLElement | null)?.blur(),
+    );
     await screenshot(page, "integrations-google-wizard.png");
   });
 
