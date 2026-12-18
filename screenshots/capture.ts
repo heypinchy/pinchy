@@ -182,7 +182,14 @@ async function getAgentId(page: Page, name: string): Promise<string | null> {
 }
 
 test.describe("Feature screenshots", () => {
-  test.use({ viewport: VIEWPORT, deviceScaleFactor: 2 });
+  // No shot shows the service worker, and on the secure-origin page it could
+  // take over fetches that serveUnderSecureOrigin must answer — requests a
+  // service worker handles never reach page.route.
+  test.use({
+    viewport: VIEWPORT,
+    deviceScaleFactor: 2,
+    serviceWorkers: "block",
+  });
 
   test.beforeEach(async ({ page }) => {
     await login(page);
