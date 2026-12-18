@@ -43,9 +43,30 @@
 # pinchy-owned keeps whatever group it has; ownership is what grants the write,
 # and root ignores group bits anyway.
 #
+# `! -type l` on every chown: this volume is writable by root in the OpenClaw
+# container, so a symlink in it is not ours, and chown follows a symlink to its
+# target — a path in THIS container, e.g. /entrypoint.sh, which uid 999 could
+# then rewrite and root would run on the next start.
+#
+# `! -type l` only checks; chown acts later and resolves its argument again, and
+# root in the OpenClaw container can retrigger this pass. So the chown is
+# `-execdir chown -h … {}`: -h is lchown (a name swapped for a symlink after the
+# check is chowned as the link, not its target), and -execdir runs it from
+# inside the directory on a bare ./name, so no parent path is left to swap.
+#
 # Paths and the target uid are env-overridable so the unit test can drive the
 # real script against temp dirs; production uses the defaults.
 set -e
+
+# The mode repair below is perl (O_NOFOLLOW + fchmod: coreutils chmod has no
+# no-follow form), and every call is `|| true`. Without perl the modes would
+# silently stay open, so stop instead. Same line as config/fix-config-permissions.sh,
+# which is copied into the other image; a test keeps the two in step.
+command -v perl >/dev/null 2>&1 || {
+    echo "[entrypoint] perl missing, cannot set file modes safely" >&2
+    exit 1
+}
+CHMOD_NOFOLLOW_PL='use Fcntl; my $a = shift; for my $p (@ARGV) { sysopen(my $f, $p, O_RDONLY | O_NOFOLLOW | O_NONBLOCK) or next; -f $f || -d $f or next; my $m = $a eq "go-rwx" ? (stat $f)[2] & 07700 : oct($a); chmod($m, $f); close $f }'
 
 # Trailing slash stripped so the -path match below matches what find prints.
 OPENCLAW_CONFIG_DIR="${OPENCLAW_CONFIG_DIR:-/openclaw-config}"
@@ -58,7 +79,7 @@ PINCHY_GID="${PINCHY_GID:-999}"
 find "$OPENCLAW_CONFIG_DIR" -maxdepth 1 \
     \( -path "$OPENCLAW_CONFIG_DIR" -o -name 'openclaw.json*' -o -name 'pinchy-*' \
     -o -name '.secret-ref-migrated-v1' \) \
-    ! -uid "$PINCHY_UID" -exec chown "$PINCHY_UID:$PINCHY_GID" {} + 2>/dev/null || true
+    ! -type l ! -uid "$PINCHY_UID" -execdir chown -h "$PINCHY_UID:$PINCHY_GID" {} + 2>/dev/null || true
 
 # openclaw.json and every copy of it carry the gateway token: OpenClaw's
 # backups (`.bak*`, `.last-good`, `.clobbered.*`) and a `.tmp` a crash left
@@ -68,11 +89,11 @@ find "$OPENCLAW_CONFIG_DIR" -maxdepth 1 \
 # this script on macOS too, whose BSD find has no `/mode`: hence six tests.
 find "$OPENCLAW_CONFIG_DIR" -maxdepth 1 -type f -name 'openclaw.json*' \
     \( -perm -040 -o -perm -020 -o -perm -010 -o -perm -004 -o -perm -002 -o -perm -001 \) \
-    -exec chmod go-rwx {} + 2>/dev/null || true
+    -execdir perl -e "$CHMOD_NOFOLLOW_PL" go-rwx {} + 2>/dev/null || true
 
 # The two trees. Either may not exist yet on a fresh volume.
 find "$OPENCLAW_CONFIG_DIR/agents" "$OPENCLAW_CONFIG_DIR/workspaces" \
-    ! -uid "$PINCHY_UID" -exec chown "$PINCHY_UID:$PINCHY_GID" {} + 2>/dev/null || true
+    ! -type l ! -uid "$PINCHY_UID" -execdir chown -h "$PINCHY_UID:$PINCHY_GID" {} + 2>/dev/null || true
 
 # Belt-and-suspenders: ensure pinchy can stat AND write the directory itself.
 # The Dockerfile mkdir -p creates /openclaw-config as root:0755; the chown above

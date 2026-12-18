@@ -4,15 +4,18 @@ import {
   mkdtempSync,
   mkdirSync,
   readFileSync,
+  realpathSync,
   existsSync,
   rmSync,
   statSync,
+  symlinkSync,
   writeFileSync,
   chmodSync,
   utimesSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve, delimiter } from "node:path";
+import { GNU_FIND, installFindShim } from "./find-execdir";
 
 // config/fix-config-permissions.sh is start-openclaw.sh's permission repair (run
 // on every watched change — see watch-config-permissions.test.ts),
@@ -62,11 +65,59 @@ let secretsFile: string;
 let binDir: string;
 let chownLog: string;
 
-/** Record every `chown` invocation instead of performing it. */
+/**
+ * Record every `chown` invocation instead of performing it.
+ *
+ * Two logs. `chown.log` is what the call acts on, with the name
+ * `find -execdir` hands over (`./name` on GNU find, `name` on BSD) expanded against the directory chown ran in, so
+ * assertions read the same whichever form the script uses. `chown-raw.log` is
+ * the call as made: the directory it ran in, a tab, the arguments verbatim.
+ */
 function stubChown(): void {
   const bin = join(binDir, "chown");
-  writeFileSync(bin, `#!/bin/bash\necho "$@" >> '${chownLog}'\nexit 0\n`);
+  writeFileSync(
+    bin,
+    `#!/bin/bash
+out=()
+i=0
+for a in "$@"; do
+  i=$((i+1))
+  # With -h, argument 1 is the flag, 2 the owner and the rest are paths: a path
+  # that is not absolute is relative to the directory find ran chown in.
+  case "$a" in
+    /*|-h) out+=("$a");;
+    *) if [ "$1" = "-h" ] && [ "$i" -gt 2 ]; then out+=("$PWD/\${a#./}"); else out+=("$a"); fi;;
+  esac
+done
+echo "\${out[*]}" >> '${chownLog}'
+printf '%s\t%s\n' "$PWD" "$*" >> '${chownLog}.raw'
+exit 0
+`
+  );
   chmodSync(bin, 0o755);
+}
+
+/**
+ * Every recorded chown call must be `-h <owner> ./name …`, run from the
+ * directory that holds the entries (`find -execdir`).
+ *
+ * `find ! -type l` is a check, and chown acts later. `-h` makes chown act on a
+ * symlink itself should one be swapped in for the checked name; a bare name
+ * leaves no parent path to swap for a symlink either. Anything else (an
+ * absolute path, a path with a directory in it, no `-h`) re-resolves every
+ * component and can be sent through a symlink the other container planted.
+ */
+function expectNoFollowChowns(): void {
+  const rawLog = `${chownLog}.raw`;
+  const calls = existsSync(rawLog) ? readFileSync(rawLog, "utf8").split("\n").filter(Boolean) : [];
+  expect(calls.length).toBeGreaterThan(0);
+  for (const call of calls) {
+    const [cwd, argLine] = call.split("\t");
+    const args = argLine.split(" ");
+    expect(cwd).toBeTruthy();
+    expect(args[0], call).toBe("-h");
+    for (const path of args.slice(2)) expect(path, call).toMatch(/^(\.\/)?[^/]+$/);
+  }
 }
 
 /**
@@ -111,7 +162,13 @@ function chownedPaths(): string[] {
   return readFileSync(chownLog, "utf8")
     .split("\n")
     .filter(Boolean)
-    .map((line) => line.split(" ").slice(1).join(" "));
+    .map((line) =>
+      line
+        .split(" ")
+        .filter((arg) => arg !== "-h")
+        .slice(1)
+        .join(" ")
+    );
 }
 
 /** Create an agent directory tree the way OpenClaw does: mode 0700 throughout. */
@@ -125,7 +182,7 @@ function seedAgentDir(agentId: string): { agentIdDir: string; agentDir: string }
 }
 
 beforeEach(() => {
-  root = mkdtempSync(join(tmpdir(), "fix-config-perms-"));
+  root = mkdtempSync(join(realpathSync(tmpdir()), "fix-config-perms-"));
   stateDir = join(root, "openclaw");
   binDir = join(root, "bin");
   chownLog = join(root, "chown.log");
@@ -136,6 +193,7 @@ beforeEach(() => {
   mkdirSync(join(root, "secrets"), { recursive: true });
   writeFileSync(join(stateDir, "openclaw.json"), "{}\n");
   stubChown();
+  installFindShim(binDir);
 });
 
 afterEach(() => {
@@ -358,7 +416,7 @@ describe("fix_config_permissions — behaviour carried over from start-openclaw.
     runFix();
 
     expect(readFileSync(chownLog, "utf8").split("\n")).toContain(
-      `${PINCHY_UID}:${PINCHY_GID} ${file}`
+      `-h ${PINCHY_UID}:${PINCHY_GID} ${file}`
     );
     expect(statSync(file).mode & 0o777).toBe(0o600);
   });
@@ -820,6 +878,21 @@ describe("restore_credentials_privacy", () => {
     expect(statSync(configFile).mode & 0o777).toBe(0o644);
   });
 
+  it("never chowns through a symlink planted in credentials/", () => {
+    // The volume is writable by root in the OpenClaw container, so a symlink
+    // here is attacker-chosen. chown follows it to its target in THIS container.
+    mkdirSync(credentials);
+    const outside = join(root, "outside-target");
+    writeFileSync(outside, "x\n");
+    const link = join(credentials, "planted");
+    symlinkSync(outside, link);
+
+    runRestore();
+
+    expect(chownedPaths()).not.toContain(link);
+    expect(chownedPaths()).not.toContain(outside);
+  });
+
   it("tolerates a missing credentials/ (first boot)", () => {
     expect(() => runRestore()).not.toThrow();
     expect(chownedPaths()).toEqual([]);
@@ -882,6 +955,275 @@ describe("restore_openclaw_ownership", () => {
     runRestore({ OPENCLAW_UID: String(process.getuid!()) });
 
     expect(chownedPaths()).toEqual([]);
+  });
+});
+
+// `find ! -type l` checks and chown acts later, resolving its argument again:
+// uid 999 in the Pinchy container can swap a checked name for a symlink (or a
+// parent directory for one) in between, and can retrigger this pass at will by
+// touching the watched config. `chown -h` closes the final-name swap, and
+// `find -execdir` closes the parent swap by running chown inside the directory
+// on a bare name. See expectNoFollowChowns.
+describe("chowns never follow a symlink (check-to-use window)", () => {
+  function runFunction(fn: string, extraEnv: Record<string, string> = {}): void {
+    execFileSync("bash", ["-c", `source '${SCRIPT}'; ${fn}`], {
+      env: {
+        ...process.env,
+        PATH: `${binDir}${delimiter}${process.env.PATH ?? ""}`,
+        OPENCLAW_STATE_DIR: stateDir,
+        SECRETS_FILE: secretsFile,
+        PINCHY_UID,
+        PINCHY_GID,
+        ...extraEnv,
+      },
+      stdio: ["ignore", "pipe", "pipe"],
+      encoding: "utf8",
+    });
+  }
+
+  it.skipIf(!GNU_FIND)(
+    "fix_config_permissions chowns with -h, from the containing directory",
+    () => {
+      seedAgentDir("agent-a");
+      mkdirSync(join(stateDir, "workspaces", "agent-a"), { recursive: true });
+      writeFileSync(join(stateDir, "workspaces", "agent-a", "AGENTS.md"), "");
+      writeFileSync(secretsFile, "{}\n");
+
+      runFunction("fix_config_permissions");
+
+      expectNoFollowChowns();
+      // Every repair in the function ran, so none of them is skipped by the loop.
+      const chowned = chownedPaths();
+      for (const path of [
+        join(stateDir, "openclaw.json"),
+        secretsFile,
+        join(stateDir, "agents"),
+        join(stateDir, "agents", "agent-a", "agent"),
+        join(stateDir, "workspaces"),
+        join(stateDir, "workspaces", "agent-a", "AGENTS.md"),
+      ])
+        expect(chowned).toContain(path);
+    }
+  );
+
+  it.skipIf(!GNU_FIND)(
+    "restore_credentials_privacy chowns with -h, from the containing directory",
+    () => {
+      mkdirSync(join(stateDir, "credentials"));
+      writeFileSync(join(stateDir, "credentials", "relay.secret"), "");
+
+      runFunction("restore_credentials_privacy");
+
+      expectNoFollowChowns();
+    }
+  );
+
+  it.skipIf(!GNU_FIND)(
+    "restore_gateway_lock_ownership chowns with -h, from the containing directory",
+    () => {
+      mkdirSync(join(stateDir, "tmp", "openclaw-0"), { recursive: true });
+
+      runFunction("restore_gateway_lock_ownership");
+
+      expectNoFollowChowns();
+    }
+  );
+
+  it.skipIf(!GNU_FIND)(
+    "restore_openclaw_ownership chowns with -h, from the containing directory",
+    () => {
+      mkdirSync(join(stateDir, "state"), { recursive: true });
+      writeFileSync(join(stateDir, "state", "openclaw.sqlite"), "");
+
+      runFunction("restore_openclaw_ownership");
+
+      expectNoFollowChowns();
+    }
+  );
+
+  // The gateway lock directory is the one tree uid 999 can plant into with no
+  // check at all: a symlink in tmp/ chowned to root would make its TARGET (a
+  // file in the OpenClaw container) root-owned, which is a denial of service on
+  // whatever it points at.
+  it("restore_gateway_lock_ownership never chowns a symlink planted in tmp/", () => {
+    mkdirSync(join(stateDir, "tmp", "openclaw-0"), { recursive: true });
+    const outside = join(root, "outside-target");
+    writeFileSync(outside, "x\n");
+    const link = join(stateDir, "tmp", "planted");
+    symlinkSync(outside, link);
+
+    runFunction("restore_gateway_lock_ownership");
+
+    expect(chownedPaths()).not.toContain(link);
+    expect(chownedPaths()).not.toContain(outside);
+    // Real entries are still handed back.
+    expect(chownedPaths()).toContain(join(stateDir, "tmp", "openclaw-0"));
+  });
+});
+
+// start-openclaw.sh runs everything it contains when sourced, so the function is
+// cut out of it and run on its own.
+// chmod has no no-follow form, and a `find -type f` check is stale by the time it
+// runs. The repairs call a helper that opens the file with O_NOFOLLOW and
+// fchmods the descriptor, so a name swapped for a symlink is refused.
+describe("chmod_nofollow", () => {
+  function runChmod(mode: string, path: string): void {
+    execFileSync("bash", ["-c", `source '${SCRIPT}'; chmod_nofollow ${mode} '${path}'`], {
+      stdio: ["ignore", "pipe", "pipe"],
+      encoding: "utf8",
+    });
+  }
+
+  it("sets the mode of a regular file and of a directory", () => {
+    const file = join(root, "f");
+    const dir = join(root, "d");
+    writeFileSync(file, "x\n");
+    mkdirSync(dir);
+    chmodSync(file, 0o644);
+    chmodSync(dir, 0o755);
+
+    runChmod("0600", file);
+    runChmod("0700", dir);
+
+    expect(statSync(file).mode & 0o777).toBe(0o600);
+    expect(statSync(dir).mode & 0o777).toBe(0o700);
+  });
+
+  it("leaves the target of a symlink alone", () => {
+    const outside = join(root, "outside-target");
+    writeFileSync(outside, "x\n");
+    chmodSync(outside, 0o644);
+    const link = join(root, "link");
+    symlinkSync(outside, link);
+
+    runChmod("0600", link);
+
+    expect(statSync(outside).mode & 0o777).toBe(0o644);
+  });
+
+  it("is what the repairs use, never the chmod on PATH", () => {
+    writeFileSync(join(stateDir, "openclaw.json"), "{}\n");
+    chmodSync(join(stateDir, "openclaw.json"), 0o666);
+    writeFileSync(secretsFile, "{}\n");
+    chmodSync(secretsFile, 0o644);
+    mkdirSync(join(stateDir, "credentials"));
+    writeFileSync(join(stateDir, "credentials", "relay.secret"), "");
+    chmodSync(join(stateDir, "credentials", "relay.secret"), 0o644);
+    const chmodCalls = recordChmod();
+    const env = {
+      ...process.env,
+      PATH: `${binDir}${delimiter}${process.env.PATH ?? ""}`,
+      OPENCLAW_STATE_DIR: stateDir,
+      SECRETS_FILE: secretsFile,
+    };
+
+    execFileSync(
+      "bash",
+      ["-c", `source '${SCRIPT}'; fix_config_permissions; restore_credentials_privacy`],
+      { env, stdio: ["ignore", "pipe", "pipe"], encoding: "utf8" }
+    );
+
+    expect(statSync(join(stateDir, "openclaw.json")).mode & 0o777).toBe(0o600);
+    expect(statSync(secretsFile).mode & 0o777).toBe(0o600);
+    expect(statSync(join(stateDir, "credentials", "relay.secret")).mode & 0o777).toBe(0o600);
+    expect(chmodCalls()).toBe("");
+  });
+});
+
+describe("start-openclaw.sh ensure_secrets_root_owned", () => {
+  const START_SCRIPT = resolve(REPO_ROOT, "config/start-openclaw.sh");
+
+  function runEnsure(): string {
+    return execFileSync(
+      "bash",
+      [
+        "-c",
+        `source '${SCRIPT}'; eval "$(sed -n '/^ensure_secrets_root_owned() {/,/^}/p' '${START_SCRIPT}')"; ensure_secrets_root_owned`,
+      ],
+      {
+        env: {
+          ...process.env,
+          PATH: `${binDir}${delimiter}${process.env.PATH ?? ""}`,
+          SECRETS_FILE: secretsFile,
+        },
+        stdio: ["ignore", "pipe", "pipe"],
+        encoding: "utf8",
+      }
+    );
+  }
+
+  it("chowns a real secrets file to root and closes its mode", () => {
+    writeFileSync(secretsFile, "{}\n");
+    chmodSync(secretsFile, 0o644);
+
+    runEnsure();
+
+    expect(chownedPaths()).toContain(secretsFile);
+    expect(statSync(secretsFile).mode & 0o777).toBe(0o600);
+  });
+
+  // /openclaw-secrets is owned by uid 999, so a symlink there is attacker-chosen
+  // and `chown`/`chmod` on it would act on its target in the OpenClaw container.
+  it("leaves a symlink at the secrets path alone and says so", () => {
+    const outside = join(root, "outside-target");
+    writeFileSync(outside, "x\n");
+    chmodSync(outside, 0o644);
+    symlinkSync(outside, secretsFile);
+
+    const out = runEnsure();
+
+    expect(chownedPaths()).toEqual([]);
+    expect(statSync(outside).mode & 0o777).toBe(0o644);
+    expect(out).toContain("symlink");
+  });
+
+  // The check above is stale by the time chown and chmod run: uid 999 owns the
+  // directory and can swap the file for a symlink in between. The stub chown
+  // does exactly that, mid-call.
+  it("does not touch a symlink's target when the file is swapped after the check", () => {
+    const outside = join(root, "outside-target");
+    writeFileSync(outside, "x\n");
+    chmodSync(outside, 0o644);
+    writeFileSync(secretsFile, "{}\n");
+    chmodSync(secretsFile, 0o644);
+    writeFileSync(
+      join(binDir, "chown"),
+      `#!/bin/bash\nrm -f '${secretsFile}'\nln -s '${outside}' '${secretsFile}'\n`
+    );
+    chmodSync(join(binDir, "chown"), 0o755);
+
+    runEnsure();
+
+    expect(statSync(outside).mode & 0o777).toBe(0o644);
+  });
+
+  // The helper is perl, and every call is `2>/dev/null || true`: without perl
+  // the secrets file would keep whatever mode it has, silently.
+  it("start-openclaw.sh stops at boot when perl is missing", () => {
+    const emptyBin = join(root, "empty-bin");
+    mkdirSync(emptyBin);
+
+    let stderr = "";
+    try {
+      execFileSync("/bin/bash", [START_SCRIPT], {
+        env: { PATH: emptyBin, NODE_ENV: "test" },
+        stdio: ["ignore", "pipe", "pipe"],
+        encoding: "utf8",
+      });
+    } catch (err) {
+      stderr = String((err as { stderr?: string }).stderr);
+      expect((err as { status?: number }).status).toBe(1);
+    }
+
+    expect(stderr).toContain("perl missing");
+  });
+
+  it("chowns without following a symlink", () => {
+    writeFileSync(secretsFile, "{}\n");
+
+    runEnsure();
+
+    expect(readFileSync(chownLog, "utf8")).toContain("-h root:root");
   });
 });
 

@@ -1,6 +1,14 @@
 #!/bin/bash
 set -e
 
+# secrets.json and openclaw.json are moded with perl (chmod_nofollow in
+# fix-config-permissions.sh), and every call is `2>/dev/null || true`. Without
+# perl the modes would silently stay as they are, so refuse to start.
+command -v perl >/dev/null 2>&1 || {
+    echo "[start-openclaw] perl missing, cannot set file modes safely" >&2
+    exit 1
+}
+
 echo "OpenClaw Gateway starting..."
 
 # Path to the secrets file Pinchy writes via writeSecretsFile().
@@ -38,6 +46,12 @@ ensure_secrets_root_owned() {
         echo "[secrets-fix] $SECRETS_FILE does not exist, skipping"
         return 0
     fi
+    # /openclaw-secrets is owned by uid 999, so a symlink here is not ours and
+    # chown/chmod would act on its target in this container.
+    if [ -L "$SECRETS_FILE" ]; then
+        echo "[secrets-fix] $SECRETS_FILE is a symlink, skipping"
+        return 0
+    fi
     local before
     before=$(stat -c "%U:%G %a" "$SECRETS_FILE" 2>/dev/null || echo "stat-failed")
     # Fix BOTH ownership and mode. Ownership: OpenClaw's resolver requires
@@ -48,8 +62,11 @@ ensure_secrets_root_owned() {
     # in CI the resulting file ends up 0644 anyway (likely Node honoring
     # the host umask over the explicit mode option for non-newly-created
     # paths after rename). chmod 0600 here defensively.
-    chown root:root "$SECRETS_FILE" 2>/dev/null || true
-    chmod 0600 "$SECRETS_FILE" 2>/dev/null || true
+    # -h and an O_NOFOLLOW fchmod (chmod_nofollow, from fix-config-permissions.sh):
+    # the [ -L ] check above is stale by now, and uid 999 can swap the file for
+    # a symlink in between.
+    chown -h root:root "$SECRETS_FILE" 2>/dev/null || true
+    chmod_nofollow 0600 "$SECRETS_FILE" 2>/dev/null || true
     local after
     after=$(stat -c "%U:%G %a" "$SECRETS_FILE" 2>/dev/null || echo "stat-failed")
     echo "[secrets-fix] $SECRETS_FILE: $before -> $after"

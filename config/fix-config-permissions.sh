@@ -13,6 +13,20 @@
 # internal reload. (Up to v0.10 that was a 50 ms tick; several comments below
 # still explain a gate by what it cost at that rate.)
 #
+# Every chown here is `find … ! -type l … -execdir chown -h … {}`. The find only
+# checks; chown acts afterwards and resolves its argument again, and uid 999 in
+# the Pinchy container can swap a name for a symlink in between (and can
+# retrigger a pass by touching the watched config). `-h` makes chown act on the
+# link itself, and `-execdir` runs it inside the directory on a bare ./name, so
+# there is no parent path to swap either.
+#
+# chmod is the same problem with no `-h` to reach for: coreutils has no
+# no-follow chmod. Every mode repair therefore goes through CHMOD_NOFOLLOW_PL,
+# which opens each path with O_NOFOLLOW and fchmods the descriptor (a name that
+# has become a symlink is skipped; O_NONBLOCK and an `-f`/`-d` check keep a
+# FIFO swapped in after find's check from blocking the open or being chmodded), run as `-execdir perl -e … MODE {} +` so it
+# gets bare names too. perl-base is Essential in Debian, so node:24-slim has it.
+#
 # Paths and the target uid are env-overridable so the unit test can drive the
 # real function against temp dirs; production uses the defaults.
 
@@ -23,6 +37,13 @@ PINCHY_UID="${PINCHY_UID:-999}"
 PINCHY_GID="${PINCHY_GID:-999}"
 # OpenClaw runs as root; overridable only so the test can stand in for root.
 OPENCLAW_UID="${OPENCLAW_UID:-0}"
+
+# chmod MODE PATH... that never follows a symlink. One process for any number of
+# paths, which matters at the watcher's 50 ms tick.
+CHMOD_NOFOLLOW_PL='use Fcntl; my $a = shift; for my $p (@ARGV) { sysopen(my $f, $p, O_RDONLY | O_NOFOLLOW | O_NONBLOCK) or next; -f $f || -d $f or next; my $m = $a eq "go-rwx" ? (stat $f)[2] & 07700 : oct($a); chmod($m, $f); close $f }'
+chmod_nofollow() {
+    perl -e "$CHMOD_NOFOLLOW_PL" "$@"
+}
 
 fix_config_permissions() {
     # Gated like the `-not -perm` repairs below, for a stronger reason than
@@ -41,9 +62,9 @@ fix_config_permissions() {
     # gateway token writable by every uid sharing the volume (OpenClaw's own
     # `security audit` reports that as fs.config.perms_writable).
     find "$OPENCLAW_STATE_DIR/openclaw.json" -maxdepth 0 -type f ! -uid "$PINCHY_UID" \
-        -exec chown "$PINCHY_UID:$PINCHY_GID" {} \; 2>/dev/null || true
+        -execdir chown -h "$PINCHY_UID:$PINCHY_GID" {} \; 2>/dev/null || true
     find "$OPENCLAW_STATE_DIR/openclaw.json" -maxdepth 0 -type f -not -perm 0600 \
-        -exec chmod 0600 {} \; 2>/dev/null || true
+        -execdir perl -e "$CHMOD_NOFOLLOW_PL" 0600 {} + 2>/dev/null || true
     # Re-take ownership of secrets.json. Pinchy writes it as uid 999 (the
     # pinchy user inside its container); OpenClaw's secret-resolver requires
     # owner == process uid (root) and refuses to reload otherwise. The
@@ -61,9 +82,9 @@ fix_config_permissions() {
     # to a watcher. Nothing in OpenClaw 2026.9 watches the secrets file; the
     # watcher here does.
     find "$SECRETS_FILE" -maxdepth 0 -type f ! -uid "$OPENCLAW_UID" \
-        -exec chown root:root {} \; 2>/dev/null || true
+        -execdir chown -h root:root {} \; 2>/dev/null || true
     find "$SECRETS_FILE" -maxdepth 0 -type f -not -perm 0600 \
-        -exec chmod 0600 {} \; 2>/dev/null || true
+        -execdir perl -e "$CHMOD_NOFOLLOW_PL" 0600 {} + 2>/dev/null || true
 
     # agents/<id>/agent has to be pinchy-OWNED — the whole of issue #934. Up to
     # OpenClaw 2026.7 Pinchy (uid 999) wrote each agent's auth-profiles.json
@@ -101,9 +122,9 @@ fix_config_permissions() {
     # -maxdepth 1 covers the agents/ root (so new agent dirs can be created) and
     # agents/<id>; the second find covers exactly agents/<id>/agent.
     find "$OPENCLAW_STATE_DIR/agents" -maxdepth 1 -type d ! -uid "$PINCHY_UID" \
-        -exec chown "$PINCHY_UID:$PINCHY_GID" {} \; 2>/dev/null || true
+        -execdir chown -h "$PINCHY_UID:$PINCHY_GID" {} \; 2>/dev/null || true
     find "$OPENCLAW_STATE_DIR/agents" -mindepth 2 -maxdepth 2 -type d -name agent ! -uid "$PINCHY_UID" \
-        -exec chown "$PINCHY_UID:$PINCHY_GID" {} \; 2>/dev/null || true
+        -execdir chown -h "$PINCHY_UID:$PINCHY_GID" {} \; 2>/dev/null || true
 
     # The same trap, one directory over: workspaces/<id>/ holds the bootstrap
     # files (AGENTS.md, SOUL.md, TOOLS.md, IDENTITY.md, USER.md, HEARTBEAT.md)
@@ -144,12 +165,12 @@ fix_config_permissions() {
     # do it, so a root-owned workspaces/ breaks every agent that does not exist
     # yet, not just the saves of the ones that do.
     find "$OPENCLAW_STATE_DIR/workspaces" -maxdepth 1 -type d ! -uid "$PINCHY_UID" \
-        -exec chown "$PINCHY_UID:$PINCHY_GID" {} \; 2>/dev/null || true
+        -execdir chown -h "$PINCHY_UID:$PINCHY_GID" {} \; 2>/dev/null || true
     find "$OPENCLAW_STATE_DIR/workspaces" -mindepth 2 -maxdepth 2 -type f \
         \( -name "AGENTS.md" -o -name "SOUL.md" -o -name "TOOLS.md" \
         -o -name "IDENTITY.md" -o -name "USER.md" -o -name "HEARTBEAT.md" \) \
         ! -uid "$PINCHY_UID" \
-        -exec chown "$PINCHY_UID:$PINCHY_GID" {} \; 2>/dev/null || true
+        -execdir chown -h "$PINCHY_UID:$PINCHY_GID" {} \; 2>/dev/null || true
 
     # No mode repair under agents/ — on purpose. Up to OpenClaw 2026.8 this
     # tick opened agents/<id> and agents/<id>/sessions to 0755 and
@@ -201,9 +222,9 @@ remove_retired_auth_profiles() {
 restore_credentials_privacy() {
     local dir="$OPENCLAW_STATE_DIR/credentials"
     [ -d "$dir" ] || return 0
-    find "$dir" ! -uid "$OPENCLAW_UID" -exec chown root:root {} \; 2>/dev/null || true
-    find "$dir" -type d -not -perm 0700 -exec chmod 0700 {} \; 2>/dev/null || true
-    find "$dir" -type f -not -perm 0600 -exec chmod 0600 {} \; 2>/dev/null || true
+    find "$dir" ! -type l ! -uid "$OPENCLAW_UID" -execdir chown -h root:root {} \; 2>/dev/null || true
+    find "$dir" -type d -not -perm 0700 -execdir perl -e "$CHMOD_NOFOLLOW_PL" 0700 {} + 2>/dev/null || true
+    find "$dir" -type f -not -perm 0600 -execdir perl -e "$CHMOD_NOFOLLOW_PL" 0600 {} + 2>/dev/null || true
 }
 
 # OpenClaw 2026.9 keeps its gateway lock directory in the state dir
@@ -215,7 +236,7 @@ restore_credentials_privacy() {
 # back before each gateway start. Gated on the uid like every other chown here.
 restore_gateway_lock_ownership() {
     [ -d "$OPENCLAW_STATE_DIR/tmp" ] || return 0
-    find "$OPENCLAW_STATE_DIR/tmp" ! -uid 0 -exec chown root:root {} \; 2>/dev/null || true
+    find "$OPENCLAW_STATE_DIR/tmp" ! -type l ! -uid 0 -execdir chown -h root:root {} \; 2>/dev/null || true
 }
 
 # OpenClaw 2026.12 decides whether the holder of a gateway lock is gone from the
@@ -276,7 +297,7 @@ restore_openclaw_ownership() {
         -o -path "$OPENCLAW_STATE_DIR/extensions" -o -path "$OPENCLAW_STATE_DIR/openclaw.json*" \
         -o -path "$OPENCLAW_STATE_DIR/pinchy-*" \
         -o -path "$OPENCLAW_STATE_DIR/.secret-ref-migrated-v1" \) -prune -o \
-        ! -type l ! -uid "$OPENCLAW_UID" -exec chown root:root {} \; 2>/dev/null || true
+        ! -type l ! -uid "$OPENCLAW_UID" -execdir chown -h root:root {} \; 2>/dev/null || true
 }
 
 # ---------------------------------------------------------------------------
