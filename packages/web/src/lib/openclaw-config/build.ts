@@ -120,7 +120,11 @@ import { aggregateEmailPermissionsByAgent, buildEmailAgentConfigs } from "./emai
 import { personalAgentsByOwner, telegramDirectTarget } from "@/lib/telegram-routing";
 import { isMcpEnabled } from "@/lib/feature-flags";
 import { buildNativeMcp, type NativeMcpConnectionInput } from "./native-mcp";
-import type { McpIntegrationData, McpTool } from "@/lib/integrations/types";
+import {
+  LEGACY_SSE_UNSUPPORTED_MESSAGE,
+  type McpIntegrationData,
+  type McpTool,
+} from "@/lib/integrations/types";
 
 /**
  * Plugins that register a conversation hook, and so get
@@ -261,6 +265,10 @@ export function rewriteOllamaHostForOpenClaw(rawUrl: string): string {
  * safe 32k that the most common Ollama models (qwen2.5:7b, llama3:8b, ...)
  * comfortably support.
  */
+// Legacy sse connections already warned about, so a regenerate that revisits
+// one per grant row (and every later regenerate) logs it once per process.
+const warnedLegacySseConnections = new Set<string>();
+
 const OLLAMA_LOCAL_DEFAULT_CONTEXT_WINDOW = 32_768;
 
 /**
@@ -1433,6 +1441,17 @@ async function regenerateOpenClawConfigOnce(options: RegenerateOptions): Promise
       if (perm.model !== "mcp") continue;
       if (conn.type !== "mcp" || conn.status !== "active") continue;
 
+      // Fail closed for a legacy sse row (only creatable through the API
+      // before it dropped the transport): the proxy cannot carry it, so no
+      // server entry, tools.allow names or skill. The row itself is kept.
+      if ((conn.data as McpIntegrationData | null)?.transport === "sse") {
+        if (!warnedLegacySseConnections.has(conn.id)) {
+          warnedLegacySseConnections.add(conn.id);
+          console.warn(`MCP connection ${conn.id} skipped: ${LEGACY_SSE_UNSUPPORTED_MESSAGE}`);
+        }
+        continue;
+      }
+
       mcpConnectionsById.set(conn.id, conn);
 
       // DRIFT FILTER: a grant only survives into tools.allow if the tool is
@@ -1465,7 +1484,7 @@ async function regenerateOpenClawConfigOnce(options: RegenerateOptions): Promise
       const data = (conn.data ?? {}) as McpIntegrationData;
       nativeInputs.push({
         id: connId,
-        transport: data.transport ?? "http",
+        transport: "http",
         agentTools,
       });
     }

@@ -357,6 +357,20 @@ describe("POST /api/integrations (type=mcp)", () => {
     expect(mockInsertValues).not.toHaveBeenCalled();
   });
 
+  it("rejects the legacy sse transport with 400, before calling discovery", async () => {
+    const { POST } = await import("@/app/api/integrations/route");
+
+    const request = makeRequest("/api/integrations", {
+      method: "POST",
+      body: JSON.stringify({ ...validMcpBody, transport: "sse" }),
+    });
+    const response = await POST(request, routeContext());
+
+    expect(response.status).toBe(400);
+    expect(mockListMcpTools).not.toHaveBeenCalled();
+    expect(mockInsertValues).not.toHaveBeenCalled();
+  });
+
   it("rejects unknown preset with 400", async () => {
     const { POST } = await import("@/app/api/integrations/route");
 

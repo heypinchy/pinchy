@@ -20,7 +20,7 @@ export type McpPreset = {
   id: McpPresetId;
   displayName: string;
   defaultUrl?: string;
-  defaultTransport: "http" | "sse";
+  defaultTransport: "http";
 
   // ── Setup guidance ────────────────────────────────────────────────────────
   // Structured so the connect dialog can render with hierarchy instead of a

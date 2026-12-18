@@ -23,10 +23,13 @@ When the flag is off, the MCP preset tiles don't appear in **Add Integration**, 
 
 ## Supported transports
 
-| Transport | Description                                                                     | When to use                         |
-| --------- | ------------------------------------------------------------------------------- | ----------------------------------- |
-| **HTTP**  | Streamable HTTP — the standard MCP transport                                    | Most MCP servers — the default      |
-| **SSE**   | Server-Sent Events — a persistent connection where the server streams responses | Servers that explicitly require SSE |
+| Transport | Description                                  | When to use                      |
+| --------- | -------------------------------------------- | -------------------------------- |
+| **HTTP**  | Streamable HTTP — the standard MCP transport | Every MCP server Pinchy supports |
+
+Legacy HTTP+SSE servers (the transport the MCP spec deprecated in 2025-03-26) are not supported. Agents reach MCP servers through Pinchy's credential proxy, and a legacy SSE client has to POST to an endpoint the server announces mid-stream — the proxy can't carry that. Pinchy refuses `transport: "sse"` when you create a connection.
+
+If you created a connection with `transport: "sse"` through the API before this changed, Pinchy keeps the row but gives no agent access to it: nothing is added to `openclaw.json` for it, and **Test connection** marks it as failed with the reason. Reconnect the server over Streamable HTTP (most servers that offered SSE also serve it at a sibling `/mcp` URL), then delete the old connection.
 
 OAuth-authenticated and stdio-based MCP servers are not supported in this phase.
 
@@ -34,16 +37,16 @@ OAuth-authenticated and stdio-based MCP servers are not supported in this phase.
 
 Presets pre-fill the server URL and transport for known providers and show provider-specific token setup guidance in the connect dialog. They're a UI convenience only — every MCP connection, named preset or custom, uses the same data model and the same security boundary underneath.
 
-| Preset ID    | Provider          | Default URL                                     | Transport                  |
-| ------------ | ----------------- | ----------------------------------------------- | -------------------------- |
-| `github`     | GitHub            | `https://api.githubcopilot.com/mcp/`            | HTTP                       |
-| `linear`     | Linear            | `https://mcp.linear.app/mcp`                    | HTTP                       |
-| `atlassian`  | Atlassian         | `https://mcp.atlassian.com/v1/mcp`              | HTTP                       |
-| `stripe`     | Stripe            | `https://mcp.stripe.com`                        | HTTP                       |
-| `cloudflare` | Cloudflare        | `https://mcp.cloudflare.com/mcp?codemode=false` | HTTP                       |
-| `intercom`   | Intercom          | `https://mcp.intercom.com/mcp`                  | HTTP                       |
-| `highlevel`  | HighLevel         | `https://services.leadconnectorhq.com/mcp/`     | HTTP                       |
-| `generic`    | Custom MCP server | _(none — you supply the URL)_                   | HTTP (SSE also selectable) |
+| Preset ID    | Provider          | Default URL                                     | Transport |
+| ------------ | ----------------- | ----------------------------------------------- | --------- |
+| `github`     | GitHub            | `https://api.githubcopilot.com/mcp/`            | HTTP      |
+| `linear`     | Linear            | `https://mcp.linear.app/mcp`                    | HTTP      |
+| `atlassian`  | Atlassian         | `https://mcp.atlassian.com/v1/mcp`              | HTTP      |
+| `stripe`     | Stripe            | `https://mcp.stripe.com`                        | HTTP      |
+| `cloudflare` | Cloudflare        | `https://mcp.cloudflare.com/mcp?codemode=false` | HTTP      |
+| `intercom`   | Intercom          | `https://mcp.intercom.com/mcp`                  | HTTP      |
+| `highlevel`  | HighLevel         | `https://services.leadconnectorhq.com/mcp/`     | HTTP      |
+| `generic`    | Custom MCP server | _(none — you supply the URL)_                   | HTTP      |
 
 <Aside type="caution">
   `notion` and `gitlab` are deliberately not supported presets — their hosted
@@ -66,7 +69,7 @@ type McpIntegrationData = {
     | "intercom"
     | "highlevel"
     | "generic";
-  transport: "http" | "sse";
+  transport: "http";
   url: string;
   tools: McpTool[];
   lastSyncAt: string; // ISO 8601

@@ -233,6 +233,34 @@ describe("MCP config generation (native + proxy)", () => {
     vi.unstubAllEnvs();
   });
 
+  it("fails closed for a legacy sse connection: no server, no tools.allow, no skill, one warning", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const agent = makeAgent({ id: "agent-xyz" });
+    const sseConn = makeMcpConnection({ id: "conn-sse", transport: "sse" });
+    const httpConn = makeMcpConnection({ id: "conn-http" });
+    mockDb(
+      [agent],
+      [
+        makeMcpPermRow("agent-xyz", "create_issue", sseConn),
+        makeMcpPermRow("agent-xyz", "list_repos", sseConn),
+        makeMcpPermRow("agent-xyz", "create_issue", httpConn),
+      ]
+    );
+    mockedReadFileSync.mockReturnValue(JSON.stringify(gatewayConfig));
+
+    await regenerateOpenClawConfig();
+
+    const out = getWrittenConfigString();
+    const config = JSON.parse(out);
+    expect(config.mcp?.servers?.[mcpServerKey("conn-sse")]).toBeUndefined();
+    expect(config.mcp?.servers?.[mcpServerKey("conn-http")]).toBeDefined();
+    expect(out).not.toContain(mcpServerKey("conn-sse") + "__");
+    const sseWarnings = warn.mock.calls.filter((c) => String(c[0]).includes("conn-sse"));
+    expect(sseWarnings).toHaveLength(1);
+    expect(String(sseWarnings[0][0])).toMatch(/legacy HTTP\+SSE/);
+    warn.mockRestore();
+  });
+
   it("emits mcp.servers pointing at the Pinchy proxy + per-agent tools.allow", async () => {
     const agent = makeAgent({ id: "agent-xyz" });
     const conn = makeMcpConnection({ id: "conn-abc" });
