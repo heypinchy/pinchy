@@ -225,37 +225,54 @@ describe("POST /api/internal/usage/record", () => {
     }
   });
 
-  it("counts unauthorized (401) requests toward the rate limit to block brute-force token guessing", async () => {
-    // Without this, an attacker could guess gateway tokens at line rate.
-    // The rate limit must apply BEFORE the token check.
-    vi.mocked(validateGatewayToken).mockReturnValue(false);
+  describe("authentication comes before the rate limit", () => {
+    // /api/internal/* is reachable by anyone who can reach the Pinchy port. If
+    // unauthenticated calls took slots from the shared window, a flood would
+    // make pinchy-files' (never retried) usage reports 429 and lose the rows
+    // that budgets are computed from.
     const RATE_LIMIT_MAX = 300;
+    const body = {
+      agentId: "agent-1",
+      agentName: "Smithers",
+      userId: "system",
+      sessionKey: "plugin:pinchy-files",
+      inputTokens: 1,
+      outputTokens: 1,
+    };
 
-    for (let i = 0; i < RATE_LIMIT_MAX; i++) {
-      const res = await POST(
-        makeRequest({
-          agentId: "agent-1",
-          agentName: "Smithers",
-          userId: "system",
-          sessionKey: "plugin:pinchy-files",
-          inputTokens: 1,
-          outputTokens: 1,
-        })
-      );
-      expect(res.status).toBe(401);
-    }
+    it("answers an unauthenticated request with 401, however many came before it", async () => {
+      vi.mocked(validateGatewayToken).mockReturnValue(false);
 
-    const res = await POST(
-      makeRequest({
-        agentId: "agent-1",
-        agentName: "Smithers",
-        userId: "system",
-        sessionKey: "plugin:pinchy-files",
-        inputTokens: 1,
-        outputTokens: 1,
-      })
-    );
-    expect(res.status).toBe(429);
+      for (let i = 0; i < RATE_LIMIT_MAX + 50; i++) {
+        const res = await POST(makeRequest(body));
+        expect(res.status).toBe(401);
+      }
+      expect(mockInsert).not.toHaveBeenCalled();
+    });
+
+    it("does not let an unauthenticated flood starve a later authenticated request", async () => {
+      vi.mocked(validateGatewayToken).mockReturnValue(false);
+      for (let i = 0; i < RATE_LIMIT_MAX + 50; i++) {
+        await POST(makeRequest(body));
+      }
+
+      vi.mocked(validateGatewayToken).mockReturnValue(true);
+      const res = await POST(makeRequest(body));
+
+      expect(res.status).toBe(200);
+      expect(mockInsert).toHaveBeenCalledTimes(1);
+    });
+
+    it("still answers an authenticated request beyond the limit with 429", async () => {
+      for (let i = 0; i < RATE_LIMIT_MAX; i++) {
+        expect((await POST(makeRequest(body))).status).toBe(200);
+      }
+
+      const res = await POST(makeRequest(body));
+
+      expect(res.status).toBe(429);
+      expect(mockInsert).toHaveBeenCalledTimes(RATE_LIMIT_MAX);
+    });
   });
 
   it("allows model to be omitted", async () => {
