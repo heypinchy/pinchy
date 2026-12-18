@@ -107,6 +107,16 @@ const NO_PRICING_HINT = "No pricing data available for this model";
 
 function FormattedCost({ value }: { value: number | null }) {
   if (value === null) return <span title={NO_PRICING_HINT}>{"\u2014"}</span>;
+  // A real cost under half a cent would round to "$0.00", which reads as free.
+  if (value > 0 && value < 0.005) {
+    // numeric(10,6) in usage_records: six decimals is the stored precision.
+    const exact = `$${String(Number(value.toFixed(6)))}`;
+    return (
+      <span title={exact} aria-label={`less than one cent, ${exact}`}>
+        {"<$0.01"}
+      </span>
+    );
+  }
   return <>{`$${value.toFixed(2)}`}</>;
 }
 

@@ -4,6 +4,8 @@
  */
 
 export function formatUsd(amount: number): string {
+  // A real amount under half a cent would round to "$0.00", which reads as free.
+  if (amount > 0 && amount < 0.005) return "<$0.01";
   return amount.toLocaleString("en-US", {
     style: "currency",
     currency: "USD",
