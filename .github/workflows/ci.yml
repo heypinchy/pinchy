@@ -3275,7 +3275,21 @@ jobs:
           done
 
       - name: Pull test model
-        run: ollama pull qwen2.5:0.5b
+        # Retry the pull for the same reason as the install: the registry
+        # download is sometimes cut short and ollama rejects the blob with
+        # "digest mismatch, file must be downloaded again" (run 50295940829).
+        # A rerun of the pull fetches it again; a model that really is gone
+        # still fails after the third try.
+        run: |
+          for attempt in 1 2 3; do
+            if ollama pull qwen2.5:0.5b; then
+              exit 0
+            fi
+            echo "Model pull attempt ${attempt} failed; retrying in 10s..."
+            sleep 10
+          done
+          echo "::error::Model pull failed after 3 attempts"
+          exit 1
 
       - name: Run Ollama integration tests
         run: pnpm --filter @pinchy/web exec vitest run src/__tests__/integration/ollama-provider.test.ts
