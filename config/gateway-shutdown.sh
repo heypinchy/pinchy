@@ -16,14 +16,27 @@ GATEWAY_PROCESS_PATTERN="${GATEWAY_PROCESS_PATTERN:-openclaw gateway}"
 # Whether any process other than this shell matches the pattern: -f matches the
 # full command line, and a shell started as `bash -c '... <pattern> ...'` carries
 # the pattern itself, so counting it would make the wait below never end.
+gateway_pids() {
+    pgrep -f "$GATEWAY_PROCESS_PATTERN" 2>/dev/null | grep -vx "$$"
+}
+
 gateway_running() {
-    pgrep -f "$GATEWAY_PROCESS_PATTERN" 2>/dev/null | grep -vqx "$$"
+    gateway_pids | grep -q .
+}
+
+# Signals the same processes gateway_running sees, never this shell: a pkill -f
+# would also hit a watchdog whose own command line carries the pattern.
+signal_gateway() {
+    local pid
+    for pid in $(gateway_pids); do
+        kill "-$1" "$pid" 2>/dev/null || true
+    done
 }
 
 stop_gateway_and_exit() {
     trap '' TERM INT
     echo "Stopping OpenClaw Gateway..."
-    pkill -TERM -f "$GATEWAY_PROCESS_PATTERN" 2>/dev/null || true
+    signal_gateway TERM
     # Docker's stop timeout bounds this wait.
     while gateway_running; do
         sleep 0.2
@@ -39,12 +52,12 @@ GATEWAY_STOP_TIMEOUT="${GATEWAY_STOP_TIMEOUT:-20}"
 # from outside, hence the KILL; the 0.2 s ticks are counted in fifths of a second.
 stop_gateway() {
     echo "Stopping the stuck OpenClaw Gateway before starting a new one..."
-    pkill -TERM -f "$GATEWAY_PROCESS_PATTERN" 2>/dev/null || true
+    signal_gateway TERM
     local waited=0 limit
     limit=$(awk -v t="$GATEWAY_STOP_TIMEOUT" 'BEGIN { printf "%d", t * 5 }')
     while gateway_running; do
         if [ "$waited" -ge "$limit" ]; then
-            pkill -KILL -f "$GATEWAY_PROCESS_PATTERN" 2>/dev/null || true
+            signal_gateway KILL
             waited=0
         fi
         interruptible_sleep 0.2
@@ -97,7 +110,7 @@ gateway_port_open() {
 }
 
 wait_until_gateway_needs_restart() {
-    local ticks=0 missing=0 port_seen=0 started=$SECONDS
+    local ticks=0 missing=0 port_seen=0 grace_reported=0 started=$SECONDS
     while true; do
         interruptible_sleep "$GATEWAY_WATCH_TICK"
 
@@ -114,6 +127,12 @@ wait_until_gateway_needs_restart() {
         # between two of the periodic checks must still count as served.
         if [ "$port_seen" -eq 0 ] && gateway_port_open; then
             port_seen=1
+        fi
+
+        if [ "$port_seen" -eq 0 ] && [ "$grace_reported" -eq 0 ] \
+            && [ $((SECONDS - started)) -ge "$GATEWAY_STARTUP_GRACE" ]; then
+            grace_reported=1
+            echo "OpenClaw Gateway never opened port ${GATEWAY_PORT} within ${GATEWAY_STARTUP_GRACE}s of starting."
         fi
 
         ticks=$((ticks + 1))

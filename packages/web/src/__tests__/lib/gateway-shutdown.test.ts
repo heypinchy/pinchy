@@ -77,10 +77,17 @@ describe("gateway-shutdown.sh — wait_until_gateway_needs_restart", () => {
     );
   });
 
-  const startFakeGateway = async (): Promise<{ gateway: string; process: ChildProcess }> => {
+  const startFakeGateway = async ({ ignoreTerm = false }: { ignoreTerm?: boolean } = {}): Promise<{
+    gateway: string;
+    process: ChildProcess;
+  }> => {
     const gateway = join(root, "fake-gateway");
     const ready = join(root, "gateway-ready");
-    writeFileSync(gateway, `#!/bin/bash\ntouch '${ready}'\nwhile true; do sleep 0.1; done\n`);
+    const trap = ignoreTerm ? "trap '' TERM\n" : "";
+    writeFileSync(
+      gateway,
+      `#!/bin/bash\n${trap}touch '${ready}'\nwhile true; do sleep 0.1; done\n`
+    );
     chmodSync(gateway, 0o755);
     const process = spawn(gateway, [], { stdio: "ignore" });
     children.push(process);
@@ -95,6 +102,11 @@ describe("gateway-shutdown.sh — wait_until_gateway_needs_restart", () => {
     servers.push(server);
     return server;
   };
+
+  // Resolves once the watchdog has connected: from then on it has seen the port
+  // open, with no fixed sleep that a loaded runner could outlast.
+  const firstConnection = (server: Server) =>
+    new Promise<void>((done) => server.once("connection", () => done()));
 
   // A port that answers, or one that does not (bound once, then released).
   const listeningPort = async (): Promise<number> => {
@@ -112,13 +124,23 @@ describe("gateway-shutdown.sh — wait_until_gateway_needs_restart", () => {
 
   const runWatchdog = (gateway: string, env: Record<string, string>) => {
     const returned = join(root, "watchdog-returned");
+    // The trailing comment puts the pattern on the watchdog's own command line,
+    // as a shell started by `bash -c '... openclaw gateway ...'` carries it.
     const watchdog = spawn(
       "bash",
-      ["-c", `source '${SCRIPT}'; wait_until_gateway_needs_restart; touch '${returned}'`],
-      { env: { ...process.env, GATEWAY_PROCESS_PATTERN: gateway, ...env }, stdio: "ignore" }
+      [
+        "-c",
+        `source '${SCRIPT}'; wait_until_gateway_needs_restart; touch '${returned}' # ${gateway}`,
+      ],
+      {
+        env: { ...process.env, GATEWAY_PROCESS_PATTERN: gateway, ...env },
+        stdio: ["ignore", "pipe", "ignore"],
+      }
     );
+    let output = "";
+    watchdog.stdout?.on("data", (chunk) => (output += chunk));
     children.push(watchdog);
-    return { returned: () => existsSync(returned) };
+    return { returned: () => existsSync(returned), output: () => output };
   };
 
   it("returns within a few seconds of the gateway process ending, with the shipped defaults", async () => {
@@ -175,6 +197,7 @@ describe("gateway-shutdown.sh — wait_until_gateway_needs_restart", () => {
     const server = answeringServer();
     await new Promise<void>((done) => server.listen(0, "127.0.0.1", done));
     const { port } = server.address() as { port: number };
+    const connected = firstConnection(server);
     const watchdog = runWatchdog(gateway, {
       GATEWAY_PORT: String(port),
       GATEWAY_WATCH_TICK: "0.1",
@@ -182,7 +205,7 @@ describe("gateway-shutdown.sh — wait_until_gateway_needs_restart", () => {
       GATEWAY_PORT_RECHECK_DELAY: "0.3",
       GATEWAY_STARTUP_GRACE: "600",
     });
-    await new Promise((done) => setTimeout(done, 1000));
+    await connected;
     expect(watchdog.returned()).toBe(false);
 
     await new Promise<void>((done) => server.close(() => done()));
@@ -204,27 +227,54 @@ describe("gateway-shutdown.sh — wait_until_gateway_needs_restart", () => {
     });
     await expect.poll(watchdog.returned, { timeout: 8000, interval: 100 }).toBe(true);
     expect(fakeEnded).toBe(true);
+    // An operator must be able to tell this from a gateway that stopped serving.
+    expect(watchdog.output()).toMatch(/never opened port \d+ within 2s/);
+  }, 20_000);
+
+  // A gateway that ignores TERM would hold the state lock forever; the restart
+  // must not wait for it for ever.
+  it("kills a stuck gateway that ignores SIGTERM, then returns", async () => {
+    const { gateway, process: fake } = await startFakeGateway({ ignoreTerm: true });
+    const ended = new Promise<NodeJS.Signals | null>((done) =>
+      fake.on("exit", (_code, signal) => done(signal))
+    );
+    const watchdog = runWatchdog(gateway, {
+      GATEWAY_PORT: String(await closedPort()),
+      GATEWAY_WATCH_TICK: "0.1",
+      GATEWAY_PORT_CHECK_EVERY: "3",
+      GATEWAY_PORT_RECHECK_DELAY: "0.3",
+      GATEWAY_STARTUP_GRACE: "1",
+      GATEWAY_STOP_TIMEOUT: "0.4",
+    });
+    await expect.poll(watchdog.returned, { timeout: 10_000, interval: 100 }).toBe(true);
+    expect(await ended).toBe("SIGKILL");
   }, 20_000);
 
   // The reason the recheck exists: OpenClaw's own in-process restart closes the
   // port for a few seconds while the process stays up.
   it("does not return when the port is back by the recheck", async () => {
     const { gateway } = await startFakeGateway();
-    const free = await closedPort();
+    const server = answeringServer();
+    await new Promise<void>((done) => server.listen(0, "127.0.0.1", done));
+    const { port } = server.address() as { port: number };
+    const connected = firstConnection(server);
     const watchdog = runWatchdog(gateway, {
-      GATEWAY_PORT: String(free),
+      GATEWAY_PORT: String(port),
       GATEWAY_WATCH_TICK: "0.1",
       GATEWAY_PORT_CHECK_EVERY: "5",
-      GATEWAY_PORT_RECHECK_DELAY: "1.5",
+      GATEWAY_PORT_RECHECK_DELAY: "3",
     });
-    // First port check at ~0.5 s finds the port closed; it comes back at ~1 s.
-    await new Promise((done) => setTimeout(done, 1000));
-    const server = answeringServer();
-    await new Promise<void>((done) => server.listen(free, "127.0.0.1", done));
+    // Once the watchdog has seen the port open, the periodic check (every 0.5 s)
+    // may call a closed port stuck; the recheck then waits 3 s.
+    await connected;
+    await new Promise<void>((done) => server.close(() => done()));
+    await new Promise((done) => setTimeout(done, 1200));
+    const reopened = answeringServer();
+    await new Promise<void>((done) => reopened.listen(port, "127.0.0.1", done));
 
-    await new Promise((done) => setTimeout(done, 2500));
+    await new Promise((done) => setTimeout(done, 4500));
     expect(watchdog.returned()).toBe(false);
-  }, 15_000);
+  }, 20_000);
 });
 
 describe("gateway-shutdown.sh — wiring", () => {
@@ -248,6 +298,15 @@ describe("gateway-shutdown.sh — wiring", () => {
     const watchdog = helpers.slice(helpers.indexOf("wait_until_gateway_needs_restart()"));
     expect(watchdog).toContain("interruptible_sleep");
     expect(watchdog).not.toMatch(/^\s*sleep\b/m);
+  });
+
+  // A KILLed gateway cannot stop the detached llama-server it spawned; the next
+  // gateway would reuse that server, so the restart loop clears it first.
+  it("clears a leftover llama-server before the watchdog restarts the gateway", () => {
+    const loop = startScript.slice(startScript.lastIndexOf("while true; do"));
+    const cleanup = loop.indexOf("stop_leftover_llama_server");
+    expect(cleanup).toBeGreaterThan(-1);
+    expect(cleanup).toBeLessThan(loop.search(/^\s*openclaw gateway\b/m));
   });
 
   it("is copied into the OpenClaw image", () => {
