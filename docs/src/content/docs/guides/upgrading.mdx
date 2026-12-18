@@ -240,7 +240,7 @@ None.
 
 ### Upgrade notes
 
-This release changes a default in `docker-compose.yml` — the [OpenClaw container's memory limit](#the-openclaw-container-now-defaults-to-3-gb-of-memory) — so fetch the new file along with the version bump. Fetching the file replaces it: if you edited `docker-compose.yml` itself, move those changes into a `docker-compose.override.yml` first — see [Customizing your deployment](/guides/customizing-deployment/).
+This release changes a default in `docker-compose.yml` — the [OpenClaw container's memory limit](#the-openclaw-container-now-defaults-to-3-gb-of-memory) — and passes the new `PINCHY_MCP_ENABLED` flag through to Pinchy (see [MCP integrations](/guides/connect-mcp/#turning-it-on)), so fetch the new file along with the version bump. With the old file, setting that flag in `.env` does nothing. Fetching the file replaces it: if you edited `docker-compose.yml` itself, move those changes into a `docker-compose.override.yml` first — see [Customizing your deployment](/guides/customizing-deployment/).
 
 ```bash
 cd /opt/pinchy
@@ -250,6 +250,18 @@ docker compose pull && docker compose up -d && docker image prune -f
 ```
 
 If you keep local changes in a `docker-compose.override.yml`, they carry over as usual.
+
+#### New, and off until you turn it on
+
+Nothing here changes after the upgrade. Each needs a setting first:
+
+- **Connect MCP servers.** Agents can use the tools of an MCP server such as GitHub, Linear or Sentry, with every tool granted per agent. Set `PINCHY_MCP_ENABLED=1` in `.env`; see [MCP integrations](/guides/connect-mcp/).
+- **A second model when the provider refuses.** A chat request the provider declines can go once more to a stronger model. That second request is billed like any other. See [When the provider refuses](/guides/llm-providers/#when-the-provider-refuses).
+- **A default model for new agents.** Every agent you create from then on starts on the model you pick; existing agents keep theirs. See [Set a default model for new agents](/guides/llm-providers/#set-a-default-model-for-new-agents).
+
+#### Knowledge-base agents may search up to five times per question
+
+Before a knowledge-base agent says it can't find something, it now searches again with different wording, and in the archive once, up to five searches per question. Answers it used to miss are found this way, and a question with no answer costs a few more model calls than before. See [Honest when it doesn't know](/guides/create-knowledge-base-agent/#honest-when-it-doesnt-know).
 
 #### The OpenClaw container now defaults to 3 GB of memory
 
@@ -283,9 +295,9 @@ OpenClaw 2026.12 retries a model call that the provider turned down up to 15 tim
 
 #### Chats no longer disappear after 30 days without a message
 
-Up to this version, OpenClaw removed every chat nobody had written in for 30 days, along with the oldest chats past its session limit, and the chat list showed at most the 100 most recent sessions of the whole installation. To the user, the chat was gone. Pinchy now tells OpenClaw to keep every chat, and reads all of an agent's chats. Nothing to configure. The session an email workflow runs in for each email isn't a chat: Pinchy deletes it once the run is over, as OpenClaw's cleanup used to. Sessions of runs that finished before you upgrade are removed the same way shortly after Pinchy starts, after their token usage is recorded, and each agent gets an `inbox.sessions_retired` entry in the audit trail. A run that is still going keeps its session. A run the agent's budget stops runs again later in a new session, so its old one is removed too. This applies to the chats of users you deactivated as well: what they wrote with shared agents used to drop out after 30 days and now stays until you remove it. If your data-protection rules set a retention period, plan for that.
+Up to this version, OpenClaw removed every chat nobody had written in for 30 days, along with the oldest chats past its session limit, and the chat list showed at most the 100 most recent sessions of the whole installation. To the user, the chat was gone. Pinchy now tells OpenClaw to keep every chat, and reads all of an agent's chats. Nothing to configure. The session an email workflow runs in for each email isn't a chat: Pinchy deletes it once the run is over, as OpenClaw's cleanup used to. Sessions of runs that finished before you upgrade are removed the same way shortly after Pinchy starts, after their token usage is recorded, and each agent whose sessions were removed gets an `inbox.sessions_retired` entry in the audit trail. A run that is still going keeps its session. A run the agent's budget stops runs again later in a new session, so its old one is removed too. This applies to the chats of users you deactivated as well: what they wrote with shared agents used to drop out after 30 days and now stays until you remove it. If your data-protection rules set a retention period, plan for that.
 
-Chats OpenClaw archived this way come back on their own: when Pinchy connects to OpenClaw, it restores every user chat that OpenClaw's cleanup archived, and writes a `chat.sessions_restored` entry to the audit trail for each agent. A chat someone archived on purpose stays archived. Chats removed on Pinchy 0.11 or earlier for being idle were deleted rather than archived, and Pinchy can't bring those back. OpenClaw may still hold a copy on its volume, so if someone is missing such a chat, don't clean up that volume.
+Chats OpenClaw archived this way come back on their own: when Pinchy connects to OpenClaw, it restores every user chat that OpenClaw's cleanup archived, and writes a `chat.sessions_restored` entry to the audit trail for each agent whose chats it restored. A chat someone archived on purpose stays archived. Chats removed on Pinchy 0.11 or earlier for being idle were deleted rather than archived, and Pinchy can't bring those back. OpenClaw may still hold a copy on its volume, so if someone is missing such a chat, don't clean up that volume.
 
 #### Deleting the agent with the last Telegram bot unlinks everyone
 
