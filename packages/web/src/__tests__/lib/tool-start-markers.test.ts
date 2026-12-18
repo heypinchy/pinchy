@@ -57,6 +57,33 @@ describe("tool start markers", () => {
     expect(toolNamesStartedSince(long, "u1", new Date(Date.now() - 1000))).toEqual(["email_send"]);
   });
 
+  it("stores an over-long tool name bounded, and the reader gets the bounded name back", () => {
+    const long = "t".repeat(5000);
+    recordToolStart({ agentId: "a1", userId: "u1", toolName: long });
+    const names = toolNamesStartedSince("a1", "u1", new Date(Date.now() - 1000));
+    expect(names).toEqual([boundIdForAudit(long)]);
+    expect(names[0].length).toBeLessThan(long.length);
+  });
+
+  it("keeps a marker aged 48h30m and drops one aged 49h01m, on another write", () => {
+    const now = Date.now();
+    recordToolStart({
+      agentId: "a1",
+      userId: "u1",
+      toolName: "inside",
+      at: now - (48 * 60 + 30) * 60_000,
+    });
+    recordToolStart({
+      agentId: "a2",
+      userId: "u2",
+      toolName: "outside",
+      at: now - (49 * 60 + 1) * 60_000,
+    });
+    recordToolStart({ agentId: "a3", userId: "u3", toolName: "trigger", at: now });
+    expect(toolNamesStartedSince("a1", "u1", new Date(0))).toEqual(["inside"]);
+    expect(toolNamesStartedSince("a2", "u2", new Date(0))).toEqual([]);
+  });
+
   it("keeps a turn's email_send start no matter how many starts happen elsewhere", () => {
     const now = Date.now();
     recordToolStart({ agentId: "A", userId: "U", toolName: "email_send", at: now });

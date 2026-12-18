@@ -50,6 +50,8 @@ function registry(): Registry {
 }
 
 // JSON-encoded pair: no separator character can make two different keys collide.
+// userId is lowercased because OpenClaw lowercases session keys (the id is case-insensitive
+// here); agentId is an exact id and is not.
 // The writer stores `boundIdForAudit(agentId)`; both sides normalise the same way.
 function keyOf(agentId: string, userId: string): string {
   return JSON.stringify([boundIdForAudit(agentId), userId.toLowerCase()]);
@@ -76,7 +78,9 @@ export function recordToolStart(input: {
     tools = new Map();
     reg.set(key, tools);
   }
-  tools.set(input.toolName, Math.max(at, tools.get(input.toolName) ?? 0));
+  // A gateway-token caller picks the name, so bound it like any audit id.
+  const toolName = boundIdForAudit(input.toolName);
+  tools.set(toolName, Math.max(at, tools.get(toolName) ?? 0));
 }
 
 /** Tool names started by `agentId` for `userId` at or after `since`, each once. */
