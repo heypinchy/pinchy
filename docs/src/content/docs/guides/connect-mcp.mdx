@@ -110,6 +110,8 @@ Open the agent's chat and ask it to do something with a tool you granted. If the
 
 MCP servers add, rename, or remove tools over time. To refresh the list: go to **Settings → Integrations**, open the connection's `…` menu, and click **Re-sync tools**. Pinchy re-runs discovery and updates the connection's tool list.
 
+Until you re-sync, agents only see the tools from the last sync. If the provider adds a tool in the meantime, Pinchy holds it back: the connection hides it from your agents so the tool names they already use stay exactly as you granted them. Re-sync, then grant the new tool in the agent's **Permissions** tab.
+
 <Aside type="note">
   A tool that disappears in a re-sync doesn't delete anything an agent was
   granted — it just stops being usable. The next time Pinchy regenerates the

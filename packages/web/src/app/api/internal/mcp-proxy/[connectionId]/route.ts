@@ -10,8 +10,30 @@
 // stream the MCP request/response to/from the real upstream. The third-party
 // token therefore never lands in openclaw.json — it lives only in Pinchy's
 // encrypted DB + this process's memory. OpenClaw's bundled MCP SDK speaks the
-// protocol; this route forwards it byte for byte and only swaps auth — after
-// reading a POST body once to refuse a tools/call for an ungranted tool.
+// protocol; this route forwards it byte for byte and only swaps auth, with two
+// exceptions:
+// - a tools/call for an ungranted tool is refused before it leaves, and
+// - every tool list the upstream sends back is cut to the tools from the last
+//   sync. OpenClaw derives each tool's safe name (and renames clashes `-2`,
+//   `-3`, …) from that live list, while Pinchy's tools.allow and the ambiguity
+//   guard come from the synced one. A tool the upstream added since the sync
+//   could shift those names and make an allow entry resolve to a tool its agent
+//   was never granted. Showing OpenClaw only the synced set keeps the names it
+//   computes the names Pinchy checked; new tools reach agents after a sync.
+//
+// The tool list is recognised by its shape (a JSON-RPC result whose `tools` is
+// an array), not by the id of the tools/list request: when OpenClaw resumes an
+// SSE stream over GET, the replayed answer is matched to its request by the
+// client, whatever id the upstream put on it. So every SSE stream, POST or GET,
+// runs through the same event parser OpenClaw's MCP client uses
+// (eventsource-parser) and is re-emitted event by event as it arrives — nothing
+// is held back waiting for the stream to end. A JSON body is buffered only when
+// the request asked for a tool list, and only up to the size OpenClaw itself
+// accepts for one. A JSON answer to any other request is streamed through
+// untouched: a server that answers one request with the result of another is
+// not drifting but misbehaving, and such a server already controls every tool
+// result it returns. Buffering every tools/call answer to guard against it
+// would cost far more than it protects.
 import { NextRequest, NextResponse } from "next/server";
 import { validateGatewayToken } from "@/lib/gateway-auth";
 import { db } from "@/db";
@@ -24,6 +46,7 @@ import { isMcpEnabled } from "@/lib/feature-flags";
 import { sanitiseExtraHeaders } from "@/lib/integrations/mcp-client";
 import { ambiguousMcpToolNames } from "@/lib/openclaw-config/native-mcp";
 import type { McpIntegrationData } from "@/lib/integrations/types";
+import { createParser, type EventSourceMessage } from "eventsource-parser";
 
 // Request headers we must NOT copy verbatim to the upstream (this is OpenClaw's
 // own request to *this* route, not the third-party server):
@@ -63,6 +86,21 @@ const STRIP_RESPONSE_HEADERS = new Set([
 // MCP's error code for an unknown tool (spec: "Unknown tools: -32602").
 const JSONRPC_INVALID_PARAMS = -32602;
 
+// JSON-RPC's code for an internal error, used for a tool list that cannot be read.
+const JSONRPC_INTERNAL_ERROR = -32603;
+
+// OpenClaw refuses a tool catalog larger than this (MCP_CATALOG_MAX_BYTES), so
+// a bigger JSON answer to a tools/list is not worth buffering.
+const MAX_TOOL_LIST_BYTES = 10 * 1024 * 1024;
+
+function isToolsListRequest(message: unknown): boolean {
+  return (
+    !!message &&
+    typeof message === "object" &&
+    (message as { method?: unknown }).method === "tools/list"
+  );
+}
+
 function toolCallName(message: unknown): { isCall: boolean; name?: string } {
   if (!message || typeof message !== "object") return { isCall: false };
   const m = message as { method?: unknown; params?: { name?: unknown } };
@@ -79,15 +117,7 @@ function toolCallName(message: unknown): { isCall: boolean; name?: string } {
  * forwarding the rest would need re-serialising the payload, and no MCP client
  * Pinchy ships batches tool calls.
  */
-function checkToolCalls(body: ArrayBuffer, granted: ReadonlySet<string>): Response | null {
-  let payload: unknown;
-  try {
-    payload = JSON.parse(new TextDecoder().decode(body));
-  } catch {
-    // An unreadable body cannot be checked, so it is not forwarded either.
-    return NextResponse.json({ error: "MCP request body is not JSON" }, { status: 400 });
-  }
-
+function checkToolCalls(payload: unknown, granted: ReadonlySet<string>): Response | null {
   const messages = Array.isArray(payload) ? payload : [payload];
   const refused = messages
     .map(toolCallName)
@@ -116,6 +146,130 @@ function checkToolCalls(body: ArrayBuffer, granted: ReadonlySet<string>): Respon
           : `Tool "${name}" is not granted to any agent on this connection`,
     },
   });
+}
+
+/**
+ * Cuts a tool list to the tools in `synced`, each name once, first occurrence
+ * kept. Any JSON-RPC message whose result carries a `tools` array is treated as
+ * a tool list — only a tools/list result has that shape. A `tools` value that
+ * is not an array cannot be checked, so the message is replaced by a JSON-RPC
+ * error for the same id instead of being forwarded. Returns the message itself
+ * when nothing changes, so unchanged bodies can be passed on as they came.
+ */
+function restrictToolList(message: unknown, synced: ReadonlySet<string>): unknown {
+  if (!message || typeof message !== "object" || Array.isArray(message)) return message;
+  const m = message as { id?: unknown; result?: unknown };
+  const result = m.result;
+  if (!result || typeof result !== "object" || Array.isArray(result) || !("tools" in result)) {
+    return message;
+  }
+  const tools = (result as { tools: unknown }).tools;
+  if (!Array.isArray(tools)) {
+    const id = typeof m.id === "string" || typeof m.id === "number" ? m.id : null;
+    return {
+      jsonrpc: "2.0",
+      id,
+      error: {
+        code: JSONRPC_INTERNAL_ERROR,
+        message: "The MCP server sent a tool list Pinchy could not read",
+      },
+    };
+  }
+  const seen = new Set<string>();
+  const kept = tools.filter((t) => {
+    const name = (t as { name?: unknown } | null)?.name;
+    if (typeof name !== "string" || !synced.has(name) || seen.has(name)) return false;
+    seen.add(name);
+    return true;
+  });
+  if (kept.length === tools.length) return message;
+  return { ...m, result: { ...result, tools: kept } };
+}
+
+/** Applies restrictToolList to a JSON-RPC message or batch; null when unchanged. */
+function restrictPayload(payload: unknown, synced: ReadonlySet<string>): unknown | null {
+  if (Array.isArray(payload)) {
+    let changed = false;
+    const out = payload.map((m) => {
+      const restricted = restrictToolList(m, synced);
+      if (restricted !== m) changed = true;
+      return restricted;
+    });
+    return changed ? out : null;
+  }
+  const out = restrictToolList(payload, synced);
+  return out === payload ? null : out;
+}
+
+function restrictEventData(data: string, synced: ReadonlySet<string>): string {
+  let payload: unknown;
+  try {
+    payload = JSON.parse(data);
+  } catch {
+    return data; // not JSON-RPC, so not a tool list
+  }
+  const out = restrictPayload(payload, synced);
+  return out === null ? data : JSON.stringify(out);
+}
+
+function serializeEvent(event: EventSourceMessage, data: string): string {
+  const id = event.id !== undefined ? `id: ${event.id}\n` : "";
+  const type = event.event !== undefined ? `event: ${event.event}\n` : "";
+  const lines = data
+    .split("\n")
+    .map((line) => `data: ${line}\n`)
+    .join("");
+  return `${id}${type}${lines}\n`;
+}
+
+/**
+ * Re-emits an SSE stream event by event, each tool list cut to `synced`. It is
+ * parsed with the parser OpenClaw's MCP client uses, so the proxy sees exactly
+ * the events the client will, framing quirks included. An event the upstream
+ * never finishes is dropped, as the client drops it too.
+ */
+function restrictSseStream(
+  body: ReadableStream<Uint8Array>,
+  synced: ReadonlySet<string>
+): ReadableStream<Uint8Array> {
+  const decoder = new TextDecoder();
+  const encoder = new TextEncoder();
+  let parser: ReturnType<typeof createParser>;
+  return body.pipeThrough(
+    new TransformStream<Uint8Array, Uint8Array>({
+      start(controller) {
+        const emit = (text: string) => controller.enqueue(encoder.encode(text));
+        parser = createParser({
+          onEvent: (event) => emit(serializeEvent(event, restrictEventData(event.data, synced))),
+          onRetry: (ms) => emit(`retry: ${ms}\n`),
+          onComment: (comment) => emit(`: ${comment}\n`),
+        });
+      },
+      transform(chunk) {
+        parser.feed(decoder.decode(chunk, { stream: true }));
+      },
+    })
+  );
+}
+
+class ToolListTooLarge extends Error {}
+
+async function readCapped(body: ReadableStream<Uint8Array> | null, max: number): Promise<string> {
+  if (!body) return "";
+  const reader = body.getReader();
+  const decoder = new TextDecoder();
+  let size = 0;
+  let text = "";
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) return text + decoder.decode();
+    size += value.byteLength;
+    if (size > max) {
+      await reader.cancel().catch(() => {});
+      throw new ToolListTooLarge();
+    }
+    text += decoder.decode(value, { stream: true });
+  }
 }
 
 async function proxy(request: NextRequest, connectionId: string): Promise<Response> {
@@ -230,9 +384,18 @@ async function proxy(request: NextRequest, connectionId: string): Promise<Respon
   // agent's grants on this connection: OpenClaw shares one mcp.servers entry
   // per connection, so the proxy cannot tell which agent is calling — telling
   // agents apart stays OpenClaw's tools.allow.
+  let listRequested = false;
   if (body && body.byteLength > 0) {
-    const verdict = checkToolCalls(body, grantedTools);
+    let payload: unknown;
+    try {
+      payload = JSON.parse(new TextDecoder().decode(body));
+    } catch {
+      // An unreadable body cannot be checked, so it is not forwarded either.
+      return NextResponse.json({ error: "MCP request body is not JSON" }, { status: 400 });
+    }
+    const verdict = checkToolCalls(payload, grantedTools);
     if (verdict) return verdict;
+    listRequested = (Array.isArray(payload) ? payload : [payload]).some(isToolsListRequest);
   }
   const upstreamUrl = data.url;
   if (!upstreamUrl) {
@@ -325,13 +488,50 @@ async function proxy(request: NextRequest, connectionId: string): Promise<Respon
     );
   }
 
-  // Stream the upstream response back verbatim — no buffering, so long-lived SSE
-  // streams flow through with backpressure intact. Forward upstream headers
-  // (Mcp-Session-Id, Content-Type, …) minus hop-by-hop.
+  // Forward upstream headers (Mcp-Session-Id, Content-Type, …) minus hop-by-hop.
+  // content-length is among them: a rewritten body has another length, and the
+  // Response built below sets the right one.
   const responseHeaders = new Headers();
   for (const [key, value] of upstream.headers) {
     if (STRIP_RESPONSE_HEADERS.has(key.toLowerCase())) continue;
     responseHeaders.set(key, value);
+  }
+
+  // Tool lists are cut to the synced set (see the header comment). An SSE
+  // stream is rewritten event by event as it flows; a JSON body only needs
+  // reading when this request asked for a tool list.
+  //
+  // What counts as SSE follows the MCP client: it reads every successful GET
+  // body as SSE whatever its content type, and on a POST compares the media
+  // type without its parameters and case-insensitively. Deciding it any other
+  // way would let a stream through that the client parses as events.
+  const mediaType = (upstream.headers.get("content-type") ?? "").split(";")[0].trim().toLowerCase();
+  const isSse =
+    mediaType === "text/event-stream" ||
+    (request.method === "GET" && upstream.status >= 200 && upstream.status < 300);
+  if (upstream.body && isSse) {
+    return new Response(restrictSseStream(upstream.body, synced), {
+      status: upstream.status,
+      headers: responseHeaders,
+    });
+  }
+  if (listRequested && upstream.status >= 200 && upstream.status < 300) {
+    try {
+      const text = await readCapped(upstream.body, MAX_TOOL_LIST_BYTES);
+      const restricted = text.trim() === "" ? null : restrictPayload(JSON.parse(text), synced);
+      const out = restricted === null ? text : JSON.stringify(restricted);
+      responseHeaders.set("content-length", String(new TextEncoder().encode(out).byteLength));
+      return new Response(out, { status: upstream.status, headers: responseHeaders });
+    } catch (err) {
+      if (err && typeof err === "object" && "name" in err && err.name === "AbortError") {
+        return new NextResponse(null, { status: 499 });
+      }
+      // Unreadable or too large: the unchecked list is not forwarded.
+      return NextResponse.json(
+        { error: "Upstream MCP tool list could not be read" },
+        { status: 502 }
+      );
+    }
   }
 
   return new Response(upstream.body, {
