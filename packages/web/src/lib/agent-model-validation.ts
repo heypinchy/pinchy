@@ -1,4 +1,5 @@
 import { fetchProviderModels } from "@/lib/provider-models";
+import { builtInModelPrefix } from "@/lib/provider-model-prefix";
 import { getAgentModelBlockReason } from "@/lib/model-resolver/blocklist";
 
 /**
@@ -35,7 +36,14 @@ export async function validateAgentModel(model: string): Promise<string | null> 
   // matches the id's prefix is configured and the model is simply not in its
   // list. Blaming the provider's configuration there sends the admin to fix
   // the wrong thing.
-  const owner = providers.find((p) => model.startsWith(`${p.id}/`));
-  if (owner) return `Model ${model} is not in ${owner.name}'s model list`;
+  const owner = providers.find((p) => model.startsWith(builtInModelPrefix(p.id)));
+  if (owner) {
+    // An empty list means the provider returned nothing (local Ollama that
+    // cannot be reached), not that it lacks this one model.
+    if (owner.models.length === 0) {
+      return `Model ${model} can't be used: ${owner.name} currently lists no models. Check that it's reachable, or pick another model.`;
+    }
+    return `Model ${model} is not in the model list of ${owner.name}. Pick another model.`;
+  }
   return `Model ${model} is not available — its provider is not configured`;
 }
