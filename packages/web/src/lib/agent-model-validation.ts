@@ -31,5 +31,11 @@ export async function validateAgentModel(model: string): Promise<string | null> 
     if (blockReason) return blockReason;
     return null;
   }
+  // fetchProviderModels() lists only configured providers, so a provider that
+  // matches the id's prefix is configured and the model is simply not in its
+  // list. Blaming the provider's configuration there sends the admin to fix
+  // the wrong thing.
+  const owner = providers.find((p) => model.startsWith(`${p.id}/`));
+  if (owner) return `Model ${model} is not in ${owner.name}'s model list`;
   return `Model ${model} is not available — its provider is not configured`;
 }

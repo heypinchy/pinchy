@@ -64,8 +64,19 @@ describe("validateAgentModel — tools blocklist", () => {
     expect(await validateAgentModel("ollama-cloud/some-model")).toBe("Provider not configured");
   });
 
+  it("names the provider's model list when the provider is configured but lacks the model", async () => {
+    mockFetchProviderModels.mockResolvedValue(
+      OLLAMA_CLOUD([{ id: "ollama-cloud/qwen3-vl:235b", name: "qwen3-vl", compatible: true }])
+    );
+    const err = await validateAgentModel("ollama-cloud/does-not-exist");
+    expect(err).toBe("Model ollama-cloud/does-not-exist is not in Ollama Cloud's model list");
+    expect(err).not.toContain("not configured");
+  });
+
   it("still reports an unavailable model whose provider is not configured", async () => {
     mockFetchProviderModels.mockResolvedValue(OLLAMA_CLOUD([]));
-    expect(await validateAgentModel("ollama-cloud/whatever")).toContain("not available");
+    expect(await validateAgentModel("anthropic/whatever")).toBe(
+      "Model anthropic/whatever is not available — its provider is not configured"
+    );
   });
 });
