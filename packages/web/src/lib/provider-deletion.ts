@@ -20,6 +20,7 @@ import { setSetting } from "@/lib/settings";
 import { listConfiguredBuiltIns } from "@/lib/provider-count";
 import { listOpenAiCompatibleProviders } from "@/lib/openai-compatible-providers";
 import { refusedBaseUrlReasons } from "@/lib/openai-compatible-stored-url";
+import { builtInModelPrefix } from "@/lib/provider-model-prefix";
 import { db } from "@/db";
 import { agents } from "@/db/schema";
 import { eq, inArray } from "drizzle-orm";
@@ -137,18 +138,8 @@ export async function buildRemainingCandidates(opts?: {
   return candidates;
 }
 
-/**
- * The model prefix a built-in provider's models carry.
- *
- * `ollama-local` is the one provider whose settings name and model namespace
- * differ: its models are emitted as `ollama/…`. Both the DELETE route (which
- * migrates agents off the prefix) and the deletion preview (#949, which counts
- * them) need this mapping, and a second copy would make the dialog promise a
- * different set of agents than the delete moves.
- */
-export function builtInModelPrefix(provider: string): string {
-  return provider === "ollama-local" ? "ollama/" : `${provider}/`;
-}
+// Re-exported: the settings routes import it from here.
+export { builtInModelPrefix };
 
 export interface MigratedAgent {
   id: string;
