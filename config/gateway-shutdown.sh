@@ -13,15 +13,34 @@
 # for the test.
 GATEWAY_PROCESS_PATTERN="${GATEWAY_PROCESS_PATTERN:-openclaw gateway}"
 
-# Whether any process other than this shell matches the pattern: -f matches the
-# full command line, and a shell started as `bash -c '... <pattern> ...'` carries
-# the pattern itself, so counting it would make the wait below never end.
+# The processes matching the pattern, other than this shell: -f matches the full
+# command line, and a shell started as `bash -c '... <pattern> ...'` carries the
+# pattern itself, so counting it would make the wait below never end. Every fork
+# of this shell carries that command line too until it execs, and there are
+# several at any pgrep: the `$(...)` callers run this in, and the one bash forks
+# for pgrep itself. Their pids are not knowable from here ($BASHPID misses the
+# inner one), so anything whose command line equals this shell's is left out.
+# A real gateway never has the watchdog's command line. A pid whose command line
+# is gone by the time it is read (such a fork, or a zombie) is not running either.
+# Without /proc (macOS) only $$ is left out; macOS pgrep does not match the
+# unexec'd forks anyway.
 gateway_pids() {
-    pgrep -f "$GATEWAY_PROCESS_PATTERN" 2>/dev/null | grep -vx "$$"
+    local self pid cmdline
+    self=$(tr '\0' ' ' 2>/dev/null <"/proc/$$/cmdline") || self=""
+    for pid in $(pgrep -f "$GATEWAY_PROCESS_PATTERN" 2>/dev/null); do
+        [ "$pid" = "$$" ] && continue
+        if [ -n "$self" ]; then
+            cmdline=$(tr '\0' ' ' 2>/dev/null <"/proc/$pid/cmdline") || cmdline=""
+            if [ -z "$cmdline" ] || [ "$cmdline" = "$self" ]; then
+                continue
+            fi
+        fi
+        echo "$pid"
+    done
 }
 
 gateway_running() {
-    gateway_pids | grep -q .
+    [ -n "$(gateway_pids)" ]
 }
 
 # Signals the same processes gateway_running sees, never this shell: a pkill -f

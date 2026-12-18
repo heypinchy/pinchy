@@ -59,6 +59,30 @@ describe("gateway-shutdown.sh", () => {
       script.kill("SIGKILL");
     }
   }, 15_000);
+
+  // A function called in `$(...)` or a pipeline runs in a forked subshell that
+  // keeps this shell's command line until it execs, and pgrep -f matches it. On
+  // Linux that made the shell see itself as a running gateway forever. macOS
+  // pgrep does not match the fork, so only a Linux run can fail this test.
+  it("does not count the shell or its subshells as a gateway when its command line carries the pattern", async () => {
+    const pattern = join(root, "no-such-gateway");
+    const script = spawn(
+      "bash",
+      [
+        "-c",
+        `source '${SCRIPT}'; echo "pids=[$(gateway_pids)]"; if gateway_running; then echo running; else echo stopped; fi # ${pattern}`,
+      ],
+      {
+        env: { ...process.env, GATEWAY_PROCESS_PATTERN: pattern },
+        stdio: ["ignore", "pipe", "ignore"],
+      }
+    );
+    let output = "";
+    script.stdout?.on("data", (chunk) => (output += chunk));
+    await new Promise((done) => script.on("exit", done));
+
+    expect(output).toBe("pids=[]\nstopped\n");
+  });
 });
 
 // The watchdog loop used to look at the port every 30 s and then wait another
@@ -307,6 +331,11 @@ describe("gateway-shutdown.sh — wiring", () => {
     const cleanup = loop.indexOf("stop_leftover_llama_server");
     expect(cleanup).toBeGreaterThan(-1);
     expect(cleanup).toBeLessThan(loop.search(/^\s*openclaw gateway\b/m));
+    // The function comes from this file; without it the call fails under
+    // `set -e` and the container would crash-loop instead of restarting.
+    const source = startScript.search(/^source \/heal-memory-indexes\.sh$/m);
+    expect(source).toBeGreaterThan(-1);
+    expect(source).toBeLessThan(startScript.lastIndexOf("while true; do"));
   });
 
   it("is copied into the OpenClaw image", () => {
