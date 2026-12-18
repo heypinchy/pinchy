@@ -22,7 +22,7 @@ Admins only. Non-admin users get redirected to the home page if they try to open
 Open **Usage** from the sidebar (or visit `/usage`).
 
 - **Total Tokens** — sum of input and output tokens for the selected period and agent filter
-- **Estimated Cost** — running USD estimate based on the per-token prices in your provider's model config. Shows "—" when pricing is unavailable (e.g. local Ollama models) so you can tell the difference between "free" and "no pricing data"
+- **Estimated Cost** — running USD estimate based on the per-token prices in your provider's model config. Shows "—" when pricing is unavailable (e.g. local Ollama models) so you can tell the difference between "free" and "no pricing data". A real cost below half a cent shows as "<$0.01" (hover for the exact amount), so it never reads as "$0.00"
 - **Cache Tokens** — combined cache read and write tokens, shown when cache usage exists. Cache tokens reduce costs (reads are cheaper than fresh input tokens) and this card helps you see how much you're saving
 - **Source Breakdown** — how those tokens split across Chat, System, Plugin, and Indexing / OCR use (see below)
 - **Daily Token Usage** chart — input, output, and cached input tokens over time (the dashed **Cached Input** line combines cache reads and writes; with providers that cache aggressively it usually dwarfs the uncached input). Days with no usage show as zero instead of being skipped, so you see actual gaps rather than misleading interpolation. The chart groups days by your browser's timezone, not UTC

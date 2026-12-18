@@ -211,6 +211,27 @@ describe("UsageDashboard", () => {
       expect(screen.getByText("$29.87")).toBeInTheDocument();
     });
 
+    it("shows a real sub-cent cost as <$0.01 with the exact value as a tooltip, not $0.00", async () => {
+      mockBothEndpoints({
+        agents: mockSummaryResponse.agents,
+        totals: {
+          chat: { inputTokens: "500000", outputTokens: "700000", cost: "0" },
+          system: { inputTokens: "0", outputTokens: "0", cost: null },
+          plugin: { inputTokens: "0", outputTokens: "0", cost: null },
+          indexing: { inputTokens: "1000", outputTokens: "10", cost: "0.0025" },
+        },
+      });
+      render(<UsageDashboard />);
+
+      await waitFor(() => {
+        expect(screen.getByText("Indexing / OCR")).toBeInTheDocument();
+      });
+      const indexingCard = screen.getByText("Indexing / OCR").closest("[data-slot='card']")!;
+      expect(indexingCard).toHaveTextContent("<$0.01");
+      expect(indexingCard).not.toHaveTextContent("$0.00");
+      expect(screen.getAllByTitle("$0.0025").length).toBeGreaterThanOrEqual(1);
+    });
+
     it("still renders when the API predates the indexing bucket", async () => {
       mockBothEndpoints({
         agents: mockSummaryResponse.agents,
