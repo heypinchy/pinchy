@@ -23,7 +23,8 @@
 # chmod is the same problem with no `-h` to reach for: coreutils has no
 # no-follow chmod. Every mode repair therefore goes through CHMOD_NOFOLLOW_PL,
 # which opens each path with O_NOFOLLOW and fchmods the descriptor (a name that
-# has become a symlink is skipped), run as `-execdir perl -e … MODE {} +` so it
+# has become a symlink is skipped; O_NONBLOCK and an `-f`/`-d` check keep a
+# FIFO swapped in after find's check from blocking the open or being chmodded), run as `-execdir perl -e … MODE {} +` so it
 # gets bare names too. perl-base is Essential in Debian, so node:24-slim has it.
 #
 # Paths and the target uid are env-overridable so the unit test can drive the
@@ -39,7 +40,7 @@ OPENCLAW_UID="${OPENCLAW_UID:-0}"
 
 # chmod MODE PATH... that never follows a symlink. One process for any number of
 # paths, which matters at the watcher's 50 ms tick.
-CHMOD_NOFOLLOW_PL='use Fcntl; my $a = shift; for my $p (@ARGV) { sysopen(my $f, $p, O_RDONLY | O_NOFOLLOW) or next; my $m = $a eq "go-rwx" ? (stat $f)[2] & 07700 : oct($a); chmod($m, $f); close $f }'
+CHMOD_NOFOLLOW_PL='use Fcntl; my $a = shift; for my $p (@ARGV) { sysopen(my $f, $p, O_RDONLY | O_NOFOLLOW | O_NONBLOCK) or next; -f $f || -d $f or next; my $m = $a eq "go-rwx" ? (stat $f)[2] & 07700 : oct($a); chmod($m, $f); close $f }'
 chmod_nofollow() {
     perl -e "$CHMOD_NOFOLLOW_PL" "$@"
 }

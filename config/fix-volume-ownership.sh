@@ -66,7 +66,7 @@ command -v perl >/dev/null 2>&1 || {
     echo "[entrypoint] perl missing, cannot set file modes safely" >&2
     exit 1
 }
-CHMOD_NOFOLLOW_PL='use Fcntl; my $a = shift; for my $p (@ARGV) { sysopen(my $f, $p, O_RDONLY | O_NOFOLLOW) or next; my $m = $a eq "go-rwx" ? (stat $f)[2] & 07700 : oct($a); chmod($m, $f); close $f }'
+CHMOD_NOFOLLOW_PL='use Fcntl; my $a = shift; for my $p (@ARGV) { sysopen(my $f, $p, O_RDONLY | O_NOFOLLOW | O_NONBLOCK) or next; -f $f || -d $f or next; my $m = $a eq "go-rwx" ? (stat $f)[2] & 07700 : oct($a); chmod($m, $f); close $f }'
 
 # Trailing slash stripped so the -path match below matches what find prints.
 OPENCLAW_CONFIG_DIR="${OPENCLAW_CONFIG_DIR:-/openclaw-config}"

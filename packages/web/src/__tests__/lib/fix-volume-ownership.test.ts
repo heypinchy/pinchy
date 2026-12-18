@@ -398,6 +398,26 @@ describe("fix-volume-ownership.sh mode repair", () => {
     expect(statSync(file).mode & 0o777).toBe(parseInt(after, 8));
   });
 
+  // find's `-type f` is stale by the time perl opens the name: swapped for a FIFO,
+  // an O_RDONLY open would block until a writer shows up and hang the entrypoint
+  // (and the 50 ms watcher on the other side, which runs the same line).
+  it.each(["config/fix-volume-ownership.sh", "config/fix-config-permissions.sh"])(
+    "%s: the no-follow chmod does not hang on, or change, a FIFO",
+    (file) => {
+      const pl = readFileSync(resolve(REPO_ROOT, file), "utf8").match(
+        /^CHMOD_NOFOLLOW_PL='(.*)'$/m
+      )?.[1] as string;
+      const fifo = join(root, "swapped-in");
+      execFileSync("mkfifo", [fifo]);
+      chmodSync(fifo, 0o644);
+
+      execFileSync("perl", ["-e", pl, "0600", fifo], { timeout: 5000 });
+      execFileSync("perl", ["-e", pl, "go-rwx", fifo], { timeout: 5000 });
+
+      expect(statSync(fifo).mode & 0o777).toBe(0o644);
+    }
+  );
+
   it("refuses to run without perl rather than leave the modes open", () => {
     expect(() =>
       execFileSync("/bin/sh", [SCRIPT], {
