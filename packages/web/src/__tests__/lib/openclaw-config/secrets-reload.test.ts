@@ -168,17 +168,16 @@ describe("reloadSecretsInBackground (#943)", () => {
 
   it("does not call for a restart OpenClaw's own answer cannot justify", async () => {
     // OpenClaw answers every failed reload with the same "secrets.reload
-    // failed" — a reload a concurrent config change superseded included, and
-    // that change's own reload resolves the new credentials. Its log has the
-    // cause; the warning must not send an operator to restart for nothing.
+    // failed" — one it can get past a moment later included. So the first
+    // warning announces the retry instead of sending an operator to restart.
     request.mockRejectedValue(new Error("secrets.reload failed"));
 
     reloadSecretsInBackground();
     await drain();
 
     const warning = warnSpy.mock.calls.map((c: unknown[]) => c.join(" ")).join("\n");
-    expect(warning).not.toMatch(/— restart OpenClaw to apply/);
-    expect(warning).toMatch(/OpenClaw's log/);
+    expect(warning).not.toMatch(/restart OpenClaw/);
+    expect(warning).toMatch(/Trying again/);
   });
 
   // OpenClaw 2026.9 restarts the gateway when the secrets snapshot changes
@@ -326,6 +325,93 @@ describe("reloadSecretsInBackground (#943)", () => {
         vi.useRealTimers();
       }
     });
+  });
+
+  // While OpenClaw replaces its plugins (2026.12.1: 10–25 s in CI), it builds
+  // the new model runtime against instances it has already stopped, so a
+  // reload in that window ends in "Prepared plugin generation retired before
+  // publication" and OpenClaw rolls back to the OLD secrets. A rotation changes
+  // nothing else, so no later push would ask again.
+  describe("a reload OpenClaw refused", () => {
+    const refusal = new Error("secrets.reload failed");
+
+    beforeEach(() => {
+      vi.useFakeTimers();
+    });
+
+    afterEach(() => {
+      _resetSecretsReloadQueue();
+      vi.useRealTimers();
+    });
+
+    const warnings = () => warnSpy.mock.calls.map((c: unknown[]) => c.join(" "));
+
+    it("asks again until OpenClaw takes it", async () => {
+      request.mockRejectedValueOnce(refusal).mockRejectedValueOnce(refusal);
+
+      reloadSecretsInBackground();
+      await vi.advanceTimersByTimeAsync(19_000);
+      expect(request).toHaveBeenCalledTimes(1);
+      await vi.advanceTimersByTimeAsync(2_000);
+      expect(request).toHaveBeenCalledTimes(2);
+      await vi.advanceTimersByTimeAsync(40_000);
+      expect(request).toHaveBeenCalledTimes(3);
+
+      await vi.advanceTimersByTimeAsync(600_000);
+      expect(request).toHaveBeenCalledTimes(3);
+    });
+
+    it("gives up after three more attempts and only then points at a restart", async () => {
+      request.mockRejectedValue(refusal);
+
+      reloadSecretsInBackground();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(warnings().join("\n")).toMatch(/Trying again in 20s/);
+      expect(warnings().join("\n")).not.toMatch(/restart OpenClaw/);
+
+      await vi.advanceTimersByTimeAsync(600_000);
+      expect(request).toHaveBeenCalledTimes(4);
+      expect(warnings().at(-1)).toMatch(/OpenClaw's log.*restart OpenClaw/s);
+    });
+
+    it("lets a new request replace the pending retry and start over", async () => {
+      request.mockRejectedValue(refusal);
+      reloadSecretsInBackground();
+      await vi.advanceTimersByTimeAsync(5_000);
+
+      reloadSecretsInBackground();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(request).toHaveBeenCalledTimes(2);
+
+      // The retry of the first request is gone; the second has all three.
+      await vi.advanceTimersByTimeAsync(600_000);
+      expect(request).toHaveBeenCalledTimes(5);
+    });
+
+    it("waits for a config write in flight before asking again", async () => {
+      request.mockRejectedValueOnce(refusal);
+      reloadSecretsInBackground();
+      await vi.advanceTimersByTimeAsync(19_000);
+
+      void trackConfigWrite(new Promise(() => {}));
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(request).toHaveBeenCalledTimes(1);
+
+      await vi.advanceTimersByTimeAsync(15_000);
+      expect(request).toHaveBeenCalledTimes(2);
+    });
+
+    it.each(["Not connected to OpenClaw Gateway", "Request secrets.reload timed out"])(
+      "does not retry when no answer came back (%s)",
+      async (message) => {
+        request.mockRejectedValue(new Error(message));
+
+        reloadSecretsInBackground();
+        await vi.advanceTimersByTimeAsync(600_000);
+
+        expect(request).toHaveBeenCalledTimes(1);
+      }
+    );
   });
 
   // The write record (openclaw-secrets.ts) says what is on disk, not what

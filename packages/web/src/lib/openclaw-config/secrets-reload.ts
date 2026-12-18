@@ -32,9 +32,21 @@ const RELOAD_MAX_WAIT_MS = 15_000;
 /** How often a reload looks again while a push is between its wait and its write. */
 const PENDING_PUSH_POLL_MS = 250;
 
+/**
+ * How long a refused reload waits before each further attempt. While OpenClaw
+ * replaces its plugins (2026.12.1: 10–25 s in CI, several in a row during
+ * setup) it refuses every reload ("Prepared plugin generation retired before
+ * publication") and keeps the old secrets, so the delays add up to well past
+ * one replacement.
+ */
+const REFUSED_RETRY_DELAYS_MS = [20_000, 40_000, 80_000];
+
 interface ReloadQueueState {
   /** A reload is waiting for its turn; later requests ride on it. */
   waiting: boolean;
+  /** Refusals since the last request from outside or the last success. */
+  refusals: number;
+  retry?: ReturnType<typeof setTimeout>;
 }
 
 // On globalThis for the same reason as push-state: route bundles and the
@@ -44,12 +56,21 @@ const QUEUE_KEY = Symbol.for("pinchy.openclawConfig.secretsReloadQueue");
 
 function queue(): ReloadQueueState {
   const g = globalThis as unknown as Record<symbol, ReloadQueueState | undefined>;
-  return (g[QUEUE_KEY] ??= { waiting: false });
+  return (g[QUEUE_KEY] ??= { waiting: false, refusals: 0 });
+}
+
+/** A new request or a success makes a pending retry moot. */
+function forgetRefusals(): void {
+  const q = queue();
+  clearTimeout(q.retry);
+  q.retry = undefined;
+  q.refusals = 0;
 }
 
 /** Test-only: forget a reload left waiting by a previous test. */
 export function _resetSecretsReloadQueue(): void {
   queue().waiting = false;
+  forgetRefusals();
 }
 
 function delay(ms: number): { promise: Promise<void>; cancel: () => void } {
@@ -109,13 +130,20 @@ function configWritesQuiet(): boolean {
  * Fire-and-forget, like `pushConfigInBackground`: interactive save flows
  * must not block on an OpenClaw round trip. A failure here is loud but benign —
  * the new value is already on disk, so any later OpenClaw start reads it.
- * There is no retry on a timer: the only realistic reason the WS is down
- * inside the compose network is that OpenClaw is restarting, and a restarting
- * OpenClaw resolves the fresh file on its way up. A reload that did not land
- * forgets the write record (forgetSecretsWrite), so the next regenerate asks
- * again instead of judging the file as already delivered.
+ * A reload that did not land forgets the write record (forgetSecretsWrite),
+ * so the next regenerate asks again instead of judging the file as already
+ * delivered. A refused one is also retried on a timer
+ * (REFUSED_RETRY_DELAYS_MS): a rotation changes nothing else, so no later
+ * regenerate may come. A lost connection is not retried — the only realistic
+ * reason the WS is down inside the compose network is that OpenClaw is
+ * restarting, and a restarting OpenClaw resolves the fresh file on its way up.
  */
 export function reloadSecretsInBackground(): void {
+  forgetRefusals();
+  queueReload();
+}
+
+function queueReload(): void {
   const q = queue();
   if (q.waiting) return;
   if (configWritesQuiet()) {
@@ -202,6 +230,7 @@ function sendReload(): void {
       // carrying the gateway's message; a dropped socket or a timeout rejects
       // without one (NO_ANSWER). Only the first is a refusal.
       await reply;
+      forgetRefusals();
       console.log(
         `[openclaw-config] ${SECRETS_RELOAD_METHOD}: OpenClaw re-resolved its secrets from disk`
       );
@@ -232,12 +261,28 @@ function sendReload(): void {
       // one a concurrent config change superseded included — and that
       // change's own reload resolves the new credentials. Only its log says
       // which, so the warning points there instead of calling for a restart.
-      console.warn(
-        `[openclaw-config] ${SECRETS_RELOAD_METHOD} was refused by the gateway ` +
-          `(${message || "no reason given"}). OpenClaw's log names the cause: ` +
-          "if a config change superseded the reload, that change's reload applies the new " +
-          "credentials; otherwise restart OpenClaw to apply them."
-      );
+      retryRefusedReload(message || "no reason given");
     }
   })();
+}
+
+function retryRefusedReload(reason: string): void {
+  const q = queue();
+  const waitMs = REFUSED_RETRY_DELAYS_MS.at(q.refusals);
+  const refused = `[openclaw-config] ${SECRETS_RELOAD_METHOD} was refused by the gateway (${reason}).`;
+  if (waitMs === undefined) {
+    q.refusals = 0;
+    console.warn(
+      `${refused} Giving up after ${String(REFUSED_RETRY_DELAYS_MS.length)} retries. ` +
+        "OpenClaw's log names the cause: if a config change superseded the reload, that " +
+        "change's reload applies the new credentials; otherwise restart OpenClaw to apply them."
+    );
+    return;
+  }
+  q.refusals++;
+  console.warn(`${refused} Trying again in ${String(waitMs / 1000)}s.`);
+  clearTimeout(q.retry);
+  q.retry = setTimeout(queueReload, waitMs);
+  // Never the reason the process stays up.
+  (q.retry as { unref?: () => void }).unref?.();
 }
