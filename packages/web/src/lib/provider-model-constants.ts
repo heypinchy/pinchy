@@ -16,7 +16,7 @@ import type { ProviderName } from "@/lib/providers";
 export const BALANCED_ANCHORS: Record<ProviderName, string> = {
   anthropic: "anthropic/claude-sonnet-5",
   openai: "openai/gpt-5.5",
-  google: "google/gemini-2.5-pro",
+  google: "google/gemini-3.8-flash",
   "ollama-cloud": "ollama-cloud/kimi-k2.6",
   "ollama-local": "",
 };

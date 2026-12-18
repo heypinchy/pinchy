@@ -8,14 +8,14 @@ describe("resolveGoogle", () => {
     expect(r.fallbackUsed).toBe(false);
   });
 
-  it("maps tier=balanced to gemini-2.5-pro (Google's balanced stable, matches BALANCED_ANCHORS)", () => {
+  it("maps tier=balanced to gemini-3.8-flash (stable; gemini-2.5-pro is deprecated and routed there by Google, 2026-12-18)", () => {
     const r = resolveGoogle({ tier: "balanced" });
-    expect(r.model).toBe("google/gemini-2.5-pro");
+    expect(r.model).toBe("google/gemini-3.8-flash");
   });
 
-  it("maps tier=reasoning to gemini-2.5-pro (Google's most-advanced stable)", () => {
+  it("maps tier=reasoning to gemini-3.8-flash (no stable Pro exists; only gemini-3.1-pro-preview, which is never a default)", () => {
     const r = resolveGoogle({ tier: "reasoning" });
-    expect(r.model).toBe("google/gemini-2.5-pro");
+    expect(r.model).toBe("google/gemini-3.8-flash");
   });
 
   it("ignores taskType — cloud providers cover all tasks within a tier", () => {
