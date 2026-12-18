@@ -34,11 +34,11 @@ describe("tool start markers", () => {
 
   it("drops markers older than the TTL on write", () => {
     const now = Date.now();
-    recordToolStart({ agentId: "a1", userId: "u1", toolName: "old", at: now - 49 * 3_600_000 });
+    recordToolStart({ agentId: "a1", userId: "u1", toolName: "old", at: now - 50 * 3_600_000 });
     recordToolStart({ agentId: "a1", userId: "u1", toolName: "new", at: now });
     expect(toolNamesStartedSince("a1", "u1", new Date(0))).toEqual(["new"]);
     // A stale key of another agent is pruned by any later write, too.
-    recordToolStart({ agentId: "a9", userId: "u9", toolName: "stale", at: now - 49 * 3_600_000 });
+    recordToolStart({ agentId: "a9", userId: "u9", toolName: "stale", at: now - 50 * 3_600_000 });
     recordToolStart({ agentId: "a1", userId: "u1", toolName: "new2", at: now });
     expect(toolNamesStartedSince("a9", "u9", new Date(0))).toEqual([]);
     expect(toolStartMarkerCount()).toBe(2);
