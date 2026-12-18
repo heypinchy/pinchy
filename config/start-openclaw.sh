@@ -343,6 +343,9 @@ while true; do
     restore_credentials_privacy
     restore_openclaw_ownership
     migrate_legacy_openclaw_state
+    # A gateway the watchdog had to KILL cannot stop the llama-server it spawned
+    # detached; left on the provider port, the next gateway would reuse it.
+    stop_leftover_llama_server
     openclaw gateway --port 18789 &
     mark_bootstrap_when_ready
 done
