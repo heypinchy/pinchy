@@ -201,7 +201,7 @@ remove_retired_auth_profiles() {
 restore_credentials_privacy() {
     local dir="$OPENCLAW_STATE_DIR/credentials"
     [ -d "$dir" ] || return 0
-    find "$dir" ! -uid "$OPENCLAW_UID" -exec chown root:root {} \; 2>/dev/null || true
+    find "$dir" ! -type l ! -uid "$OPENCLAW_UID" -exec chown root:root {} \; 2>/dev/null || true
     find "$dir" -type d -not -perm 0700 -exec chmod 0700 {} \; 2>/dev/null || true
     find "$dir" -type f -not -perm 0600 -exec chmod 0600 {} \; 2>/dev/null || true
 }

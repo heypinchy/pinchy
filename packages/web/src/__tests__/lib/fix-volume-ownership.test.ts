@@ -8,6 +8,7 @@ import {
   writeFileSync,
   chmodSync,
   statSync,
+  symlinkSync,
   rmSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -261,6 +262,31 @@ describe("fix-volume-ownership.sh", () => {
     run();
 
     expect(statSync(join(configDir, "pinchy-last-good-bound.json")).mode & 0o777).toBe(0o644);
+  });
+
+  // The volume is writable by root in the OpenClaw container, so a symlink in
+  // it is attacker-chosen. chown follows a symlink to its target, which here is
+  // a path in the PINCHY container (e.g. /entrypoint.sh): root would hand it to
+  // uid 999, and 999 could then rewrite what root runs on the next start.
+  it("never chowns through a symlink planted in the volume", () => {
+    const outside = join(root, "outside-target");
+    writeFileSync(outside, "x\n");
+    const links = [
+      join(configDir, "openclaw.json.bak"),
+      join(configDir, "pinchy-link"),
+      join(configDir, "agents", "a1", "planted"),
+    ];
+    mkdirSync(join(configDir, "workspaces", "a1"), { recursive: true });
+    links.push(join(configDir, "workspaces", "a1", "x"));
+    for (const l of links) symlinkSync(outside, l);
+
+    run();
+
+    const chowned = chownedPaths();
+    for (const l of links) expect(chowned).not.toContain(l);
+    expect(chowned).not.toContain(outside);
+    // Real entries are still handed over.
+    expect(chowned).toContain(join(configDir, "openclaw.json"));
   });
 
   // The Dockerfile's `mkdir -p` creates /openclaw-config as root:0755, but the

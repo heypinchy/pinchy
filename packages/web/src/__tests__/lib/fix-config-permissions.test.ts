@@ -7,6 +7,7 @@ import {
   existsSync,
   rmSync,
   statSync,
+  symlinkSync,
   writeFileSync,
   chmodSync,
   utimesSync,
@@ -818,6 +819,21 @@ describe("restore_credentials_privacy", () => {
     expect(chmodded.every((p) => p.startsWith(credentials))).toBe(true);
     expect(statSync(agentsDir).mode & 0o777).toBe(0o755);
     expect(statSync(configFile).mode & 0o777).toBe(0o644);
+  });
+
+  it("never chowns through a symlink planted in credentials/", () => {
+    // The volume is writable by root in the OpenClaw container, so a symlink
+    // here is attacker-chosen. chown follows it to its target in THIS container.
+    mkdirSync(credentials);
+    const outside = join(root, "outside-target");
+    writeFileSync(outside, "x\n");
+    const link = join(credentials, "planted");
+    symlinkSync(outside, link);
+
+    runRestore();
+
+    expect(chownedPaths()).not.toContain(link);
+    expect(chownedPaths()).not.toContain(outside);
   });
 
   it("tolerates a missing credentials/ (first boot)", () => {
