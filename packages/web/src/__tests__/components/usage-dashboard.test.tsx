@@ -232,6 +232,51 @@ describe("UsageDashboard", () => {
       expect(screen.getAllByTitle("$0.0025").length).toBeGreaterThanOrEqual(1);
     });
 
+    it.each([
+      ["0.000012", "$0.000012"],
+      ["0.004999", "$0.004999"],
+    ])("keeps full precision in the tooltip for a cost of %s", async (cost, title) => {
+      mockBothEndpoints({
+        agents: mockSummaryResponse.agents,
+        totals: {
+          chat: { inputTokens: "500000", outputTokens: "700000", cost: "0" },
+          system: { inputTokens: "0", outputTokens: "0", cost: null },
+          plugin: { inputTokens: "0", outputTokens: "0", cost: null },
+          indexing: { inputTokens: "1000", outputTokens: "10", cost },
+        },
+      });
+      render(<UsageDashboard />);
+      await waitFor(() => {
+        expect(screen.getByText("Indexing / OCR")).toBeInTheDocument();
+      });
+      const el = screen.getAllByTitle(title)[0];
+      expect(el).toHaveAttribute("aria-label", `less than one cent, ${title}`);
+    });
+
+    it("shows a sub-cent cost in a per-agent table cell as <$0.01", async () => {
+      mockBothEndpoints({
+        agents: [
+          {
+            agentId: "agent-1",
+            agentName: "Tiny Spender",
+            totalInputTokens: "100",
+            totalOutputTokens: "10",
+            totalCost: "0.0025",
+          },
+        ],
+      });
+      render(<UsageDashboard />);
+      await waitFor(() => {
+        expect(screen.getAllByText("Tiny Spender").length).toBeGreaterThan(0);
+      });
+      const row = screen
+        .getAllByText("Tiny Spender")
+        .map((el) => el.closest("tr"))
+        .find((tr) => tr !== null)!;
+      expect(row).toHaveTextContent("<$0.01");
+      expect(row).not.toHaveTextContent("$0.00");
+    });
+
     it("still renders when the API predates the indexing bucket", async () => {
       mockBothEndpoints({
         agents: mockSummaryResponse.agents,
