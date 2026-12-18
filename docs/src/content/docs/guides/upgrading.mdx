@@ -254,6 +254,10 @@ docker compose pull && docker compose up -d && docker image prune -f
 
 On the first start after an upgrade, the OpenClaw gateway migrates its state before it opens its port, and on a small server that can take well over a minute. Pinchy's watchdog took that silence for a hung gateway and started a second one beside it, which could never get the state lock and kept failing until the first one was done. That stretched the first start and used several hundred MB of memory for nothing. The watchdog now waits for the gateway to open its port once before it counts it as stuck, with a 10-minute grace for a gateway that never gets there, and it stops a stuck gateway before starting a new one.
 
+#### Approving a tool confirmation on a busy server no longer loses the decision
+
+When you approved a [tool confirmation](/guides/tool-confirmation/), Pinchy waited up to 2 seconds for the gateway to confirm the call was still waiting. A gateway busy with something else, such as reloading its plugins after a settings change, can take longer than that. You were then told the agent had stopped waiting, and the approved action never ran. Pinchy now waits up to 15 seconds. The card can also stay locked a little longer after you click, and while it does you can answer other cards.
+
 ## Upgrading from v0.11.0 to v0.12.0
 
 ### Breaking changes
