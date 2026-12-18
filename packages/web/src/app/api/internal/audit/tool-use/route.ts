@@ -7,6 +7,7 @@ import { redactEmailToolParamsForAudit } from "@/lib/audit-tool-params";
 import { parseRequestBody } from "@/lib/api-validation";
 import { directSessionUserId } from "@/lib/session-key";
 import { findUserIdIgnoringCase } from "@/lib/user-id-case";
+import { recordToolStart } from "@/lib/tool-start-markers";
 
 function isObject(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null;
@@ -114,8 +115,19 @@ export async function POST(request: NextRequest) {
   if ("error" in parsed) return parsed.error;
   const payload = parsed.data;
 
-  // Change 1: Only log end phase — start phase carries no result/duration, skip it
+  // The start phase carries no result/duration, so it gets no audit row. It
+  // does leave an in-process marker: this POST is awaited before the tool runs,
+  // unlike the end one, so the refusal fallback can tell a tool began even when
+  // its audit row has not landed yet (tool-start-markers.ts).
   if (payload.phase === "start") {
+    const startUserId = directSessionUserId(payload.sessionKey);
+    if (startUserId) {
+      recordToolStart({
+        agentId: boundIdForAudit(payload.agentId),
+        userId: startUserId,
+        toolName: payload.toolName,
+      });
+    }
     return NextResponse.json({ success: true });
   }
 

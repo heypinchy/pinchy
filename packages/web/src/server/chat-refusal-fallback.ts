@@ -34,12 +34,13 @@ import {
  *     as long as they were reads (knowledge_search, pinchy_read, …) and a
  *     send or a write is never repeated. A tool from anywhere else, or one
  *     openclaw-node could not name ("unknown"), counts as unsafe. The wrapper
- *     reads the tools off the stream itself (those chunks only arrive when the
- *     caller announces OpenClaw's `tool-events` cap, which Pinchy does not, so
- *     the router also asks the audit trail in `resolveFallback`): OpenClaw's "some tool actions may
- *     have already been executed" note goes only into the reply payload, never
- *     into the lifecycle error that becomes the error chunk here. The note is
- *     still honoured if it ever arrives;
+ *     reads the tools off the stream itself, but those chunks only arrive when
+ *     the caller announces OpenClaw's `tool-events` cap, which Pinchy does not,
+ *     so the router also asks what the agent started and what the audit trail
+ *     holds in `resolveFallback`. OpenClaw's "some tool actions may have
+ *     already been executed" note goes only into the reply payload, never into
+ *     the lifecycle error that becomes the error chunk here; it is still
+ *     honoured if it ever arrives;
  *   - the turn was not stopped.
  *
  * At most once: a refusal from the fallback model reaches the caller like any

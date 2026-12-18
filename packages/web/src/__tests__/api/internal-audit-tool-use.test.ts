@@ -38,6 +38,7 @@ vi.mock("@/db", () => ({
 import { validateGatewayToken } from "@/lib/gateway-auth";
 import { appendAuditLog } from "@/lib/audit";
 import { POST } from "@/app/api/internal/audit/tool-use/route";
+import { clearToolStartMarkers, toolNamesStartedSince } from "@/lib/tool-start-markers";
 
 function makeRequest(body: Record<string, unknown>) {
   return new NextRequest("http://localhost/api/internal/audit/tool-use", {
@@ -55,6 +56,31 @@ describe("POST /api/internal/audit/tool-use", () => {
     vi.clearAllMocks();
     vi.mocked(validateGatewayToken).mockReturnValue(true);
     mockUserLookup.mockResolvedValue([]);
+    clearToolStartMarkers();
+  });
+
+  it("records a start marker for the agent, user and tool, and writes no audit row", async () => {
+    const res = await POST(
+      makeRequest({
+        phase: "start",
+        toolName: "email_send",
+        agentId: "agent-1",
+        sessionKey: "agent:agent-1:direct:user-1",
+      })
+    );
+
+    expect(res.status).toBe(200);
+    expect(appendAuditLog).not.toHaveBeenCalled();
+    expect(toolNamesStartedSince("agent-1", "user-1", new Date(Date.now() - 5000))).toEqual([
+      "email_send",
+    ]);
+    expect(toolNamesStartedSince("agent-1", "user-2", new Date(Date.now() - 5000))).toEqual([]);
+    expect(toolNamesStartedSince("agent-2", "user-1", new Date(Date.now() - 5000))).toEqual([]);
+  });
+
+  it("records no marker for a start without a direct user session", async () => {
+    await POST(makeRequest({ phase: "start", toolName: "email_send", agentId: "agent-1" }));
+    expect(toolNamesStartedSince("agent-1", "user-1", new Date(0))).toEqual([]);
   });
 
   it("returns 401 when gateway token is invalid", async () => {
