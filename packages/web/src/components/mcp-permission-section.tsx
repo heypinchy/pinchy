@@ -12,6 +12,7 @@ import {
   filterMcpTools,
   type McpToolInfo,
 } from "@/lib/integrations/mcp-tool-groups";
+import { ambiguousMcpToolNames } from "@/lib/openclaw-config/native-mcp";
 import type { McpIntegrationData } from "@/lib/integrations/types";
 import type { SetAgentIntegrationsInput } from "@/lib/schemas/agent-integrations";
 
@@ -51,6 +52,8 @@ interface ConnectionState {
   connectionId: string;
   connectionName: string;
   availableTools: McpToolInfo[];
+  /** Tools that can't be granted: their safe name equals a sibling's. */
+  ambiguousTools: Set<string>;
   checkedTools: Set<string>;
   initialTools: Set<string>;
 }
@@ -160,6 +163,11 @@ export function McpPermissionSection({
         description: t.description ?? "",
       }));
       const availableNames = new Set(availableTools.map((t) => t.name));
+      // Mirrors build.ts and the grant route: an ambiguous tool is never allowed,
+      // so it is never shown as granted and never re-submitted (the route would
+      // answer the whole PUT with a 400, on every unrelated permissions save).
+      const ambiguousTools = ambiguousMcpToolNames(conn.id, [...availableNames]);
+      const grantable = (t: string) => availableNames.has(t) && !ambiguousTools.has(t);
       const rawInitial = initialByConnection.get(conn.id) ?? new Set<string>();
       const rawChecked = checkedByConnection.get(conn.id) ?? rawInitial;
 
@@ -167,8 +175,9 @@ export function McpPermissionSection({
         connectionId: conn.id,
         connectionName: conn.name,
         availableTools,
-        checkedTools: new Set([...rawChecked].filter((t) => availableNames.has(t))),
-        initialTools: new Set([...rawInitial].filter((t) => availableNames.has(t))),
+        ambiguousTools,
+        checkedTools: new Set([...rawChecked].filter(grantable)),
+        initialTools: new Set([...rawInitial].filter(grantable)),
       };
     });
   }, [connections, initialByConnection, checkedByConnection]);
@@ -250,7 +259,7 @@ export function McpPermissionSection({
         const filtered = filterMcpTools(state.availableTools, query);
         const groups = groupMcpTools(filtered);
         const selectedCount = state.checkedTools.size;
-        const totalCount = state.availableTools.length;
+        const totalCount = state.availableTools.length - state.ambiguousTools.size;
 
         return (
           <div key={state.connectionId} className="space-y-4">
@@ -261,7 +270,7 @@ export function McpPermissionSection({
               </span>
             </div>
 
-            {totalCount === 0 ? (
+            {state.availableTools.length === 0 ? (
               <p className="text-sm text-muted-foreground">
                 No tools available. Sync the connection in Settings &gt; Integrations first.
               </p>
@@ -289,14 +298,16 @@ export function McpPermissionSection({
                 ) : (
                   <div className="space-y-6">
                     {groups.map((group) => {
-                      const groupToolNames = group.tools.map((t) => t.name);
+                      const groupToolNames = group.tools
+                        .map((t) => t.name)
+                        .filter((n) => !state.ambiguousTools.has(n));
                       const groupSelectedCount = groupToolNames.filter((n) =>
                         state.checkedTools.has(n)
                       ).length;
                       const groupChecked: boolean | "indeterminate" =
                         groupSelectedCount === 0
                           ? false
-                          : groupSelectedCount === group.tools.length
+                          : groupSelectedCount === groupToolNames.length
                             ? true
                             : "indeterminate";
                       const groupAllId = `mcp-group-${state.connectionId}-${group.key}`;
@@ -307,6 +318,7 @@ export function McpPermissionSection({
                             <Checkbox
                               id={groupAllId}
                               checked={groupChecked}
+                              disabled={groupToolNames.length === 0}
                               onCheckedChange={(v) =>
                                 toggleGroup(state.connectionId, groupToolNames, v === true)
                               }
@@ -318,13 +330,14 @@ export function McpPermissionSection({
                             >
                               {group.label}
                               <span className="font-normal text-muted-foreground tabular-nums">
-                                {groupSelectedCount}/{group.tools.length}
+                                {groupSelectedCount}/{groupToolNames.length}
                               </span>
                             </Label>
                           </div>
                           <div className="space-y-0.5">
                             {group.tools.map((tool) => {
                               const inputId = `mcp-tool-${state.connectionId}-${tool.name}`;
+                              const ambiguous = state.ambiguousTools.has(tool.name);
                               return (
                                 <div
                                   key={tool.name}
@@ -333,6 +346,7 @@ export function McpPermissionSection({
                                   <Checkbox
                                     id={inputId}
                                     checked={state.checkedTools.has(tool.name)}
+                                    disabled={ambiguous}
                                     onCheckedChange={() =>
                                       toggleTool(state.connectionId, tool.name)
                                     }
@@ -346,11 +360,17 @@ export function McpPermissionSection({
                                       description has a width to wrap against. */}
                                   <Label
                                     htmlFor={inputId}
-                                    className="block min-w-0 flex-1 cursor-pointer"
+                                    className={`block min-w-0 flex-1 ${ambiguous ? "cursor-not-allowed opacity-70" : "cursor-pointer"}`}
                                   >
                                     <span className="block font-mono text-sm font-medium text-foreground">
                                       {tool.name}
                                     </span>
+                                    {ambiguous && (
+                                      <span className="mt-0.5 block text-sm font-normal text-muted-foreground">
+                                        Can&apos;t be enabled: it has the same name as another tool
+                                        once made safe for the model (case, punctuation, length).
+                                      </span>
+                                    )}
                                     {tool.description && (
                                       // No `block` here: line-clamp-2 needs its
                                       // own `display:-webkit-box`, which `block`

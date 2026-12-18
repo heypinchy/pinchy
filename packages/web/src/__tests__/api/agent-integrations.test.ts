@@ -711,6 +711,35 @@ describe("MCP permissions via the generic agent_connection_permissions path", ()
     expect(res.status).toBe(200);
   });
 
+  it("returns 400 naming the tool when its safe name collides with another tool on the connection", async () => {
+    mockSelectWhere.mockResolvedValueOnce([
+      {
+        id: CONNECTION_ID,
+        name: "GitHub",
+        type: "mcp",
+        data: { tools: [{ name: "foo.bar" }, { name: "foo-bar" }, { name: "list_issues" }] },
+      },
+    ]);
+
+    const req = new NextRequest(`http://localhost:7777/api/agents/${AGENT_ID}/integrations`, {
+      method: "PUT",
+      body: JSON.stringify({
+        connectionId: CONNECTION_ID,
+        permissions: [
+          { model: "mcp", operation: "foo.bar" },
+          { model: "mcp", operation: "list_issues" },
+        ],
+      }),
+    });
+    const res = await PUT(req, makeParams(AGENT_ID));
+
+    expect(res.status).toBe(400);
+    const body = await res.json();
+    expect(body.error).toContain("foo.bar");
+    expect(body.error).not.toContain("list_issues");
+    expect(mockInsertValues).not.toHaveBeenCalled();
+  });
+
   it("accepts a granted MCP tool that exists in the connection's synced tool list", async () => {
     mockSelectWhere.mockResolvedValueOnce([MCP_CONNECTION]); // connection exists
     mockTxSelectWhere.mockResolvedValueOnce([]);
