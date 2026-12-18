@@ -6,6 +6,7 @@ import {
   existsSync,
   mkdirSync,
   mkdtempSync,
+  realpathSync,
   readFileSync,
   readdirSync,
   renameSync,
@@ -15,6 +16,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, join, resolve } from "node:path";
+import { installFindShim } from "./find-execdir";
 
 // watch_config_permissions (config/fix-config-permissions.sh) replaced
 // start-openclaw.sh's 50 ms permission tick. That tick forked seven `find`s
@@ -85,7 +87,20 @@ exec tail -c +$((offset + 1)) -f "$FAKE_EVENTS_FILE"
  * and reads what the pass would have chowned.
  */
 function installFakeChown(): string {
-  writeExecutable(join(binDir, "chown"), `#!/bin/bash\nprintf '%s\\n' "$*" >> "$FAKE_CHOWN_LOG"\n`);
+  // Logs `<owner> <absolute path>` per path: chown is called as
+  // `-h <owner> <name>` from inside the directory (find -execdir), so the name
+  // is expanded against where it ran.
+  writeExecutable(
+    join(binDir, "chown"),
+    `#!/bin/bash
+[ "$1" = "-h" ] && shift
+owner=$1; shift
+for p in "$@"; do
+  case "$p" in /*) ;; *) p="$PWD/\${p#./}";; esac
+  printf '%s %s\n' "$owner" "$p" >> "$FAKE_CHOWN_LOG"
+done
+`
+  );
   return chownLogFile;
 }
 
@@ -179,7 +194,7 @@ function mode(path: string): number {
 }
 
 beforeEach(() => {
-  root = mkdtempSync(join(tmpdir(), "watch-config-perms-"));
+  root = mkdtempSync(join(realpathSync(tmpdir()), "watch-config-perms-"));
   stateDir = join(root, "openclaw");
   secretsDir = join(root, "secrets");
   secretsFile = join(secretsDir, "secrets.json");
@@ -194,6 +209,7 @@ beforeEach(() => {
   for (const d of [stateDir, secretsDir, binDir, tmpDir, join(stateDir, "agents")]) {
     mkdirSync(d, { recursive: true });
   }
+  installFindShim(binDir);
   writeFileSync(join(stateDir, "openclaw.json"), "{}\n");
   chmodSync(join(stateDir, "openclaw.json"), 0o600);
   writeFileSync(eventsFile, "");

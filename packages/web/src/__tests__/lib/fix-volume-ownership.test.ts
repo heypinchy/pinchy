@@ -5,13 +5,16 @@ import {
   mkdirSync,
   existsSync,
   readFileSync,
+  realpathSync,
   writeFileSync,
   chmodSync,
   statSync,
+  symlinkSync,
   rmSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve, delimiter } from "node:path";
+import { GNU_FIND, installFindShim } from "./find-execdir";
 
 // config/fix-volume-ownership.sh is the pinchy-container entrypoint's ownership
 // repair for the shared `openclaw-config` volume, extracted into its own script
@@ -66,8 +69,30 @@ let binDir: string;
 let chownLog: string;
 
 function stubChown(): void {
+  // Two logs: `chown.log` with the name `find -execdir` passes (`./name` on GNU
+  // find, `name` on BSD) expanded
+  // against the directory chown ran in, and `chown.log.raw` with the call as
+  // made, preceded by that directory and a tab.
   const bin = join(binDir, "chown");
-  writeFileSync(bin, `#!/bin/bash\necho "$@" >> '${chownLog}'\nexit 0\n`);
+  writeFileSync(
+    bin,
+    `#!/bin/bash
+out=()
+i=0
+for a in "$@"; do
+  i=$((i+1))
+  # With -h, argument 1 is the flag, 2 the owner and the rest are paths: a path
+  # that is not absolute is relative to the directory find ran chown in.
+  case "$a" in
+    /*|-h) out+=("$a");;
+    *) if [ "$1" = "-h" ] && [ "$i" -gt 2 ]; then out+=("$PWD/\${a#./}"); else out+=("$a"); fi;;
+  esac
+done
+echo "\${out[*]}" >> '${chownLog}'
+printf '%s\t%s\n' "$PWD" "$*" >> '${chownLog}.raw'
+exit 0
+`
+  );
   chmodSync(bin, 0o755);
 }
 
@@ -91,7 +116,7 @@ function run(pinchyUid: string = FOREIGN_UID): string {
 }
 
 beforeEach(() => {
-  root = mkdtempSync(join(tmpdir(), "pinchy-fix-volume-ownership-"));
+  root = mkdtempSync(join(realpathSync(tmpdir()), "pinchy-fix-volume-ownership-"));
   configDir = join(root, "openclaw-config");
   binDir = join(root, "bin");
   chownLog = join(root, "chown.log");
@@ -106,6 +131,7 @@ beforeEach(() => {
     "{}\n"
   );
   stubChown();
+  installFindShim(binDir);
 });
 
 afterEach(() => {
@@ -263,6 +289,60 @@ describe("fix-volume-ownership.sh", () => {
     expect(statSync(join(configDir, "pinchy-last-good-bound.json")).mode & 0o777).toBe(0o644);
   });
 
+  // The volume is writable by root in the OpenClaw container, so a symlink in
+  // it is attacker-chosen. chown follows a symlink to its target, which here is
+  // a path in the PINCHY container (e.g. /entrypoint.sh): root would hand it to
+  // uid 999, and 999 could then rewrite what root runs on the next start.
+  it("never chowns through a symlink planted in the volume", () => {
+    const outside = join(root, "outside-target");
+    writeFileSync(outside, "x\n");
+    const links = [
+      join(configDir, "openclaw.json.bak"),
+      join(configDir, "pinchy-link"),
+      join(configDir, "agents", "a1", "planted"),
+    ];
+    mkdirSync(join(configDir, "workspaces", "a1"), { recursive: true });
+    links.push(join(configDir, "workspaces", "a1", "x"));
+    for (const l of links) symlinkSync(outside, l);
+
+    run();
+
+    const chowned = chownedPaths();
+    for (const l of links) expect(chowned).not.toContain(l);
+    expect(chowned).not.toContain(outside);
+    // Real entries are still handed over.
+    expect(chowned).toContain(join(configDir, "openclaw.json"));
+  });
+
+  // `find ! -type l` only checks; chown acts afterwards and re-resolves its
+  // argument. This volume is writable by uid 0 in the OpenClaw container, which
+  // can retrigger this pass at will, so a name that was a real file when find
+  // looked can be a symlink by the time chown runs — or a parent directory can.
+  // `-h` makes chown act on the link itself; `-execdir` runs it from inside the
+  // directory on a bare name, so there is no parent path left to swap.
+  it.skipIf(!GNU_FIND)(
+    "chowns with -h, from inside the containing directory, on a bare name",
+    () => {
+      mkdirSync(join(configDir, "workspaces", "a1"), { recursive: true });
+      writeFileSync(join(configDir, "workspaces", "a1", "AGENTS.md"), "# a1\n");
+
+      run();
+
+      const calls = readFileSync(`${chownLog}.raw`, "utf8").split("\n").filter(Boolean);
+      expect(calls.length).toBeGreaterThan(0);
+      for (const call of calls) {
+        const [, argLine] = call.split("\t");
+        const args = argLine.split(" ");
+        expect(args[0], call).toBe("-h");
+        for (const path of args.slice(2)) expect(path, call).toMatch(/^(\.\/)?[^/]+$/);
+      }
+      // And that is not an accident of one directory: a file two levels down is
+      // chowned from the directory it lives in.
+      const agentDir = join(configDir, "workspaces", "a1");
+      expect(calls.some((call) => call.startsWith(`${agentDir}\t`))).toBe(true);
+    }
+  );
+
   // The Dockerfile's `mkdir -p` creates /openclaw-config as root:0755, but the
   // directory mode is not always 0755 in fresh CI volumes and uid 999 has to be
   // able to stat and enter it.
@@ -272,6 +352,90 @@ describe("fix-volume-ownership.sh", () => {
     run();
 
     expect(statSync(configDir).mode & 0o777).toBe(0o755);
+  });
+});
+
+// chmod has no no-follow form, and find's `-type f` is stale by the time chmod
+// runs: root in the OpenClaw container can swap the name for a symlink in
+// between. The mode repair opens with O_NOFOLLOW and fchmods the descriptor
+// (perl, which node:24-slim has), so it is never the chmod on PATH.
+describe("fix-volume-ownership.sh mode repair", () => {
+  it("closes openclaw.json without calling the chmod on PATH", () => {
+    const realChmod = execFileSync("bash", ["-c", "command -v chmod"], {
+      encoding: "utf8",
+    }).trim();
+    const chmodLog = join(root, "chmod.log");
+    writeFileSync(
+      join(binDir, "chmod"),
+      `#!/bin/bash\necho "$@" >> '${chmodLog}'\nexec '${realChmod}' "$@"\n`
+    );
+    chmodSync(join(binDir, "chmod"), 0o755);
+    for (const name of ["openclaw.json", "openclaw.json.bak"]) {
+      writeFileSync(join(configDir, name), "{}\n");
+      chmodSync(join(configDir, name), 0o666);
+    }
+
+    run();
+
+    expect(statSync(join(configDir, "openclaw.json")).mode & 0o777).toBe(0o600);
+    expect(statSync(join(configDir, "openclaw.json.bak")).mode & 0o777).toBe(0o600);
+    // Only the volume root's `chmod 0755` is the PATH chmod's business.
+    const calls = existsSync(chmodLog) ? readFileSync(chmodLog, "utf8") : "";
+    expect(calls).not.toContain("openclaw.json");
+  });
+
+  // `chmod go-rwx` cleared the group and other bits and kept the owner's.
+  it.each([
+    ["755", "700"],
+    ["644", "600"],
+  ])("takes a %s openclaw.json* to %s, keeping the owner's bits", (before, after) => {
+    const file = join(configDir, "openclaw.json.bak");
+    writeFileSync(file, "{}\n");
+    chmodSync(file, parseInt(before, 8));
+
+    run();
+
+    expect(statSync(file).mode & 0o777).toBe(parseInt(after, 8));
+  });
+
+  // find's `-type f` is stale by the time perl opens the name: swapped for a FIFO,
+  // an O_RDONLY open would block until a writer shows up and hang the entrypoint
+  // (and the 50 ms watcher on the other side, which runs the same line).
+  it.each(["config/fix-volume-ownership.sh", "config/fix-config-permissions.sh"])(
+    "%s: the no-follow chmod does not hang on, or change, a FIFO",
+    (file) => {
+      const pl = readFileSync(resolve(REPO_ROOT, file), "utf8").match(
+        /^CHMOD_NOFOLLOW_PL='(.*)'$/m
+      )?.[1] as string;
+      const fifo = join(root, "swapped-in");
+      execFileSync("mkfifo", [fifo]);
+      chmodSync(fifo, 0o644);
+
+      execFileSync("perl", ["-e", pl, "0600", fifo], { timeout: 5000 });
+      execFileSync("perl", ["-e", pl, "go-rwx", fifo], { timeout: 5000 });
+
+      expect(statSync(fifo).mode & 0o777).toBe(0o644);
+    }
+  );
+
+  it("refuses to run without perl rather than leave the modes open", () => {
+    expect(() =>
+      execFileSync("/bin/sh", [SCRIPT], {
+        env: { PATH: binDir, OPENCLAW_CONFIG_DIR: configDir, NODE_ENV: "test" },
+        stdio: ["ignore", "pipe", "pipe"],
+        encoding: "utf8",
+      })
+    ).toThrow(/perl missing/);
+  });
+
+  // config/fix-config-permissions.sh is copied into the OpenClaw image and this
+  // script into the Pinchy image, so they cannot share a file without a new COPY
+  // in each Dockerfile; the one line is kept in step instead.
+  it("uses the same no-follow perl as fix-config-permissions.sh", () => {
+    const pl = (file: string) =>
+      readFileSync(resolve(REPO_ROOT, file), "utf8").match(/^CHMOD_NOFOLLOW_PL='(.*)'$/m)?.[1];
+    expect(pl("config/fix-volume-ownership.sh")).toContain("O_NOFOLLOW");
+    expect(pl("config/fix-volume-ownership.sh")).toBe(pl("config/fix-config-permissions.sh"));
   });
 });
 
