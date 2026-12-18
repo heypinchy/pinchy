@@ -119,7 +119,7 @@ import { buildGatewayBlock } from "./gateway";
 import { aggregateEmailPermissionsByAgent, buildEmailAgentConfigs } from "./email-agent-config";
 import { personalAgentsByOwner, telegramDirectTarget } from "@/lib/telegram-routing";
 import { isMcpEnabled } from "@/lib/feature-flags";
-import { buildNativeMcp, type NativeMcpConnectionInput } from "./native-mcp";
+import { ambiguousMcpToolNames, buildNativeMcp, type NativeMcpConnectionInput } from "./native-mcp";
 import type { McpIntegrationData, McpTool } from "@/lib/integrations/types";
 
 /**
@@ -1426,6 +1426,7 @@ async function regenerateOpenClawConfigOnce(options: RegenerateOptions): Promise
     // the config honest about what's actually reachable.
     const mcpConnectionsById = new Map<string, typeof integrationConnections.$inferSelect>();
     const mcpAgentToolsByConn = new Map<string, Record<string, string[]>>();
+    const ambiguousByConn = new Map<string, Set<string>>();
 
     for (const row of allPermissions) {
       const perm = row.agent_connection_permissions;
@@ -1447,6 +1448,21 @@ async function regenerateOpenClawConfigOnce(options: RegenerateOptions): Promise
         ((conn.data as McpIntegrationData | null)?.tools ?? []).map((t) => t.name)
       );
       if (!syncedTools.has(perm.operation)) continue;
+
+      // COLLISION FILTER: a tool whose safe name equals a sibling's can't be
+      // gated (see ambiguousMcpToolNames). Dropping it here, with the drift
+      // filter, keeps tools.allow, the skill body and the mcp.servers entry on
+      // one intersection: nothing is advertised that isn't allowed.
+      if (!ambiguousByConn.has(conn.id)) {
+        const ambiguous = ambiguousMcpToolNames(conn.id, [...syncedTools]);
+        ambiguousByConn.set(conn.id, ambiguous);
+        if (ambiguous.size > 0) {
+          console.warn(
+            `[mcp] connection ${conn.id}: tools whose safe names collide are never allowed: ${[...ambiguous].join(", ")}`
+          );
+        }
+      }
+      if (ambiguousByConn.get(conn.id)!.has(perm.operation)) continue;
 
       if (!mcpAgentToolsByConn.has(conn.id)) mcpAgentToolsByConn.set(conn.id, {});
       const agentTools = mcpAgentToolsByConn.get(conn.id)!;

@@ -465,3 +465,73 @@ describe("McpPermissionSection — mount-time onChange", () => {
     });
   });
 });
+
+describe("McpPermissionSection — tools whose safe names collide", () => {
+  const collidingTools = [
+    { name: "foo.bar", description: "dot" },
+    { name: "foo-bar", description: "dash" },
+    { name: "foo_baz", description: "ok" },
+  ];
+
+  it("shows an ambiguous tool disabled and unchecked, with the reason", async () => {
+    const conn = makeMcpConnection("mcp-1", "GitHub MCP", collidingTools);
+    mockAgentIntegrations();
+
+    render(<McpPermissionSection agentId="agent-1" connections={[conn]} onChange={vi.fn()} />);
+
+    const dotted = await screen.findByLabelText("foo.bar");
+    expect(dotted).toBeDisabled();
+    expect(dotted).not.toBeChecked();
+    expect(screen.getByLabelText("foo-bar")).toBeDisabled();
+    expect(screen.getByLabelText("foo_baz")).toBeEnabled();
+    expect(screen.getAllByText(/same name as another tool/i)).toHaveLength(2);
+    expect(screen.getByText("0 of 1 tools enabled")).toBeInTheDocument();
+  });
+
+  it("drops a grant held before the upgrade from the payload instead of re-sending it", async () => {
+    const onChange = vi.fn();
+    const conn = makeMcpConnection("mcp-1", "GitHub MCP", collidingTools);
+    mockAgentIntegrations([
+      {
+        connectionId: "mcp-1",
+        connectionType: "mcp",
+        permissions: [
+          { model: "mcp", operation: "foo.bar" },
+          { model: "mcp", operation: "foo_baz" },
+        ],
+      },
+    ]);
+
+    render(<McpPermissionSection agentId="agent-1" connections={[conn]} onChange={onChange} />);
+
+    await waitFor(() => {
+      expect(onChange).toHaveBeenLastCalledWith(
+        [{ connectionId: "mcp-1", permissions: [{ model: "mcp", operation: "foo_baz" }] }],
+        false
+      );
+    });
+    expect(screen.getByLabelText("foo.bar")).not.toBeChecked();
+  });
+
+  it("select-all skips ambiguous tools", async () => {
+    const onChange = vi.fn();
+    const conn = makeMcpConnection("mcp-1", "GitHub MCP", [
+      { name: "pull_request.read" },
+      { name: "pull_request-read" },
+      { name: "pull_request_list" },
+      { name: "pull_request_merge" },
+    ]);
+    mockAgentIntegrations();
+
+    render(<McpPermissionSection agentId="agent-1" connections={[conn]} onChange={onChange} />);
+
+    await userEvent.click(await screen.findByLabelText("Select all Pull Requests tools"));
+
+    await waitFor(() => {
+      const ops = onChange.mock.calls
+        .at(-1)?.[0]?.[0]
+        ?.permissions.map((p: { operation: string }) => p.operation);
+      expect(ops).toEqual(["pull_request_list", "pull_request_merge"]);
+    });
+  });
+});

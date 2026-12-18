@@ -221,3 +221,124 @@ describe("parity with OpenClaw's safeToolNameCandidate (attempt 1)", () => {
     }
   });
 });
+
+// OpenClaw sorts a server's tools (localeCompare on toolName) and runs
+// buildSafeToolName for each against ONE lowercase reserved set, so a renamed
+// `X-2` can take the plain name of a sibling that has no collision of its own.
+describe("parity with OpenClaw's buildSafeToolName (rename chains)", () => {
+  const dist = join(process.cwd(), "node_modules/openclaw/dist");
+
+  type BuildSafeToolName = (a: {
+    serverName: string;
+    toolName: string;
+    reservedNames: Set<string>;
+  }) => string;
+
+  async function loadBuildSafeToolName(): Promise<BuildSafeToolName> {
+    const file = readdirSync(dist).find((n) => /^agent-bundle-mcp-names-.*\.mjs$/.test(n));
+    if (!file) throw new Error(`no agent-bundle-mcp-names chunk in ${dist}`);
+    const mod = await import(/* @vite-ignore */ join(dist, file));
+    const fn = Object.values(mod).find((f) => {
+      if (typeof f !== "function" || (f as (a: unknown) => unknown).length !== 1) return false;
+      try {
+        // Only buildSafeToolName renames a reserved name; the candidate builder doesn't.
+        return (
+          (f as BuildSafeToolName)({
+            serverName: "s",
+            toolName: "t",
+            reservedNames: new Set(["s__t"]),
+          }) === "s__t-2"
+        );
+      } catch {
+        return false;
+      }
+    });
+    if (!fn) throw new Error("buildSafeToolName not found in the OpenClaw chunk");
+    return fn as BuildSafeToolName;
+  }
+
+  /** What OpenClaw really registers for each raw tool of one server. */
+  function openClawNames(build: BuildSafeToolName, connectionId: string, tools: string[]) {
+    const serverName = mcpServerKey(connectionId);
+    const reserved = new Set<string>();
+    const out = new Map<string, string>();
+    for (const toolName of [...new Set(tools)].toSorted((a, b) => a.localeCompare(b))) {
+      const name = build({ serverName, toolName, reservedNames: reserved });
+      reserved.add(name.toLowerCase());
+      out.set(toolName, name);
+    }
+    return out;
+  }
+
+  /** Every non-flagged tool's emitted name must resolve (case-insensitively) to itself only. */
+  function expectSafe(build: BuildSafeToolName, connectionId: string, tools: string[]) {
+    const real = openClawNames(build, connectionId, tools);
+    const flagged = ambiguousMcpToolNames(connectionId, tools);
+    for (const tool of real.keys()) {
+      if (flagged.has(tool)) continue;
+      const emitted = nativeMcpToolName(connectionId, tool).toLowerCase();
+      const hits = [...real].filter(([, name]) => name.toLowerCase() === emitted).map(([t]) => t);
+      expect(hits, `tools ${JSON.stringify(tools)}: emitted name of ${tool}`).toEqual([tool]);
+    }
+  }
+
+  const longId = "7bbfbc51-68f2-4122-882c-76ce6eff64cd"; // 30-char key, 32-char tool budget
+
+  it("resolves list/List/list-2/list-2-2 exactly as OpenClaw does (the rename chain)", async () => {
+    const build = await loadBuildSafeToolName();
+    const tools = ["list", "List", "list-2", "list-2-2"];
+    const real = openClawNames(build, longId, tools);
+    // Sanity: this is the chain the review found.
+    expect([...real.values()].map((n) => n.split("__")[1]).toSorted()).toEqual(
+      ["List-2", "list", "list-2-2", "list-2-2-2"].toSorted()
+    );
+    expectSafe(build, longId, tools);
+    expect(ambiguousMcpToolNames(longId, tools)).toEqual(new Set(tools));
+  });
+
+  it("does not over-flag a plain X / X-2 pair that OpenClaw keeps apart", () => {
+    expect(ambiguousMcpToolNames(longId, ["page", "page-2", "other"])).toEqual(new Set());
+  });
+
+  it("flags a chain that only arises through truncation", async () => {
+    const build = await loadBuildSafeToolName();
+    const budget = 64 - mcpServerKey(longId).length - 2;
+    const base = "a".repeat(budget);
+    const tools = [`${base}_x`, `${base}_y`, `${base.slice(0, budget - 2)}-2`];
+    expectSafe(build, longId, tools);
+  });
+
+  it("holds for every small tool set over a collision-prone alphabet", async () => {
+    const build = await loadBuildSafeToolName();
+    const parts = ["a", "A", "-", "2", "3", "."];
+    const names: string[] = [];
+    const gen = (prefix: string, depth: number) => {
+      if (prefix) names.push(prefix);
+      if (depth === 0) return;
+      for (const p of parts) gen(prefix + p, depth - 1);
+    };
+    gen("", 4);
+    // Deterministic LCG so a failure is reproducible.
+    let seed = 12345;
+    const rnd = (n: number) => {
+      seed = (seed * 1103515245 + 12345) & 0x7fffffff;
+      return seed % n;
+    };
+    for (let i = 0; i < 3000; i++) {
+      // Variants of one base (case, `-N` suffixes, `.`/`-` swaps) are what chain.
+      const base = names[rnd(names.length)];
+      const variants = [
+        base,
+        base.toUpperCase(),
+        `${base}-2`,
+        `${base}-3`,
+        `${base}-2-2`,
+        `${base.toUpperCase()}-2`,
+        base.replace(".", "-"),
+        names[rnd(names.length)],
+      ];
+      const tools = variants.filter(() => rnd(2) === 0);
+      expectSafe(build, longId, tools);
+    }
+  });
+});

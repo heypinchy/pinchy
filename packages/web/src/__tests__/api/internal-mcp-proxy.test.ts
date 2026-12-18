@@ -206,6 +206,42 @@ describe("MCP credential proxy route", () => {
     expect(global.fetch).not.toHaveBeenCalled();
   });
 
+  describe("tools whose safe names collide (an old grant from before the guard)", () => {
+    const ambiguousConn = () =>
+      makeConn({
+        data: {
+          url: "https://api.githubcopilot.com/mcp/",
+          transport: "http",
+          tools: [{ name: "getIssue" }, { name: "getissue" }, { name: "list_repos" }],
+        },
+      });
+
+    it("returns 403 when the only grants are on ambiguous tools", async () => {
+      mockDbSelectResult(ambiguousConn());
+      grantRows = [{ operation: "getIssue" }];
+      const res = await POST(makeRequest(), { params });
+      expect(res.status).toBe(403);
+      expect(global.fetch).not.toHaveBeenCalled();
+    });
+
+    it("refuses a call to an ambiguous tool but still forwards an unambiguous granted one", async () => {
+      mockDbSelectResult(ambiguousConn());
+      grantRows = [{ operation: "getIssue" }, { operation: "list_repos" }];
+      const call = (name: string) => ({
+        jsonrpc: "2.0",
+        id: 3,
+        method: "tools/call",
+        params: { name, arguments: {} },
+      });
+      const refused = await POST(makeRequest(call("getIssue")), { params });
+      expect((await refused.json()).error.code).toBe(-32602);
+      expect(global.fetch).not.toHaveBeenCalled();
+      const ok = await POST(makeRequest(call("list_repos")), { params });
+      expect(ok.status).toBe(200);
+      expect(global.fetch).toHaveBeenCalledTimes(1);
+    });
+  });
+
   describe("tools/call is limited to granted tools", () => {
     // build.ts advertises only granted tools to each agent (tools.allow), but
     // that filter lives in OpenClaw. The upstream token reaches this proxy

@@ -427,6 +427,65 @@ describe("MCP config generation (native + proxy)", () => {
     warn.mockRestore();
   });
 
+  it("COLLISION: the skill body never names an ambiguous tool, and a grant-only-ambiguous agent gets no server", async () => {
+    const mixed = makeAgent({ id: "agent-mixed" });
+    const only = makeAgent({ id: "agent-only-ambiguous" });
+    const conn = makeMcpConnection({
+      id: "conn-skill-coll",
+      tools: [
+        { name: "getIssue", description: "", inputSchema: {} },
+        { name: "getissue", description: "", inputSchema: {} },
+        { name: "list_repos", description: "", inputSchema: {} },
+      ],
+    });
+    mockDb(
+      [mixed, only],
+      [
+        makeMcpPermRow("agent-mixed", "getIssue", conn),
+        makeMcpPermRow("agent-mixed", "list_repos", conn),
+        makeMcpPermRow("agent-only-ambiguous", "getissue", conn),
+      ]
+    );
+    mockedReadFileSync.mockReturnValue(JSON.stringify(gatewayConfig));
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+
+    await regenerateOpenClawConfig();
+
+    const skills = mockedWriteFileSync.mock.calls.filter(
+      (c) => typeof c[0] === "string" && (c[0] as string).endsWith("SKILL.md")
+    );
+    const skillFor = (agentId: string) =>
+      skills.find((c) => (c[0] as string).includes(agentId))?.[1] as string | undefined;
+    expect(skillFor("agent-mixed")).toContain("list_repos");
+    expect(skillFor("agent-mixed")).not.toMatch(/getIssue/i);
+    // No grant survives for this agent, so no skill is written for it at all.
+    expect(skillFor("agent-only-ambiguous")).toBeUndefined();
+    const config = JSON.parse(getWrittenConfigString());
+    expect(config.agents.entries["agent-only-ambiguous"].skills ?? []).toEqual(
+      expect.not.arrayContaining([expect.stringMatching(/^mcp-/)])
+    );
+    warn.mockRestore();
+  });
+
+  it("COLLISION: registers no mcp.servers entry when every grant on the connection is ambiguous", async () => {
+    const agent = makeAgent({ id: "agent-amb" });
+    const conn = makeMcpConnection({
+      id: "conn-amb-only",
+      tools: [
+        { name: "foo.bar", description: "", inputSchema: {} },
+        { name: "foo-bar", description: "", inputSchema: {} },
+      ],
+    });
+    mockDb([agent], [makeMcpPermRow("agent-amb", "foo.bar", conn)]);
+    mockedReadFileSync.mockReturnValue(JSON.stringify(gatewayConfig));
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+
+    await regenerateOpenClawConfig();
+
+    expect(JSON.parse(getWrittenConfigString()).mcp).toBeUndefined();
+    warn.mockRestore();
+  });
+
   it("DRIFT FILTER: omits the connection from mcp.servers when EVERY granted tool has drifted out", async () => {
     const agent = makeAgent({ id: "agent-all-drifted" });
     const conn = makeMcpConnection({

@@ -97,7 +97,7 @@ A connection alone doesn't give any agent access — you grant specific tools pe
 
 Grant only what the agent actually needs — it's easier to add more later than to explain why an agent took an action you didn't expect.
 
-A few tools can't be granted: if two tools on one server have names that become identical once made safe (differing only in case, punctuation, or past the length limit, like `foo.bar` and `foo-bar`), Pinchy can't tell them apart, so it refuses both. Ask the server's maintainer to give them distinct names.
+A few tools can't be granted: if two tools on one server have names that become identical once made safe (differing only in case, punctuation, or past the length limit, like `foo.bar` and `foo-bar`), Pinchy can't tell them apart, so it refuses both. The same goes for a name like `list-2` next to `list` and `List`, because OpenClaw numbers the duplicates `-2`, `-3` and so on. In the Permissions tab these tools show as disabled with the reason, and select-all skips them. Ask the server's maintainer to give them distinct names.
 
 ## 4. Test it
 

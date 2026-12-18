@@ -114,14 +114,45 @@ export function nativeMcpToolName(connectionId: string, toolName: string): strin
  * and truncation to the tool budget.
  */
 export function ambiguousMcpToolNames(connectionId: string, toolNames: string[]): Set<string> {
+  const unique = [...new Set(toolNames)];
+  const budget = Math.max(1, TOOL_NAME_MAX_TOTAL - mcpServerKey(connectionId).length - 2);
+  const fragment = (raw: string) => sanitizeToolFragment(raw).slice(0, budget).toLowerCase();
+
   const byName = new Map<string, string[]>();
-  for (const raw of new Set(toolNames)) {
-    const materialized = nativeMcpToolName(connectionId, raw).toLowerCase();
-    byName.set(materialized, [...(byName.get(materialized) ?? []), raw]);
+  for (const raw of unique) {
+    const key = fragment(raw);
+    byName.set(key, [...(byName.get(key) ?? []), raw]);
   }
   const ambiguous = new Set<string>();
   for (const group of byName.values()) {
     if (group.length > 1) group.forEach((raw) => ambiguous.add(raw));
+  }
+
+  // Rename chains. OpenClaw renames the loser of a clash to `X-2`, `X-3`, … from
+  // one shared reserved set, so a renamed tool can land on the plain name of a
+  // sibling that has no clash of its own (`list`, `List`, `list-2`: `List` becomes
+  // `list-2`'s name, `list-2` moves to `list-2-2`). A tool is only ever renamed
+  // when it clashes or when another renamed tool took its name, so: flag every
+  // tool whose own name is `<flagged tool's name>-N`, until nothing new is
+  // flagged. Independent of OpenClaw's sort order, hence safe for any of them.
+  let grew = true;
+  while (grew) {
+    grew = false;
+    for (const raw of unique) {
+      if (ambiguous.has(raw)) continue;
+      const mine = fragment(raw);
+      const suffix = /-\d+$/.exec(mine)?.[0];
+      if (!suffix) continue;
+      const takenByRename = [...ambiguous].some(
+        (other) =>
+          other !== raw &&
+          fragment(other).slice(0, Math.max(1, budget - suffix.length)) + suffix === mine
+      );
+      if (takenByRename) {
+        ambiguous.add(raw);
+        grew = true;
+      }
+    }
   }
   return ambiguous;
 }
@@ -161,9 +192,14 @@ export function buildNativeMcp(
     };
 
     const ambiguous = ambiguousMcpToolNames(conn.id, conn.connectionTools);
-    if (ambiguous.size > 0) {
+    const dropped = new Set(
+      Object.values(conn.agentTools)
+        .flat()
+        .filter((t) => ambiguous.has(t))
+    );
+    if (dropped.size > 0) {
       console.warn(
-        `[mcp] connection ${conn.id}: tools whose safe names collide are never allowed: ${[...ambiguous].join(", ")}`
+        `[mcp] connection ${conn.id}: tools whose safe names collide are never allowed: ${[...dropped].join(", ")}`
       );
     }
 
