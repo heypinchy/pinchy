@@ -49,22 +49,42 @@ export async function agentRanToolSince(
   userId: string,
   since: Date
 ): Promise<boolean> {
-  const actorIds = new Set(await resolveActorIdMatchSet(userId));
-  actorIds.add(userId.toLowerCase());
   const [row] = await db
     .select({ id: auditLog.id })
     .from(auditLog)
-    .where(
-      and(
-        eq(auditLog.resource, `agent:${agentId}`),
-        like(auditLog.eventType, "tool.%"),
-        gte(auditLog.timestamp, since),
-        eq(auditLog.actorType, "user"),
-        inArray(auditLog.actorId, [...actorIds])
-      )
-    )
+    .where(await toolRowsSince(agentId, userId, since))
     .limit(1);
   return !!row;
+}
+
+/**
+ * The names of the tools the agent ran for `userId` since `since`, each once
+ * (`tool.email_send` → `email_send`). Same scope as `agentRanToolSince`; used
+ * where the question is not "did anything run" but "was all of it safe to run
+ * again" (the refusal fallback).
+ */
+export async function agentToolNamesSince(
+  agentId: string,
+  userId: string,
+  since: Date
+): Promise<string[]> {
+  const rows = await db
+    .selectDistinct({ eventType: auditLog.eventType })
+    .from(auditLog)
+    .where(await toolRowsSince(agentId, userId, since));
+  return rows.map((r) => r.eventType.slice("tool.".length));
+}
+
+async function toolRowsSince(agentId: string, userId: string, since: Date) {
+  const actorIds = new Set(await resolveActorIdMatchSet(userId));
+  actorIds.add(userId.toLowerCase());
+  return and(
+    eq(auditLog.resource, `agent:${agentId}`),
+    like(auditLog.eventType, "tool.%"),
+    gte(auditLog.timestamp, since),
+    eq(auditLog.actorType, "user"),
+    inArray(auditLog.actorId, [...actorIds])
+  );
 }
 
 export interface RecordChatSessionErrorInput {

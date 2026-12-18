@@ -12,6 +12,7 @@ import {
   supersedeChatSessionErrors,
   dismissChatSessionError,
   agentRanToolSince,
+  agentToolNamesSince,
   resolveRetryGate,
   ACTIVE_ERROR_MAX_AGE_MS,
 } from "@/server/chat-session-errors";
@@ -533,5 +534,48 @@ describe("agentRanToolSince", () => {
     });
 
     expect(await agentRanToolSince(agent.id, user.id, cutoff)).toBe(true);
+  });
+});
+
+describe("agentToolNamesSince", () => {
+  it("lists the tool names the caller's agent ran since the cutoff, scoped like agentRanToolSince", async () => {
+    const caller = await seedUser({ role: "member" });
+    const colleague = await seedUser({ role: "member" });
+    const agent = await seedAgent(caller.id);
+    const cutoff = new Date(Date.now() - 1000);
+
+    expect(await agentToolNamesSince(agent.id, caller.id, cutoff)).toEqual([]);
+
+    for (const [actor, tool] of [
+      [caller.id, "knowledge_search"],
+      [caller.id, "email_send"],
+      [caller.id, "email_send"],
+      [colleague.id, "odoo_create"],
+    ]) {
+      await appendAuditLog({
+        actorType: "user",
+        actorId: actor,
+        eventType: `tool.${tool}`,
+        resource: `agent:${agent.id}`,
+        outcome: "success",
+      });
+    }
+    // An unrelated event on the same agent is not a tool.
+    await appendAuditLog({
+      actorType: "user",
+      actorId: caller.id,
+      eventType: "chat.agent_error",
+      resource: `agent:${agent.id}`,
+      outcome: "failure",
+    });
+
+    expect((await agentToolNamesSince(agent.id, caller.id, cutoff)).sort()).toEqual([
+      "email_send",
+      "knowledge_search",
+    ]);
+    expect(await agentToolNamesSince("other-agent", caller.id, cutoff)).toEqual([]);
+    expect(await agentToolNamesSince(agent.id, caller.id, new Date(Date.now() + 60_000))).toEqual(
+      []
+    );
   });
 });
