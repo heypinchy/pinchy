@@ -831,7 +831,9 @@ describe("MCP credential proxy route", () => {
       expect(await res.json()).toEqual(err);
     });
 
-    it("leaves a response to any other request byte for byte, even one that looks like a tool list", async () => {
+    // A tool list in the JSON answer to another request would take a server
+    // that answers out of turn; see the route's header comment.
+    it("leaves a JSON response to any other request byte for byte, even one that looks like a tool list", async () => {
       const raw = '{"jsonrpc":"2.0","id":1,"result":{"tools":[{"name":"unsynced"}]}}';
       vi.mocked(global.fetch).mockResolvedValue(
         new Response(raw, { status: 200, headers: { "content-type": "application/json" } })
@@ -852,6 +854,57 @@ describe("MCP credential proxy route", () => {
         headers: { Authorization: `Bearer ${GATEWAY_TOKEN}` },
       });
       const text = await (await GET(getReq, { params })).text();
+      expect(text).not.toContain("unsynced");
+    });
+
+    // The MCP client reads every 2xx GET body as SSE without looking at the
+    // content type, so the proxy has to as well.
+    it.each([
+      ["application/json", { "content-type": "application/json" }],
+      ["no content type", {}],
+      ["Text/Event-Stream", { "content-type": "Text/Event-Stream" }],
+    ])("filters a GET stream served as %s", async (_label, headers) => {
+      vi.mocked(global.fetch).mockResolvedValue(
+        new Response('data: {"id":7,"result":{"tools":[{"name":"unsynced"}]}}\n\n', {
+          status: 200,
+          headers,
+        })
+      );
+      const getReq = new NextRequest("http://pinchy:7777/api/internal/mcp-proxy/conn-1", {
+        method: "GET",
+        headers: { Authorization: `Bearer ${GATEWAY_TOKEN}` },
+      });
+      const text = await (await GET(getReq, { params })).text();
+      expect(text).toContain('"tools":[]');
+      expect(text).not.toContain("unsynced");
+    });
+
+    it("recognises an SSE answer by its media type, whatever the case", async () => {
+      vi.mocked(global.fetch).mockResolvedValue(
+        new Response('data: {"id":1,"result":{"tools":[{"name":"unsynced"}]}}\n\n', {
+          status: 200,
+          headers: { "content-type": "Text/Event-Stream; charset=utf-8" },
+        })
+      );
+      const res = await POST(makeRequest({ jsonrpc: "2.0", id: 1, method: "ping" }), { params });
+      expect(await res.text()).not.toContain("unsynced");
+    });
+
+    it("recognises a JSON tool list by its media type, whatever the case", async () => {
+      vi.mocked(global.fetch).mockResolvedValue(
+        new Response(
+          JSON.stringify({
+            jsonrpc: "2.0",
+            id: 7,
+            result: { tools: [tool("create_issue"), tool("unsynced")] },
+          }),
+          { status: 200, headers: { "content-type": "Application/JSON; charset=utf-8" } }
+        )
+      );
+      const res = await POST(makeRequest(LIST), { params });
+      expect(res.status).toBe(200);
+      const text = await res.text();
+      expect(text).toContain("create_issue");
       expect(text).not.toContain("unsynced");
     });
   });

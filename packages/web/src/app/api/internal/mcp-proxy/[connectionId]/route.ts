@@ -29,7 +29,11 @@
 // (eventsource-parser) and is re-emitted event by event as it arrives — nothing
 // is held back waiting for the stream to end. A JSON body is buffered only when
 // the request asked for a tool list, and only up to the size OpenClaw itself
-// accepts for one.
+// accepts for one. A JSON answer to any other request is streamed through
+// untouched: a server that answers one request with the result of another is
+// not drifting but misbehaving, and such a server already controls every tool
+// result it returns. Buffering every tools/call answer to guard against it
+// would cost far more than it protects.
 import { NextRequest, NextResponse } from "next/server";
 import { validateGatewayToken } from "@/lib/gateway-auth";
 import { db } from "@/db";
@@ -496,8 +500,16 @@ async function proxy(request: NextRequest, connectionId: string): Promise<Respon
   // Tool lists are cut to the synced set (see the header comment). An SSE
   // stream is rewritten event by event as it flows; a JSON body only needs
   // reading when this request asked for a tool list.
-  const contentType = upstream.headers.get("content-type") ?? "";
-  if (upstream.body && contentType.includes("text/event-stream")) {
+  //
+  // What counts as SSE follows the MCP client: it reads every successful GET
+  // body as SSE whatever its content type, and on a POST compares the media
+  // type without its parameters and case-insensitively. Deciding it any other
+  // way would let a stream through that the client parses as events.
+  const mediaType = (upstream.headers.get("content-type") ?? "").split(";")[0].trim().toLowerCase();
+  const isSse =
+    mediaType === "text/event-stream" ||
+    (request.method === "GET" && upstream.status >= 200 && upstream.status < 300);
+  if (upstream.body && isSse) {
     return new Response(restrictSseStream(upstream.body, synced), {
       status: upstream.status,
       headers: responseHeaders,
