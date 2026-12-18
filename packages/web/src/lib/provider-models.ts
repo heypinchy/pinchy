@@ -241,7 +241,9 @@ export const BALANCED_PATTERNS: Record<ProviderName, RegExp> = {
   // The minor version is optional: Sonnet 5 is plain `claude-sonnet-5`.
   anthropic: /^anthropic\/claude-sonnet-\d+(?:-\d+)?(?:-\d{8})?$/,
   openai: /^openai\/gpt-([5-9]|\d{2,})(\.\d+)?(?:-\d{4}-\d{2}-\d{2})?$/,
-  google: /^google\/gemini-[2-9](?:\.\d+)?-pro(?:-\d{3})?$/,
+  // A stable Pro when Google ships one; until then the stable Flash that
+  // replaced the deprecated gemini-2.5-pro (the anchor) is the balanced pick.
+  google: /^google\/gemini-(?:[2-9](?:\.\d+)?-pro(?:-\d{3})?|3\.8-flash)$/,
   "ollama-cloud": /^ollama-cloud\/kimi-k2\.6$/,
   "ollama-local": /.*/,
 };

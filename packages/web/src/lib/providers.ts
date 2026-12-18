@@ -33,7 +33,7 @@ export const PROVIDERS: Record<ProviderName, ProviderConfig> = {
     authType: "api-key",
     settingsKey: "google_api_key",
     envVar: "GEMINI_API_KEY",
-    defaultModel: "google/gemini-2.5-pro",
+    defaultModel: "google/gemini-3.8-flash",
     placeholder: "AIza...",
   },
   "ollama-cloud": {

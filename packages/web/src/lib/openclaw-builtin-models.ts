@@ -196,8 +196,24 @@ const OPENAI_MODELS: BuiltinModelDefinition[] = [
   },
 ];
 
-// Prices: ai.google.dev/gemini-api/docs/pricing, read 2026-10-16.
+// Prices: ai.google.dev/gemini-api/docs/pricing, read 2026-10-16; Gemini 3.8
+// Flash read 2026-12-18 — its list price from 2027-01-01 ($1.50 / $7.50), not
+// the $0.75 / $3.75 launch rate that ends 2026-12-31, so the cost estimate does
+// not undercount from the new year on.
+//
+// Gemini 2.5 Pro stays listed for agents already pinned to it, but Google has
+// deprecated it and routes calls to gemini-3.8-flash; it is no default anywhere.
 const GOOGLE_MODELS: BuiltinModelDefinition[] = [
+  {
+    id: "gemini-3.8-flash",
+    name: "Gemini 3.8 Flash",
+    contextWindow: 1048576,
+    maxTokens: 65536,
+    reasoning: true,
+    vision: true,
+    input: ["text", "image"],
+    cost: { input: 1.5, output: 7.5, cacheRead: 0, cacheWrite: 0 },
+  },
   {
     id: "gemini-2.5-pro",
     name: "Gemini 2.5 Pro",
