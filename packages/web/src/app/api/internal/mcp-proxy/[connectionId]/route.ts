@@ -22,6 +22,7 @@ import { resolveExternalUrlTarget } from "@/lib/integrations/url-validation";
 import { pinnedFetch } from "@/lib/pinned-connection";
 import { isMcpEnabled } from "@/lib/feature-flags";
 import { sanitiseExtraHeaders } from "@/lib/integrations/mcp-client";
+import { ambiguousMcpToolNames } from "@/lib/openclaw-config/native-mcp";
 import type { McpIntegrationData } from "@/lib/integrations/types";
 
 // Request headers we must NOT copy verbatim to the upstream (this is OpenClaw's
@@ -203,8 +204,14 @@ async function proxy(request: NextRequest, connectionId: string): Promise<Respon
           );
   // The DB already filters by tool name; re-check here so a stale row can never
   // count as a grant on a tool the connection no longer has.
+  // Also drop tools whose safe names collide with a sibling's: build.ts never
+  // allows them, and a grant row written before that guard must not let a call
+  // reach whichever tool OpenClaw's case-insensitive matcher resolves it to.
   const synced = new Set(syncedToolNames);
-  const grantedTools = new Set(grants.map((g) => g.operation).filter((op) => synced.has(op)));
+  const ambiguous = ambiguousMcpToolNames(connectionId, syncedToolNames);
+  const grantedTools = new Set(
+    grants.map((g) => g.operation).filter((op) => synced.has(op) && !ambiguous.has(op))
+  );
   if (grantedTools.size === 0) {
     return NextResponse.json({ error: "No agent is granted this connection" }, { status: 403 });
   }
