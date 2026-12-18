@@ -16,17 +16,26 @@
  *
  * Storage is per (agent, user) key and, within a key, per tool name (latest start
  * only), so a busy tenant can never evict another turn's marker: there is no
- * global count cap, and a key is bounded by its distinct tool names. Entries
+ * global count cap; a key is bounded by its distinct tool names. Entries
  * expire by TTL on write.
  *
  * Shared through `globalThis` because the API route that writes them and the
  * WebSocket router that reads them may be separate module instances in the
  * one Node process (same reason as active-runs-singleton.ts).
  */
+import { boundIdForAudit } from "@/lib/audit-sanitize";
+
 const GLOBAL_KEY = "__pinchyToolStartMarkers" as const;
 
-/** A turn that outlives this has long since stopped being retryable. */
-const MARKER_TTL_MS = 10 * 60_000;
+/**
+ * How long a marker must outlive its start: the longest a run can last.
+ * Pinchy sets no `agents.defaults.timeoutSeconds`, so OpenClaw's default
+ * `DEFAULT_AGENT_TIMEOUT_SECONDS = 2880 * 60` (48 h, in its dist) applies; one
+ * hour of margin on top. Pruning earlier would let a late refusal replay a turn
+ * whose `email_send` started long before. Memory stays bounded by the distinct
+ * (agent, user, tool) triples seen within this window.
+ */
+const MARKER_TTL_MS = (48 + 1) * 3_600_000;
 
 /** key (`agentId` + lowercased `userId`) -> tool name -> latest start time (ms). */
 type Registry = Map<string, Map<string, number>>;
@@ -41,8 +50,9 @@ function registry(): Registry {
 }
 
 // JSON-encoded pair: no separator character can make two different keys collide.
+// The writer stores `boundIdForAudit(agentId)`; both sides normalise the same way.
 function keyOf(agentId: string, userId: string): string {
-  return JSON.stringify([agentId, userId.toLowerCase()]);
+  return JSON.stringify([boundIdForAudit(agentId), userId.toLowerCase()]);
 }
 
 export function recordToolStart(input: {

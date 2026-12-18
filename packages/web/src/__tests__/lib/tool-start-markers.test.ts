@@ -1,3 +1,4 @@
+import { boundIdForAudit } from "@/lib/audit-sanitize";
 import { beforeEach, describe, expect, it } from "vitest";
 import {
   clearToolStartMarkers,
@@ -33,14 +34,27 @@ describe("tool start markers", () => {
 
   it("drops markers older than the TTL on write", () => {
     const now = Date.now();
-    recordToolStart({ agentId: "a1", userId: "u1", toolName: "old", at: now - 11 * 60_000 });
+    recordToolStart({ agentId: "a1", userId: "u1", toolName: "old", at: now - 49 * 3_600_000 });
     recordToolStart({ agentId: "a1", userId: "u1", toolName: "new", at: now });
     expect(toolNamesStartedSince("a1", "u1", new Date(0))).toEqual(["new"]);
     // A stale key of another agent is pruned by any later write, too.
-    recordToolStart({ agentId: "a9", userId: "u9", toolName: "stale", at: now - 11 * 60_000 });
+    recordToolStart({ agentId: "a9", userId: "u9", toolName: "stale", at: now - 49 * 3_600_000 });
     recordToolStart({ agentId: "a1", userId: "u1", toolName: "new2", at: now });
     expect(toolNamesStartedSince("a9", "u9", new Date(0))).toEqual([]);
     expect(toolStartMarkerCount()).toBe(2);
+  });
+
+  it("keeps a marker older than 10 minutes through another tenant's write", () => {
+    const now = Date.now();
+    recordToolStart({ agentId: "a1", userId: "u1", toolName: "email_send", at: now - 12 * 60_000 });
+    recordToolStart({ agentId: "a2", userId: "u2", toolName: "read", at: now });
+    expect(toolNamesStartedSince("a1", "u1", new Date(now - 13 * 60_000))).toEqual(["email_send"]);
+  });
+
+  it("matches an over-long agent id through the same normalisation as the writer", () => {
+    const long = "x".repeat(500);
+    recordToolStart({ agentId: boundIdForAudit(long), userId: "u1", toolName: "email_send" });
+    expect(toolNamesStartedSince(long, "u1", new Date(Date.now() - 1000))).toEqual(["email_send"]);
   });
 
   it("keeps a turn's email_send start no matter how many starts happen elsewhere", () => {
