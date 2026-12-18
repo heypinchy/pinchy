@@ -286,6 +286,38 @@ describe("ApprovalsInbox", () => {
       );
     });
 
+    // A decision can take seconds to reach a busy agent runtime, so a person
+    // may answer a second card before the first comes back. The first one
+    // finishing must not hand the second its buttons back while it is still
+    // on its way: a second click there can only fail.
+    it("keeps a card's decision locked while it is under way, whatever another card does", async () => {
+      fetchPendingApprovals.mockResolvedValue({ approvals: many });
+      const settle: Array<() => void> = [];
+      submitApprovalDecision.mockImplementation(
+        () =>
+          new Promise((resolve) =>
+            settle.push(() => resolve({ ok: true, status: "approved", resumed: true }))
+          )
+      );
+      render(<ApprovalsInbox />);
+      await screen.findByText(/Agent 0 needs your confirmation/i);
+
+      fireEvent.click(await review(0));
+      await waitFor(() => expect(submitApprovalDecision).toHaveBeenCalledTimes(1));
+      const second = await review(2);
+      fireEvent.click(second);
+      await waitFor(() => expect(submitApprovalDecision).toHaveBeenCalledTimes(2));
+      expect(second).toHaveAttribute("aria-disabled", "true");
+
+      settle[0]();
+      await waitFor(() =>
+        expect(screen.queryByText(/Agent 0 needs your confirmation/i)).toBeNull()
+      );
+      expect(second).toHaveAttribute("aria-disabled", "true");
+      fireEvent.click(second);
+      expect(submitApprovalDecision).toHaveBeenCalledTimes(2);
+    });
+
     it("keeps the open card open when a newer confirmation arrives", async () => {
       fetchPendingApprovals.mockResolvedValue({ approvals: [older] });
       submitApprovalDecision.mockResolvedValue({ ok: true, status: "approved", resumed: true });

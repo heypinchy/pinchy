@@ -38,7 +38,7 @@ export function ApprovalsInbox() {
         <ApprovalCard
           key={a.id}
           approval={a}
-          busy={busy === a.id}
+          busy={busy(a.id)}
           open={a.id === openId}
           onOpen={() => open(a.id)}
           onDecide={(approval, decision) => void decide(approval, decision)}
