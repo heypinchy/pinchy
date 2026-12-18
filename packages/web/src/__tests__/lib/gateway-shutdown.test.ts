@@ -149,17 +149,62 @@ describe("gateway-shutdown.sh — wait_until_gateway_needs_restart", () => {
     await expect.poll(watchdog.returned, { timeout: 5000, interval: 100 }).toBe(true);
   }, 15_000);
 
-  it("returns when the process lives but its port stays closed", async () => {
-    await startFakeGateway().then(async ({ gateway }) => {
-      const watchdog = runWatchdog(gateway, {
-        GATEWAY_PORT: String(await closedPort()),
-        GATEWAY_WATCH_TICK: "0.1",
-        GATEWAY_PORT_CHECK_EVERY: "3",
-        GATEWAY_PORT_RECHECK_DELAY: "0.3",
-      });
-      await expect.poll(watchdog.returned, { timeout: 5000, interval: 100 }).toBe(true);
+  // A gateway that never opened its port is starting, not stuck: on the first
+  // start after an upgrade OpenClaw migrates its state for 70-80 s on a small
+  // VPS before it listens. A second gateway started beside it dies on the state
+  // lock the first one holds, after growing to ~600 MB.
+  it("does not report a live gateway whose port has never opened, before the startup grace", async () => {
+    const { gateway } = await startFakeGateway();
+    const watchdog = runWatchdog(gateway, {
+      GATEWAY_PORT: String(await closedPort()),
+      GATEWAY_WATCH_TICK: "0.1",
+      GATEWAY_PORT_CHECK_EVERY: "3",
+      GATEWAY_PORT_RECHECK_DELAY: "0.3",
+      GATEWAY_STARTUP_GRACE: "600",
     });
+    await new Promise((done) => setTimeout(done, 2500));
+    expect(watchdog.returned()).toBe(false);
   }, 15_000);
+
+  // A restart that leaves the old gateway alive can never work: it holds the
+  // state lock, so the new one always fails. The stuck one is stopped first.
+  it("stops the live gateway before returning once its port was open and then stays closed", async () => {
+    const { gateway, process: fake } = await startFakeGateway();
+    let fakeEnded = false;
+    fake.on("exit", () => (fakeEnded = true));
+    const server = answeringServer();
+    await new Promise<void>((done) => server.listen(0, "127.0.0.1", done));
+    const { port } = server.address() as { port: number };
+    const watchdog = runWatchdog(gateway, {
+      GATEWAY_PORT: String(port),
+      GATEWAY_WATCH_TICK: "0.1",
+      GATEWAY_PORT_CHECK_EVERY: "3",
+      GATEWAY_PORT_RECHECK_DELAY: "0.3",
+      GATEWAY_STARTUP_GRACE: "600",
+    });
+    await new Promise((done) => setTimeout(done, 1000));
+    expect(watchdog.returned()).toBe(false);
+
+    await new Promise<void>((done) => server.close(() => done()));
+    await expect.poll(watchdog.returned, { timeout: 8000, interval: 100 }).toBe(true);
+    expect(fakeEnded).toBe(true);
+  }, 20_000);
+
+  // A gateway hung during startup must still be recovered eventually.
+  it("stops and reports a never-opened live gateway after the startup grace", async () => {
+    const { gateway, process: fake } = await startFakeGateway();
+    let fakeEnded = false;
+    fake.on("exit", () => (fakeEnded = true));
+    const watchdog = runWatchdog(gateway, {
+      GATEWAY_PORT: String(await closedPort()),
+      GATEWAY_WATCH_TICK: "0.1",
+      GATEWAY_PORT_CHECK_EVERY: "3",
+      GATEWAY_PORT_RECHECK_DELAY: "0.3",
+      GATEWAY_STARTUP_GRACE: "2",
+    });
+    await expect.poll(watchdog.returned, { timeout: 8000, interval: 100 }).toBe(true);
+    expect(fakeEnded).toBe(true);
+  }, 20_000);
 
   // The reason the recheck exists: OpenClaw's own in-process restart closes the
   // port for a few seconds while the process stays up.
