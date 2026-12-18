@@ -1063,6 +1063,73 @@ describe("chowns never follow a symlink (check-to-use window)", () => {
 
 // start-openclaw.sh runs everything it contains when sourced, so the function is
 // cut out of it and run on its own.
+// chmod has no no-follow form, and a `find -type f` check is stale by the time it
+// runs. The repairs call a helper that opens the file with O_NOFOLLOW and
+// fchmods the descriptor, so a name swapped for a symlink is refused.
+describe("chmod_nofollow", () => {
+  function runChmod(mode: string, path: string): void {
+    execFileSync("bash", ["-c", `source '${SCRIPT}'; chmod_nofollow ${mode} '${path}'`], {
+      stdio: ["ignore", "pipe", "pipe"],
+      encoding: "utf8",
+    });
+  }
+
+  it("sets the mode of a regular file and of a directory", () => {
+    const file = join(root, "f");
+    const dir = join(root, "d");
+    writeFileSync(file, "x\n");
+    mkdirSync(dir);
+    chmodSync(file, 0o644);
+    chmodSync(dir, 0o755);
+
+    runChmod("0600", file);
+    runChmod("0700", dir);
+
+    expect(statSync(file).mode & 0o777).toBe(0o600);
+    expect(statSync(dir).mode & 0o777).toBe(0o700);
+  });
+
+  it("leaves the target of a symlink alone", () => {
+    const outside = join(root, "outside-target");
+    writeFileSync(outside, "x\n");
+    chmodSync(outside, 0o644);
+    const link = join(root, "link");
+    symlinkSync(outside, link);
+
+    runChmod("0600", link);
+
+    expect(statSync(outside).mode & 0o777).toBe(0o644);
+  });
+
+  it("is what the repairs use, never the chmod on PATH", () => {
+    writeFileSync(join(stateDir, "openclaw.json"), "{}\n");
+    chmodSync(join(stateDir, "openclaw.json"), 0o666);
+    writeFileSync(secretsFile, "{}\n");
+    chmodSync(secretsFile, 0o644);
+    mkdirSync(join(stateDir, "credentials"));
+    writeFileSync(join(stateDir, "credentials", "relay.secret"), "");
+    chmodSync(join(stateDir, "credentials", "relay.secret"), 0o644);
+    const chmodCalls = recordChmod();
+    const env = {
+      ...process.env,
+      PATH: `${binDir}${delimiter}${process.env.PATH ?? ""}`,
+      OPENCLAW_STATE_DIR: stateDir,
+      SECRETS_FILE: secretsFile,
+    };
+
+    execFileSync(
+      "bash",
+      ["-c", `source '${SCRIPT}'; fix_config_permissions; restore_credentials_privacy`],
+      { env, stdio: ["ignore", "pipe", "pipe"], encoding: "utf8" }
+    );
+
+    expect(statSync(join(stateDir, "openclaw.json")).mode & 0o777).toBe(0o600);
+    expect(statSync(secretsFile).mode & 0o777).toBe(0o600);
+    expect(statSync(join(stateDir, "credentials", "relay.secret")).mode & 0o777).toBe(0o600);
+    expect(chmodCalls()).toBe("");
+  });
+});
+
 describe("start-openclaw.sh ensure_secrets_root_owned", () => {
   const START_SCRIPT = resolve(REPO_ROOT, "config/start-openclaw.sh");
 
@@ -1071,7 +1138,7 @@ describe("start-openclaw.sh ensure_secrets_root_owned", () => {
       "bash",
       [
         "-c",
-        `eval "$(sed -n '/^ensure_secrets_root_owned() {/,/^}/p' '${START_SCRIPT}')"; ensure_secrets_root_owned`,
+        `source '${SCRIPT}'; eval "$(sed -n '/^ensure_secrets_root_owned() {/,/^}/p' '${START_SCRIPT}')"; ensure_secrets_root_owned`,
       ],
       {
         env: {
@@ -1108,6 +1175,34 @@ describe("start-openclaw.sh ensure_secrets_root_owned", () => {
     expect(chownedPaths()).toEqual([]);
     expect(statSync(outside).mode & 0o777).toBe(0o644);
     expect(out).toContain("symlink");
+  });
+
+  // The check above is stale by the time chown and chmod run: uid 999 owns the
+  // directory and can swap the file for a symlink in between. The stub chown
+  // does exactly that, mid-call.
+  it("does not touch a symlink's target when the file is swapped after the check", () => {
+    const outside = join(root, "outside-target");
+    writeFileSync(outside, "x\n");
+    chmodSync(outside, 0o644);
+    writeFileSync(secretsFile, "{}\n");
+    chmodSync(secretsFile, 0o644);
+    writeFileSync(
+      join(binDir, "chown"),
+      `#!/bin/bash\nrm -f '${secretsFile}'\nln -s '${outside}' '${secretsFile}'\n`
+    );
+    chmodSync(join(binDir, "chown"), 0o755);
+
+    runEnsure();
+
+    expect(statSync(outside).mode & 0o777).toBe(0o644);
+  });
+
+  it("chowns without following a symlink", () => {
+    writeFileSync(secretsFile, "{}\n");
+
+    runEnsure();
+
+    expect(readFileSync(chownLog, "utf8")).toContain("-h root:root");
   });
 });
 

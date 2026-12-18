@@ -54,8 +54,11 @@ ensure_secrets_root_owned() {
     # in CI the resulting file ends up 0644 anyway (likely Node honoring
     # the host umask over the explicit mode option for non-newly-created
     # paths after rename). chmod 0600 here defensively.
-    chown root:root "$SECRETS_FILE" 2>/dev/null || true
-    chmod 0600 "$SECRETS_FILE" 2>/dev/null || true
+    # -h and an O_NOFOLLOW fchmod (chmod_nofollow, from fix-config-permissions.sh):
+    # the [ -L ] check above is stale by now, and uid 999 can swap the file for
+    # a symlink in between.
+    chown -h root:root "$SECRETS_FILE" 2>/dev/null || true
+    chmod_nofollow 0600 "$SECRETS_FILE" 2>/dev/null || true
     local after
     after=$(stat -c "%U:%G %a" "$SECRETS_FILE" 2>/dev/null || echo "stat-failed")
     echo "[secrets-fix] $SECRETS_FILE: $before -> $after"

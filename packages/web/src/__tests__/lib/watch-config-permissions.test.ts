@@ -101,7 +101,6 @@ for p in "$@"; do
 done
 `
   );
-  installFindShim(binDir);
   return chownLogFile;
 }
 
@@ -210,6 +209,7 @@ beforeEach(() => {
   for (const d of [stateDir, secretsDir, binDir, tmpDir, join(stateDir, "agents")]) {
     mkdirSync(d, { recursive: true });
   }
+  installFindShim(binDir);
   writeFileSync(join(stateDir, "openclaw.json"), "{}\n");
   chmodSync(join(stateDir, "openclaw.json"), 0o600);
   writeFileSync(eventsFile, "");
