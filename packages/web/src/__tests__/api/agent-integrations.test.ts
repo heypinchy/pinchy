@@ -711,6 +711,25 @@ describe("MCP permissions via the generic agent_connection_permissions path", ()
     expect(res.status).toBe(200);
   });
 
+  it("returns 400 for grants on a stored legacy sse connection", async () => {
+    mockSelectWhere.mockResolvedValueOnce([
+      { ...MCP_CONNECTION, data: { ...MCP_CONNECTION.data, transport: "sse" } },
+    ]);
+
+    const req = new NextRequest(`http://localhost:7777/api/agents/${AGENT_ID}/integrations`, {
+      method: "PUT",
+      body: JSON.stringify({
+        connectionId: CONNECTION_ID,
+        permissions: [{ model: "mcp", operation: "list_issues" }],
+      }),
+    });
+    const res = await PUT(req, makeParams(AGENT_ID));
+
+    expect(res.status).toBe(400);
+    expect(JSON.stringify(await res.json())).toMatch(/legacy HTTP\+SSE/);
+    expect(mockInsertValues).not.toHaveBeenCalled();
+  });
+
   it("accepts a granted MCP tool that exists in the connection's synced tool list", async () => {
     mockSelectWhere.mockResolvedValueOnce([MCP_CONNECTION]); // connection exists
     mockTxSelectWhere.mockResolvedValueOnce([]);

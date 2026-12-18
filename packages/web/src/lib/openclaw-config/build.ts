@@ -258,6 +258,10 @@ export function rewriteOllamaHostForOpenClaw(rawUrl: string): string {
   }
 }
 
+// Legacy sse connections already warned about, so a regenerate that revisits
+// one per grant row (and every later regenerate) logs it once per process.
+const warnedLegacySseConnections = new Set<string>();
+
 /**
  * Picks the per-model contextWindow we ship to OpenClaw. Real values come
  * from Ollama's `/api/show` response (see fetchOllamaLocalModelsFromUrl);
@@ -265,10 +269,6 @@ export function rewriteOllamaHostForOpenClaw(rawUrl: string): string {
  * safe 32k that the most common Ollama models (qwen2.5:7b, llama3:8b, ...)
  * comfortably support.
  */
-// Legacy sse connections already warned about, so a regenerate that revisits
-// one per grant row (and every later regenerate) logs it once per process.
-const warnedLegacySseConnections = new Set<string>();
-
 const OLLAMA_LOCAL_DEFAULT_CONTEXT_WINDOW = 32_768;
 
 /**
@@ -1481,7 +1481,6 @@ async function regenerateOpenClawConfigOnce(options: RegenerateOptions): Promise
     const nativeInputs: NativeMcpConnectionInput[] = [];
     for (const [connId, agentTools] of mcpAgentToolsByConn) {
       const conn = mcpConnectionsById.get(connId)!;
-      const data = (conn.data ?? {}) as McpIntegrationData;
       nativeInputs.push({
         id: connId,
         transport: "http",

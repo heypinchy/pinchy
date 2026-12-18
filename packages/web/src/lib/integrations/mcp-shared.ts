@@ -1,11 +1,10 @@
 /**
  * MCP constants shared between server-only code and client components.
  *
- * Kept separate from mcp-client.ts on purpose: that module imports the
- * `@modelcontextprotocol/sdk` client (and validateExternalUrl's Node-only DNS
- * checks), so anything a "use client" component imports must NOT pull it in —
- * webpack would bundle the SDK into client JS, and validateExternalUrl's
- * Node-only APIs would break the browser build. mcp-client.ts re-exports
+ * Kept separate from mcp-client.ts on purpose: that module imports
+ * validateExternalUrl's Node-only DNS checks, so anything a "use client"
+ * component imports must NOT pull it in — validateExternalUrl's Node-only APIs
+ * would break the browser build. mcp-client.ts re-exports
  * RESERVED_HEADERS below so its existing server-side importers are unaffected.
  */
 

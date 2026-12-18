@@ -147,6 +147,25 @@ describe("POST /api/integrations/[connectionId]/sync (type=mcp)", () => {
     vi.unstubAllEnvs();
   });
 
+  it("answers a stored legacy sse connection with the unsupported-transport reason, without discovery", async () => {
+    mockSelectWhere.mockResolvedValueOnce([
+      { ...mockMcpConnection, data: { ...mockMcpData, transport: "sse" } },
+    ]);
+    const { POST } = await import("@/app/api/integrations/[connectionId]/sync/route");
+
+    const response = await POST(makeRequest("/api/integrations/conn-mcp-1/sync"), {
+      params: Promise.resolve({ connectionId: "conn-mcp-1" }),
+    });
+    const body = await response.json();
+
+    expect(body.success).toBe(false);
+    expect(body.error).toMatch(/legacy HTTP\+SSE/);
+    expect(mockListMcpTools).not.toHaveBeenCalled();
+    expect(mockSetIntegrationAuthFailed).toHaveBeenCalledWith(
+      expect.objectContaining({ connectionId: "conn-mcp-1", reason: body.error })
+    );
+  });
+
   it("returns 404 when connection not found", async () => {
     mockSelectWhere.mockResolvedValueOnce([]);
     const { POST } = await import("@/app/api/integrations/[connectionId]/sync/route");

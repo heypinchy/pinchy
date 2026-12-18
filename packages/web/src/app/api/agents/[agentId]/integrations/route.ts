@@ -11,7 +11,7 @@ import { summarizeListForAudit } from "@/lib/audit-list-summary";
 import { parseRequestBody } from "@/lib/api-validation";
 import { setAgentIntegrationsSchema } from "@/lib/schemas/agent-integrations";
 import { regenerateOpenClawConfig } from "@/lib/openclaw-config";
-import type { McpIntegrationData } from "@/lib/integrations/types";
+import { LEGACY_SSE_UNSUPPORTED_MESSAGE, type McpIntegrationData } from "@/lib/integrations/types";
 
 type RouteContext = { params: Promise<{ agentId: string }> };
 
@@ -164,6 +164,9 @@ export const PUT = withAdmin<RouteContext>(async (request, { params }, session) 
           { error: "Connection is not an MCP integration" },
           { status: 400 }
         );
+      }
+      if ((connection.data as McpIntegrationData | null)?.transport === "sse") {
+        return NextResponse.json({ error: LEGACY_SSE_UNSUPPORTED_MESSAGE }, { status: 400 });
       }
       const syncedTools = new Set(
         ((connection.data as McpIntegrationData | null)?.tools ?? []).map((t) => t.name)

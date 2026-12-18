@@ -180,6 +180,12 @@ async function proxy(request: NextRequest, connectionId: string): Promise<Respon
 
   const data = (connection.data ?? {}) as McpIntegrationData;
 
+  // A legacy sse row is never emitted into openclaw.json, so any caller here
+  // holds a stale config or a hand-made request: don't inject the token.
+  if (data.transport === "sse") {
+    return NextResponse.json({ error: "Connection not active" }, { status: 403 });
+  }
+
   const syncedToolNames = (data.tools ?? []).map((t) => t.name);
   const grants =
     syncedToolNames.length === 0
