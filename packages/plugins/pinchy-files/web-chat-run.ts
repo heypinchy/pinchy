@@ -5,12 +5,14 @@
  * `file` block to no channel: Telegram only receives `details.media`, which
  * no Pinchy plugin emits.
  *
- * Both halves are needed. A web-chat run is a gateway `agent` call with no
- * channel, which OpenClaw resolves to "webchat" — but so is an automation
- * inbox run (`agent:<id>:inbox:<ledgerId>`), which has no chat to show a chip
- * in. A Telegram DM uses the same `:direct:` key shape, on channel "telegram".
- * Anything OpenClaw did not report counts as "not web chat": claiming less
- * than happened is the safe direction.
+ * Both halves are needed. Pinchy's chat names its channel, "webchat", on every
+ * run (client-router.ts in packages/web). An automation inbox run
+ * (`agent:<id>:inbox:<ledgerId>`) names none and has no chat to show a chip
+ * in. What OpenClaw reports for a run without a channel is its own choice: it
+ * used to be "webchat", in 2026.12.1 it is nothing. So the key has to rule the
+ * inbox run out. A Telegram DM uses the same `:direct:` key shape, on channel
+ * "telegram". Anything OpenClaw did not report counts as "not web chat":
+ * claiming less than happened is the safe direction.
  *
  * Ask this from `execute`'s closure over the factory's ctx, never from text
  * baked into the tool's description: OpenClaw caches descriptions keyed on

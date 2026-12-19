@@ -1672,8 +1672,8 @@ describe("pinchy_generate_file tool", () => {
   }
 
   // What OpenClaw hands the factory for a run Pinchy's web chat started: the
-  // gateway `agent` call carries no channel, so it resolves to "webchat", on
-  // the user's direct session key.
+  // channel client-router.ts names, on the user's direct session key. That the
+  // real OpenClaw passes it on is checked by the generate_file integration spec.
   const WEB_CHAT_CTX = { sessionKey: "agent:agent-1:direct:user-1", messageChannel: "webchat" };
 
   async function generatedText(ctx: { sessionKey?: string; messageChannel?: string }) {
@@ -1695,7 +1695,7 @@ describe("pinchy_generate_file tool", () => {
   }
 
   // OpenClaw caches a tool's description per messageChannel, not per session,
-  // so an inbox run ("webchat" too) can be shown the description built for a
+  // so an inbox run reported as "webchat" can be shown the description built for a
   // web-chat run. The description must be true in every run; the per-run
   // answer belongs in the result, which execute builds from the live ctx.
   it("does not promise chat delivery unconditionally in its description", async () => {
@@ -1705,13 +1705,14 @@ describe("pinchy_generate_file tool", () => {
   });
 
   it("builds the same description for a web-chat run and an inbox run", async () => {
-    // Both arrive as "webchat", so they share one cached description.
+    // OpenClaw caches descriptions by channel, so an inbox run reported as
+    // "webchat" would get the web chat's. Only the tool result may differ.
     const web = await makeGenerateFileTool(WEB_CHAT_CTX);
-    const inbox = await makeGenerateFileTool({
-      sessionKey: "agent:agent-1:inbox:ledger-1",
-      messageChannel: "webchat",
-    });
+    const sessionKey = "agent:agent-1:inbox:ledger-1";
+    const inbox = await makeGenerateFileTool({ sessionKey });
+    const inboxAsWebchat = await makeGenerateFileTool({ sessionKey, messageChannel: "webchat" });
     expect(inbox.description).toBe(web.description);
+    expect(inboxAsWebchat.description).toBe(web.description);
   });
 
   it("tells the agent the file was delivered in a web-chat run", async () => {
@@ -1735,7 +1736,11 @@ describe("pinchy_generate_file tool", () => {
       { sessionKey: "agent:agent-1:direct:123456789", messageChannel: "telegram" },
     ],
     [
-      "an automation inbox run (gateway call, so webchat, but not a direct session)",
+      "an automation inbox run (no channel, not a direct session)",
+      { sessionKey: "agent:agent-1:inbox:ledger-1" },
+    ],
+    [
+      "an inbox run that OpenClaw reports as webchat",
       { sessionKey: "agent:agent-1:inbox:ledger-1", messageChannel: "webchat" },
     ],
     [
