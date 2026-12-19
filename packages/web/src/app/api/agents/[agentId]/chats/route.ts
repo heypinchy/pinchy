@@ -6,6 +6,7 @@ import { listUserAgentChats } from "@/lib/chats/list-user-agent-chats";
 import { firstUserMessageTitle } from "@/lib/chats/first-user-message-title";
 import { getCachedChatTitle, setCachedChatTitle } from "@/lib/chats/title-cache";
 import { runWithConcurrency } from "@/lib/concurrency";
+import { errorLine } from "@/lib/log-line";
 import type { RawHistoryMessage } from "@/lib/chats/telegram-transcript";
 import type { ChatListItem } from "@/lib/schemas/sessions";
 
@@ -67,7 +68,11 @@ export const GET = withAuth<RouteContext>(async (_request, { params }, session) 
   let labelByKey: Map<string, string | null>;
   try {
     ({ chats: classified, labelByKey } = await listUserAgentChats(agentId, userId));
-  } catch {
+  } catch (err) {
+    // The response stays generic; the log is the only place that says why.
+    console.error(
+      `[agent-chats] could not list chats for agent ${agentOrError.id}: ${errorLine(err)}`
+    );
     return NextResponse.json({ error: "Failed to load chats" }, { status: 502 });
   }
 
