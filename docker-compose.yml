@@ -170,6 +170,9 @@ services:
     # NOT restart an unhealthy-but-running container, so a stuck container
     # surfaces as `unhealthy` in `docker compose ps` for an operator to act on,
     # it does not self-heal. #263
+    # start_period is long because a small host can need well over a minute
+    # before the port opens. A probe that succeeds during it counts at once, so a
+    # fast start still turns healthy within seconds.
     healthcheck:
       test:
         [
@@ -179,7 +182,7 @@ services:
       interval: 10s
       timeout: 5s
       retries: 5
-      start_period: 15s
+      start_period: 300s
     mem_limit: ${OPENCLAW_MEM_LIMIT:-3g}
     cpus: ${OPENCLAW_CPUS:-2}
 

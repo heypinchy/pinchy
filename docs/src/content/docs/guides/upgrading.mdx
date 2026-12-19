@@ -248,6 +248,17 @@ sed -i 's/PINCHY_VERSION=v0.12.1/PINCHY_VERSION=%%PINCHY_VERSION%%/' .env
 docker compose pull && docker compose up -d && docker image prune -f
 ```
 
+#### OpenClaw gets more time to start
+
+On a small host, `docker compose ps` could show `openclaw` as `unhealthy` for a moment after an upgrade, and `docker compose up --wait` could fail, although the container came up by itself. The health check now gives it five minutes. The change is in `docker-compose.yml`, so fetch the new file before you pull the images:
+
+```bash
+cd /opt/pinchy
+curl -fsSL https://raw.githubusercontent.com/heypinchy/pinchy/%%PINCHY_VERSION%%/docker-compose.yml -o docker-compose.yml
+```
+
+If you keep the old file, Pinchy works as before.
+
 ## Upgrading from v0.12.0 to v0.12.1
 
 ### Breaking changes
