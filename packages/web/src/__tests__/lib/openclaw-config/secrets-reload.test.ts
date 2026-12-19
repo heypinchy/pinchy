@@ -361,6 +361,38 @@ describe("reloadSecretsInBackground (#943)", () => {
       expect(request).toHaveBeenCalledTimes(3);
     });
 
+    // The spread is the point: a retry inside the same plugin replacement is
+    // refused again, so the later ones have to come much later.
+    it("waits 20, then 40, then 80 seconds between attempts", async () => {
+      request.mockRejectedValue(refusal);
+      reloadSecretsInBackground();
+
+      for (const [calls, waitMs] of [
+        [1, 20_000],
+        [2, 40_000],
+        [3, 80_000],
+      ]) {
+        await vi.advanceTimersByTimeAsync(waitMs - 1_000);
+        expect(request).toHaveBeenCalledTimes(calls);
+        await vi.advanceTimersByTimeAsync(1_000);
+        expect(request).toHaveBeenCalledTimes(calls + 1);
+      }
+    });
+
+    it("drops a retry armed before a later reload landed", async () => {
+      let refuse!: (e: Error) => void;
+      request.mockReturnValueOnce(new Promise((_, reject) => (refuse = reject)));
+      reloadSecretsInBackground();
+      reloadSecretsInBackground(); // waits behind the first
+
+      refuse(refusal);
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(request).toHaveBeenCalledTimes(2);
+
+      await vi.advanceTimersByTimeAsync(600_000);
+      expect(request).toHaveBeenCalledTimes(2);
+    });
+
     it("gives up after three more attempts and only then points at a restart", async () => {
       request.mockRejectedValue(refusal);
 
@@ -372,6 +404,7 @@ describe("reloadSecretsInBackground (#943)", () => {
       await vi.advanceTimersByTimeAsync(600_000);
       expect(request).toHaveBeenCalledTimes(4);
       expect(warnings().at(-1)).toMatch(/OpenClaw's log[\s\S]*restart OpenClaw/);
+      expect(warnings().filter((w: string) => /restart OpenClaw/.test(w))).toHaveLength(1);
     });
 
     it("lets a new request replace the pending retry and start over", async () => {

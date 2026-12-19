@@ -44,7 +44,10 @@ const REFUSED_RETRY_DELAYS_MS = [20_000, 40_000, 80_000];
 interface ReloadQueueState {
   /** A reload is waiting for its turn; later requests ride on it. */
   waiting: boolean;
-  /** Refusals since the last request from outside or the last success. */
+  /**
+   * Refusals since the last request from outside or the last success. A reload
+   * already in flight at such a request still counts when it is refused.
+   */
   refusals: number;
   retry?: ReturnType<typeof setTimeout>;
 }
@@ -258,9 +261,8 @@ function sendReload(): void {
         return;
       }
       // OpenClaw answers every failed reload alike ("secrets.reload failed"),
-      // one a concurrent config change superseded included — and that
-      // change's own reload resolves the new credentials. Only its log says
-      // which, so the warning points there instead of calling for a restart.
+      // one it only refuses while it replaces plugins included, so ask again.
+      // Only its log says why; the warning after the last retry points there.
       retryRefusedReload(message || "no reason given");
     }
   })();
