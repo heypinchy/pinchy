@@ -30,6 +30,13 @@ on:
   # gate classifies as docs-only.
   workflow_dispatch:
 
+env:
+  # Pull requests from forks and from Dependabot get no Actions secrets, and
+  # docker/login-action fails on empty credentials. Every Docker Hub login is
+  # skipped on those runs (they pull anonymously); any other run logs in, so a
+  # missing secret still turns it red. docker-mirror-guard.mjs pins this.
+  HAS_ACTIONS_SECRETS: ${{ github.event.pull_request.head.repo.fork != true && github.actor != 'dependabot[bot]' }}
+
 # Cancel in-progress runs on the same PR/branch when a new commit is pushed.
 # For main, never cancel — release/post-merge runs must always complete.
 concurrency:
@@ -788,6 +795,7 @@ jobs:
       # Log in first: docker-mirror's docker.io fallback is authenticated
       # only if the credentials are already in ~/.docker/config.json.
       - name: Log in to Docker Hub
+        if: env.HAS_ACTIONS_SECRETS == 'true'
         uses: docker/login-action@v4
         with:
           username: ${{ secrets.DOCKERHUB_USERNAME }}
@@ -1422,6 +1430,7 @@ jobs:
       # Log in first: docker-mirror's docker.io fallback is authenticated
       # only if the credentials are already in ~/.docker/config.json.
       - name: Log in to Docker Hub
+        if: env.HAS_ACTIONS_SECRETS == 'true'
         uses: docker/login-action@v4
         with:
           username: ${{ secrets.DOCKERHUB_USERNAME }}
@@ -1577,6 +1586,7 @@ jobs:
       # Log in first: docker-mirror's docker.io fallback is authenticated
       # only if the credentials are already in ~/.docker/config.json.
       - name: Log in to Docker Hub
+        if: env.HAS_ACTIONS_SECRETS == 'true'
         uses: docker/login-action@v4
         with:
           username: ${{ secrets.DOCKERHUB_USERNAME }}
@@ -1858,6 +1868,7 @@ jobs:
       # Log in first: docker-mirror's docker.io fallback is authenticated
       # only if the credentials are already in ~/.docker/config.json.
       - name: Log in to Docker Hub
+        if: env.HAS_ACTIONS_SECRETS == 'true'
         uses: docker/login-action@v4
         with:
           username: ${{ secrets.DOCKERHUB_USERNAME }}
@@ -1985,6 +1996,7 @@ jobs:
       # Log in first: docker-mirror's docker.io fallback is authenticated
       # only if the credentials are already in ~/.docker/config.json.
       - name: Log in to Docker Hub
+        if: env.HAS_ACTIONS_SECRETS == 'true'
         uses: docker/login-action@v4
         with:
           username: ${{ secrets.DOCKERHUB_USERNAME }}
@@ -2114,6 +2126,7 @@ jobs:
       # Log in first: docker-mirror's docker.io fallback is authenticated
       # only if the credentials are already in ~/.docker/config.json.
       - name: Log in to Docker Hub
+        if: env.HAS_ACTIONS_SECRETS == 'true'
         uses: docker/login-action@v4
         with:
           username: ${{ secrets.DOCKERHUB_USERNAME }}
@@ -2248,6 +2261,7 @@ jobs:
       # Log in first: docker-mirror's docker.io fallback is authenticated
       # only if the credentials are already in ~/.docker/config.json.
       - name: Log in to Docker Hub
+        if: env.HAS_ACTIONS_SECRETS == 'true'
         uses: docker/login-action@v4
         with:
           username: ${{ secrets.DOCKERHUB_USERNAME }}
@@ -2378,6 +2392,7 @@ jobs:
       # Log in first: docker-mirror's docker.io fallback is authenticated
       # only if the credentials are already in ~/.docker/config.json.
       - name: Log in to Docker Hub
+        if: env.HAS_ACTIONS_SECRETS == 'true'
         uses: docker/login-action@v4
         with:
           username: ${{ secrets.DOCKERHUB_USERNAME }}
@@ -2532,6 +2547,7 @@ jobs:
       # Log in first: docker-mirror's docker.io fallback is authenticated
       # only if the credentials are already in ~/.docker/config.json.
       - name: Log in to Docker Hub
+        if: env.HAS_ACTIONS_SECRETS == 'true'
         uses: docker/login-action@v4
         with:
           username: ${{ secrets.DOCKERHUB_USERNAME }}
@@ -2676,6 +2692,7 @@ jobs:
       # Log in first: docker-mirror's docker.io fallback is authenticated
       # only if the credentials are already in ~/.docker/config.json.
       - name: Log in to Docker Hub
+        if: env.HAS_ACTIONS_SECRETS == 'true'
         uses: docker/login-action@v4
         with:
           username: ${{ secrets.DOCKERHUB_USERNAME }}
@@ -2873,6 +2890,7 @@ jobs:
       # Log in first: docker-mirror's docker.io fallback is authenticated
       # only if the credentials are already in ~/.docker/config.json.
       - name: Log in to Docker Hub
+        if: env.HAS_ACTIONS_SECRETS == 'true'
         uses: docker/login-action@v4
         with:
           username: ${{ secrets.DOCKERHUB_USERNAME }}
@@ -3044,6 +3062,7 @@ jobs:
       # Log in first: docker-mirror's docker.io fallback is authenticated
       # only if the credentials are already in ~/.docker/config.json.
       - name: Log in to Docker Hub
+        if: env.HAS_ACTIONS_SECRETS == 'true'
         uses: docker/login-action@v4
         with:
           username: ${{ secrets.DOCKERHUB_USERNAME }}

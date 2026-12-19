@@ -41,20 +41,55 @@ const DOCKER_HUB_REGISTRIES = new Set([
 ]);
 
 /**
- * A step that unconditionally logs in to Docker Hub: `docker/login-action`
- * with no `registry` or a Docker Hub host, and no `if:`. A conditional login
- * may not run, so it cannot be relied on to precede the mirror's fallback.
+ * The one condition a Docker Hub login may carry: skip it on runs that get no
+ * Actions secrets. The workflow defines the variable once, so the logins cannot
+ * drift apart. It is decided by who triggered the run, not by whether the
+ * secrets are empty: a secret that goes missing anywhere else stays a red job
+ * instead of silently turning every pull anonymous.
  */
-function isDockerHubLogin(step) {
-  if (typeof step.uses !== "string") return false;
+export const SECRETS_ENV = {
+  name: "HAS_ACTIONS_SECRETS",
+  value:
+    "${{ github.event.pull_request.head.repo.fork != true && github.actor != 'dependabot[bot]' }}",
+};
+export const SECRETS_CONDITION = `env.${SECRETS_ENV.name} == 'true'`;
+
+/** A `docker/login-action` step with no `registry` or a Docker Hub host. */
+function isDockerHubLoginAction(step) {
+  if (typeof step?.uses !== "string") return false;
   if (!step.uses.trim().startsWith("docker/login-action@")) return false;
-  if (Object.hasOwn(step, "if")) return false;
   const registry = step.with?.registry;
   if (registry === undefined || registry === null) return true;
   return (
     typeof registry === "string" &&
     DOCKER_HUB_REGISTRIES.has(registry.trim().toLowerCase())
   );
+}
+
+function isSecretsGuarded(step, doc) {
+  return (
+    step.if === SECRETS_CONDITION &&
+    doc?.env?.[SECRETS_ENV.name] === SECRETS_ENV.value
+  );
+}
+
+/**
+ * A step that logs in to Docker Hub on every run that has credentials: no
+ * `if:`, or the secrets condition above. Any other condition may skip the login
+ * on a run that has them, so it cannot be relied on to precede the mirror's
+ * fallback.
+ */
+function isDockerHubLogin(step, doc) {
+  if (!isDockerHubLoginAction(step)) return false;
+  return !Object.hasOwn(step, "if") || isSecretsGuarded(step, doc);
+}
+
+function parseWorkflow(file, text) {
+  try {
+    return parse(text);
+  } catch (err) {
+    throw new Error(`${file}: YAML does not parse: ${err.message}`);
+  }
 }
 
 const MIRROR_PATH = posix.normalize(MIRROR_ACTION);
@@ -80,12 +115,7 @@ function isMirrorStep(step) {
  * Throws, naming the file, if the YAML does not parse.
  */
 export function parseMirrorJobs(file, text) {
-  let doc;
-  try {
-    doc = parse(text);
-  } catch (err) {
-    throw new Error(`${file}: YAML does not parse: ${err.message}`);
-  }
+  const doc = parseWorkflow(file, text);
   const jobs = doc?.jobs;
   if (!jobs || typeof jobs !== "object") return [];
   const result = [];
@@ -98,7 +128,8 @@ export function parseMirrorJobs(file, text) {
         entry.mirrorSteps++;
         if (entry.mirror === -1) entry.mirror = index + 1;
       }
-      if (entry.login === -1 && isDockerHubLogin(step)) entry.login = index + 1;
+      if (entry.login === -1 && isDockerHubLogin(step, doc))
+        entry.login = index + 1;
     });
     if (entry.mirrorSteps > 0) result.push(entry);
   }
@@ -184,7 +215,7 @@ export function mirrorLoginProblems(jobs, anonymousByDesign) {
     }
     if (job.login === -1) {
       problems.push(
-        `${key} uses docker-mirror (step ${job.mirror}) but has no unconditional docker/login-action step for Docker Hub — add one before the action, or list the job in ANONYMOUS_BY_DESIGN`,
+        `${key} uses docker-mirror (step ${job.mirror}) but has no unconditional docker/login-action step for Docker Hub — add one before the action (the only accepted condition is \`${SECRETS_CONDITION}\`), or list the job in ANONYMOUS_BY_DESIGN`,
       );
     } else if (job.login > job.mirror) {
       problems.push(
@@ -198,6 +229,64 @@ export function mirrorLoginProblems(jobs, anonymousByDesign) {
       problems.push(
         `ANONYMOUS_BY_DESIGN lists ${key}, which no longer uses docker-mirror`,
       );
+  }
+  return problems;
+}
+
+// `workflow_call` counts too: a reusable workflow runs with its caller's
+// event, and the caller may be a pull-request workflow.
+const PULL_REQUEST_EVENTS = new Set([
+  "pull_request",
+  "pull_request_target",
+  "workflow_call",
+]);
+
+function runsOnPullRequests(on) {
+  const events =
+    typeof on === "string"
+      ? [on]
+      : Array.isArray(on)
+        ? on
+        : Object.keys(on ?? {});
+  return events.some((event) => PULL_REQUEST_EVENTS.has(event));
+}
+
+/**
+ * Docker Hub logins that a pull request without Actions secrets would run into:
+ * any such step in a pull-request workflow that does not carry
+ * `SECRETS_CONDITION` backed by the workflow-level `SECRETS_ENV`. Looks at
+ * every job, whether or not it uses docker-mirror.
+ */
+export function secretlessLoginProblems(file, text) {
+  const doc = parseWorkflow(file, text);
+  if (!runsOnPullRequests(doc?.on)) return [];
+  const problems = [];
+  for (const [name, job] of Object.entries(doc?.jobs ?? {})) {
+    const steps = Array.isArray(job?.steps) ? job.steps : [];
+    steps.forEach((step, index) => {
+      if (!isDockerHubLoginAction(step) || isSecretsGuarded(step, doc)) return;
+      problems.push(
+        `${file}:${name} step ${index + 1} logs in to Docker Hub on pull requests without \`if: ${SECRETS_CONDITION}\` — fork and Dependabot runs have no secrets and fail there. Add the condition, and define workflow-level \`env: ${SECRETS_ENV.name}: ${SECRETS_ENV.value}\``,
+      );
+    });
+  }
+  return problems;
+}
+
+/**
+ * Problems for composite actions (`{ file, text }`) that log in to Docker Hub.
+ * Such a login is a step no workflow shows, so `secretlessLoginProblems` cannot
+ * check its condition. Fails instead of following the wrapper, like
+ * `compositeMirrorProblems`.
+ */
+export function compositeLoginProblems(actions) {
+  const problems = [];
+  for (const { file, text } of actions) {
+    const steps = parseWorkflow(file, text)?.runs?.steps;
+    if (!Array.isArray(steps) || !steps.some(isDockerHubLoginAction)) continue;
+    problems.push(
+      `${file} logs in to Docker Hub — inside a composite action the login escapes the secrets-condition guard; extend docker-mirror-guard.mjs to follow the wrapper before using it`,
+    );
   }
   return problems;
 }

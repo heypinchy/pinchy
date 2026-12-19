@@ -47,6 +47,10 @@ Mistakes the drift guards in `ci-path-filter.test.mjs` exist to catch: re-adding
 
 An unresolvable base or empty diff deliberately answers **`code=true`**: wasting CI minutes is recoverable, skipping the matrix on a real code change is not. When adding a job that depends on `build-image`, note that `build-image` is skipped both on fork PRs (fall back to a local build) and on docs-only PRs (build nothing) — only the explicit `changes` gate tells those two apart.
 
+## A Docker Hub Login Is Skipped Where There Are No Secrets
+
+Pull requests from forks and from Dependabot get no Actions secrets, and `docker/login-action` fails on empty credentials. All 12 logins in `ci.yml` were unconditional, so 14 jobs of Dependabot run 49550947156 died on `Username and password required` before testing anything. Each Docker Hub login in a pull-request workflow carries `if: env.HAS_ACTIONS_SECRETS == 'true'`, backed by one workflow-level `env` entry; `scripts/lib/docker-mirror-guard.mjs` accepts that condition and no other, applies it to reusable (`workflow_call`) workflows too, and rejects a Docker Hub login inside a composite action. It asks who triggered the run, not whether the secret is empty: a secret that goes missing on a same-repository run must stay red, not quietly turn every pull anonymous. The guard does not see a CLI `docker login` in a `run:` script, a job or step that redefines the variable, or a trigger other than `pull_request`, `pull_request_target` and `workflow_call`.
+
 ## Never Put A Required Check In A Matrix
 
 A `strategy.matrix` renames a job's status check: `E2E Tests` becomes `E2E Tests (1/2)`. Branch protection matches checks **by name**, so the moment a required job grows a matrix, main waits forever on a name that will never report again — the same unmergeable-with-nothing-broken failure as a workflow-level `paths-ignore`, from the other direction.
