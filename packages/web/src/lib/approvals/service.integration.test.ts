@@ -225,12 +225,35 @@ describe("approvals gate decision service", () => {
       );
     });
 
+    // The gap is a round trip on a quiet gateway, but OpenClaw sends the
+    // broadcast from its main thread, and a gateway busy with a plugin reload
+    // holds that thread for seconds: CI caught one whose decision found no id
+    // after the old 2 s wait, while the run sat parked for its full 10 minutes.
+    it("still finds a broadcast a busy gateway held back for seconds", async () => {
+      const r = await decideGate({ ...base(), toolCallId: "call_busy" });
+      setTimeout(() => {
+        void linkApproval({ approvalId: "plugin:held-back", toolCallId: "call_busy" });
+      }, 3_000);
+
+      expect(await awaitApprovalLink(r.requestId)).toBe("plugin:held-back");
+    }, 20_000);
+
     // The broadcast may genuinely never come — the bridge was down, Pinchy
     // restarted, or the row predates #1132. Waiting has to end in an honest
     // "no", not in a hung request.
     it("gives up rather than hanging when no broadcast ever arrives", async () => {
       const r = await decideGate({ ...base(), toolCallId: "call_never" });
       expect(await awaitApprovalLink(r.requestId, { timeoutMs: 150 })).toBeNull();
+    });
+
+    // The broadcast is matched to its row by tool call id, so a row the gate
+    // opened without one can never be named. Waiting the full budget there
+    // only delays the honest "no" — and every such decision would pay it.
+    it("answers at once for a row no broadcast can name", async () => {
+      const r = await decideGate(base());
+      const started = Date.now();
+      expect(await awaitApprovalLink(r.requestId)).toBeNull();
+      expect(Date.now() - started).toBeLessThan(1_000);
     });
 
     it("returns immediately when the id is already there", async () => {
