@@ -140,16 +140,17 @@ describe("reloadSecretsInBackground (#943)", () => {
     expect(warning).not.toMatch(/refused by the gateway/);
   });
 
-  it("calls for a restart when the reload timed out instead of calling it refused", async () => {
-    // A hung gateway or a half-open socket ends in openclaw-node's request
-    // timeout, not an answer — there is no OpenClaw log line to point at.
+  // A timeout only says nothing came back within the client's 30s: a reload
+  // stalled beside a plugin replacement can still be refused after that.
+  it("asks again after a timeout instead of calling it refused or sending a restart", async () => {
     request.mockRejectedValue(new Error("Request secrets.reload timed out"));
 
     reloadSecretsInBackground();
     await drain();
 
     const warning = warnSpy.mock.calls.map((c: unknown[]) => c.join(" ")).join("\n");
-    expect(warning).toMatch(/— restart OpenClaw to apply/);
+    expect(warning).toMatch(/got no answer[\s\S]*Trying again/);
+    expect(warning).not.toMatch(/restart OpenClaw/);
     expect(warning).not.toMatch(/refused by the gateway/);
   });
 
@@ -433,7 +434,8 @@ describe("reloadSecretsInBackground (#943)", () => {
 
       await vi.advanceTimersByTimeAsync(600_000);
       expect(request).toHaveBeenCalledTimes(4);
-      expect(warnings().at(-1)).toMatch(/OpenClaw's log[\s\S]*restart OpenClaw/);
+      expect(warnings().at(-1)).toMatch(/OpenClaw's log[\s\S]*restart OpenClaw/i);
+      expect(warnings().at(-1)).not.toMatch(/supersede/);
       expect(warnings().filter((w: string) => /restart OpenClaw/.test(w))).toHaveLength(1);
     });
 
@@ -469,17 +471,60 @@ describe("reloadSecretsInBackground (#943)", () => {
       expect(request).toHaveBeenCalledTimes(2);
     });
 
-    it.each(["Not connected to OpenClaw Gateway", "Request secrets.reload timed out"])(
-      "does not retry when no answer came back (%s)",
-      async (message) => {
-        request.mockRejectedValue(new Error(message));
+    it("does not retry over a lost connection", async () => {
+      request.mockRejectedValue(new Error("Not connected to OpenClaw Gateway"));
 
+      reloadSecretsInBackground();
+      await vi.advanceTimersByTimeAsync(600_000);
+
+      expect(request).toHaveBeenCalledTimes(1);
+    });
+
+    it("retries a timeout like a refusal and ends on the restart", async () => {
+      request.mockRejectedValue(new Error("Request secrets.reload timed out"));
+
+      reloadSecretsInBackground();
+      await vi.advanceTimersByTimeAsync(600_000);
+
+      expect(request).toHaveBeenCalledTimes(4);
+      expect(warnings().filter((w: string) => /restart OpenClaw/i.test(w))).toHaveLength(1);
+      expect(warnings().at(-1)).toMatch(/restart OpenClaw/i);
+    });
+
+    it.each(["Request secrets.reload timed out", "secrets.reload failed"])(
+      "calls for no restart when a newer request overtook the failed one (%s)",
+      async (message) => {
+        let fail!: (e: Error) => void;
+        request.mockReturnValueOnce(new Promise((_, reject) => (fail = reject)));
         reloadSecretsInBackground();
+        reloadSecretsInBackground(); // goes out beside the first after 15s
+        await vi.advanceTimersByTimeAsync(16_000);
+        expect(request).toHaveBeenCalledTimes(2);
+
+        fail(new Error(message));
         await vi.advanceTimersByTimeAsync(600_000);
 
-        expect(request).toHaveBeenCalledTimes(1);
+        expect(request).toHaveBeenCalledTimes(2);
+        expect(warnings().join("\n")).not.toMatch(/restart OpenClaw/i);
+        expect(warnings().join("\n")).toMatch(/newer request/);
       }
     );
+
+    // A push between its wait and its write is as much in the way as a write.
+    // Looking again is not an attempt: all three retries are still to come.
+    it("waits out a pending push before retrying, without spending an attempt", async () => {
+      request.mockRejectedValue(refusal);
+      reloadSecretsInBackground();
+      await vi.advanceTimersByTimeAsync(19_000);
+
+      trackConfigPushStarted(1);
+      await vi.advanceTimersByTimeAsync(120_000);
+      expect(request).toHaveBeenCalledTimes(1);
+
+      trackConfigPushSettled(1);
+      await vi.advanceTimersByTimeAsync(600_000);
+      expect(request).toHaveBeenCalledTimes(4);
+    });
   });
 
   // The write record (openclaw-secrets.ts) says what is on disk, not what
