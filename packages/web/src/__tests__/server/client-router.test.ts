@@ -2493,6 +2493,46 @@ describe("ClientRouter", () => {
     expect(JSON.stringify(sent[0].messages)).not.toContain("MEDIA:");
   });
 
+  it.each([
+    ["attachment", { url: "/api/chat/media/outgoing/x", kind: "document", label: "smoke.csv" }],
+    ["attachment_error", { code: "unavailable", kind: "document", label: "smoke.csv" }],
+  ])(
+    "keeps a reply that OpenClaw stored as a lone %s part as the anchor of its delivered chip",
+    async (type, attachment) => {
+      // In a web chat run OpenClaw replaces the `MEDIA:` line with this part, so
+      // a reply that was only a directive comes back with no text at all.
+      const clientWs = createMockClientWs();
+      mockSessionsHistory.mockResolvedValue({
+        messages: [
+          { role: "user", content: "first", timestamp: 1000 },
+          { role: "assistant", content: "Earlier answer", timestamp: 2000 },
+          { role: "user", content: "make a csv", timestamp: 3000 },
+          { role: "assistant", content: [{ type, attachment }], timestamp: 4000 },
+          { role: "user", content: "and another", timestamp: 5000 },
+          { role: "assistant", content: [{ type, attachment }], timestamp: 6000 },
+        ],
+      });
+      mockListVisionModels.mockResolvedValueOnce([
+        { filename: "smoke.csv", mimeType: "text/csv", createdAt: new Date(4500) },
+      ]);
+
+      await router.handleMessage(clientWs as any, {
+        type: "history",
+        agentId: "agent-1",
+      });
+
+      const sent = clientWs.sent.map((s) => JSON.parse(s));
+      const assistant = sent[0].messages.filter((m: any) => m.role === "assistant");
+      expect(assistant).toHaveLength(2);
+      expect(assistant[0]).toMatchObject({ content: "Earlier answer" });
+      expect(assistant[0].files).toBeUndefined();
+      expect(assistant[1]).toMatchObject({
+        content: "",
+        files: [{ filename: "smoke.csv", mimeType: "text/csv" }],
+      });
+    }
+  );
+
   it("should strip timestamp prefix from user messages in history", async () => {
     const clientWs = createMockClientWs();
     mockSessionsHistory.mockResolvedValue({

@@ -2497,7 +2497,11 @@ describe("email_get_attachment", () => {
       { sessionKey: "agent:agent-1:direct:123456789", messageChannel: "telegram" },
     ],
     [
-      "an automation inbox run (gateway call, so webchat, but not a direct session)",
+      "an automation inbox run (no channel, not a direct session)",
+      { sessionKey: "agent:agent-1:inbox:ledger-1" },
+    ],
+    [
+      "an inbox run that OpenClaw reports as webchat",
       { sessionKey: "agent:agent-1:inbox:ledger-1", messageChannel: "webchat" },
     ],
     [
