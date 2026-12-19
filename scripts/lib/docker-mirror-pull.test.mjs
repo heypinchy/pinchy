@@ -13,10 +13,12 @@ import { tmpdir } from "node:os";
 import { join, dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
+  compositeLoginProblems,
   compositeMirrorProblems,
   mirrorLoginProblems,
   mirrorReferenceMismatch,
   parseMirrorJobs,
+  secretlessLoginProblems,
 } from "./docker-mirror-guard.mjs";
 
 // Behavior tests + wiring guard for the docker-mirror pre-pull. The action
@@ -455,6 +457,79 @@ test("a correct login order passes", () => {
     assert.deepEqual(check(text), [], label);
 });
 
+// Pull requests from forks and from Dependabot get no Actions secrets, and
+// docker/login-action fails on empty credentials ("Username and password
+// required") — 13 jobs of Dependabot run 35547730787 died on exactly that.
+// The expression and the condition are spelled out here, not imported, so that
+// loosening them in the guard turns these tests red.
+const SECRETS_ENV =
+  "env:\n  HAS_ACTIONS_SECRETS: ${{ github.event.pull_request.head.repo.fork != true && github.actor != 'dependabot[bot]' }}\n";
+const GUARDED_LOGIN =
+  "      - if: env.HAS_ACTIONS_SECRETS == 'true'\n        uses: docker/login-action@v4\n";
+const pr = (body, { on = "pull_request", env = SECRETS_ENV } = {}) =>
+  `name: x\non: ${on}\n${env}jobs:\n  b:\n    runs-on: x\n    steps:\n${body}`;
+
+test("every Docker Hub login a pull request can reach is skipped when the run has no secrets", () => {
+  assert.deepEqual(
+    workflowFiles().flatMap(({ file, text }) =>
+      secretlessLoginProblems(file, text),
+    ),
+    [],
+  );
+});
+
+test("a guarded login passes both the secrets check and the login-order check", () => {
+  const text = pr(GUARDED_LOGIN + MIRROR);
+  assert.deepEqual(secretlessLoginProblems("c.yml", text), []);
+  assert.deepEqual(check(text), []);
+});
+
+test("an unguarded Docker Hub login fails in every pull-request trigger spelling", () => {
+  for (const on of [
+    "pull_request",
+    "pull_request_target",
+    // A reusable workflow runs with its caller's event, which may be one.
+    "workflow_call",
+    "[push, pull_request]",
+    "\n  push:\n  pull_request:\n    branches: [main]",
+  ]) {
+    // No docker-mirror step: a job that only logs in is just as broken.
+    const problems = secretlessLoginProblems("c.yml", pr(LOGIN, { on }));
+    assert.equal(problems.length, 1, `${on}: ${JSON.stringify(problems)}`);
+    assert.match(
+      problems[0],
+      /^c\.yml:b step 1 logs in to Docker Hub on pull requests without `if: env\.HAS_ACTIONS_SECRETS == 'true'`/,
+      on,
+    );
+  }
+});
+
+test("the condition only counts when the workflow defines it for forks and Dependabot", () => {
+  const cases = {
+    // Undefined, the condition is never true: every run would pull anonymously.
+    "env missing": "",
+    "env covering forks only":
+      "env:\n  HAS_ACTIONS_SECRETS: ${{ github.event.pull_request.head.repo.fork != true }}\n",
+    "env hard-coded": "env:\n  HAS_ACTIONS_SECRETS: false\n",
+  };
+  for (const [label, env] of Object.entries(cases)) {
+    const text = pr(GUARDED_LOGIN + MIRROR, { env });
+    assert.equal(secretlessLoginProblems("c.yml", text).length, 1, label);
+    assertOneProblem(label, text, NO_LOGIN);
+  }
+});
+
+test("logins no pull request reaches, and other registries, need no condition", () => {
+  const cases = {
+    "push-only workflow": pr(LOGIN, { on: "push", env: "" }),
+    "GHCR login on a pull request": pr(
+      LOGIN + "        with:\n          registry: ghcr.io\n",
+    ),
+  };
+  for (const [label, text] of Object.entries(cases))
+    assert.deepEqual(secretlessLoginProblems("c.yml", text), [], label);
+});
+
 test("anonymous-by-design entries are honoured and must not go stale", () => {
   const anonymous = wf("  b:\n    runs-on: x\n    steps:\n" + MIRROR);
   assert.deepEqual(check(anonymous, new Set(["c.yml:b"])), []);
@@ -538,7 +613,7 @@ test("steps reused through YAML aliases are counted and checked", () => {
   );
 });
 
-test("no composite action other than docker-mirror wraps docker-mirror", () => {
+function compositeActions() {
   const actions = readdirSync(ACTIONS_DIR, { withFileTypes: true })
     .filter((entry) => entry.isDirectory())
     .flatMap((entry) =>
@@ -551,7 +626,11 @@ test("no composite action other than docker-mirror wraps docker-mirror", () => {
         })),
     );
   assert.ok(actions.length > 1, "expected several composite actions");
-  assert.deepEqual(compositeMirrorProblems(actions), []);
+  return actions;
+}
+
+test("no composite action other than docker-mirror wraps docker-mirror", () => {
+  assert.deepEqual(compositeMirrorProblems(compositeActions()), []);
 });
 
 test("a composite action that references docker-mirror fails the check", () => {
@@ -572,6 +651,31 @@ test("a composite action that references docker-mirror fails the check", () => {
   assert.match(
     problems[0],
     /^\.github\/actions\/pull-all\/action\.yml references docker-mirror 1 time\(s\).*extend docker-mirror-guard\.mjs/,
+  );
+});
+
+// A login inside a composite action is a step no workflow shows, so the
+// secrets condition could not be checked on it.
+test("no composite action logs in to Docker Hub", () => {
+  assert.deepEqual(compositeLoginProblems(compositeActions()), []);
+});
+
+test("a composite action with a Docker Hub login fails the check", () => {
+  const action = (name, step) => ({
+    file: `.github/actions/${name}/action.yml`,
+    text: `name: x\nruns:\n  using: composite\n  steps:\n${step}`,
+  });
+  const problems = compositeLoginProblems([
+    action("hub", "    - uses: docker/login-action@v4\n"),
+    action(
+      "ghcr",
+      "    - uses: docker/login-action@v4\n      with:\n        registry: ghcr.io\n",
+    ),
+  ]);
+  assert.equal(problems.length, 1, JSON.stringify(problems));
+  assert.match(
+    problems[0],
+    /^\.github\/actions\/hub\/action\.yml logs in to Docker Hub.*extend docker-mirror-guard\.mjs/,
   );
 });
 
