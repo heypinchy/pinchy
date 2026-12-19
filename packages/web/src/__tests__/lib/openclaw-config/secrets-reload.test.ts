@@ -157,7 +157,7 @@ describe("reloadSecretsInBackground (#943)", () => {
   it("reads a gateway answer that merely ends in 'timed out' as a refusal", async () => {
     // Only openclaw-node's own "Request <method> timed out" means no answer
     // came back. An ok:false message from OpenClaw that happens to end the same
-    // way is still OpenClaw's answer, and its log names the cause.
+    // way is still OpenClaw's answer, and its log may name the cause.
     request.mockRejectedValue(new Error("provider lookup timed out"));
 
     reloadSecretsInBackground();
@@ -489,9 +489,15 @@ describe("reloadSecretsInBackground (#943)", () => {
       expect(request).toHaveBeenCalledTimes(4);
       expect(warnings().filter((w: string) => /restart OpenClaw/i.test(w))).toHaveLength(1);
       expect(warnings().at(-1)).toMatch(/restart OpenClaw/i);
+      // After timeouts a hung gateway need not have logged anything.
+      expect(warnings().at(-1)).toMatch(/may name the cause/);
     });
 
-    it.each(["Request secrets.reload timed out", "secrets.reload failed"])(
+    it.each([
+      "Request secrets.reload timed out",
+      "secrets.reload failed",
+      "Not connected to OpenClaw Gateway",
+    ])(
       "calls for no restart when a newer request overtook the failed one (%s)",
       async (message) => {
         let fail!: (e: Error) => void;

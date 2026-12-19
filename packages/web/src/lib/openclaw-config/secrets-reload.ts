@@ -135,7 +135,7 @@ function configWritesQuiet(): boolean {
  * the new value is already on disk, so any later OpenClaw start reads it.
  * A reload that did not land forgets the write record (forgetSecretsWrite),
  * so the next regenerate asks again instead of judging the file as already
- * delivered. A refused one is also retried on a timer
+ * delivered. A refused or timed-out one is also retried on a timer
  * (RETRY_DELAYS_MS): a rotation changes nothing else, so no later
  * regenerate may come. A lost connection is not retried — the only realistic
  * reason the WS is down inside the compose network is that OpenClaw is
@@ -277,7 +277,7 @@ function retryFailedReload(failed: string, attempt: number): void {
     // coming, and a restart applies the new credentials either way.
     console.warn(
       `${failed} Giving up after ${String(RETRY_DELAYS_MS.length)} retries. ` +
-        "OpenClaw's log names the cause; restart OpenClaw to apply the new credentials."
+        "OpenClaw's log may name the cause; restart OpenClaw to apply the new credentials."
     );
     return;
   }
