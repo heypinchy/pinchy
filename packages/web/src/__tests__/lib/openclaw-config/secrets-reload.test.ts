@@ -393,6 +393,36 @@ describe("reloadSecretsInBackground (#943)", () => {
       expect(request).toHaveBeenCalledTimes(2);
     });
 
+    it("gives a request made while another is in flight all its own retries", async () => {
+      let refuse!: (e: Error) => void;
+      request.mockReturnValueOnce(new Promise((_, reject) => (refuse = reject)));
+      request.mockRejectedValue(refusal);
+      reloadSecretsInBackground();
+      reloadSecretsInBackground(); // waits behind the first
+
+      refuse(refusal);
+      await vi.advanceTimersByTimeAsync(19_000);
+      expect(request).toHaveBeenCalledTimes(2);
+      await vi.advanceTimersByTimeAsync(2_000);
+      expect(request).toHaveBeenCalledTimes(3);
+      await vi.advanceTimersByTimeAsync(600_000);
+      expect(request).toHaveBeenCalledTimes(5);
+    });
+
+    it("keeps a newer reload's retry when an older one lands", async () => {
+      let land!: () => void;
+      request.mockReturnValueOnce(new Promise<void>((resolve) => (land = resolve)));
+      request.mockRejectedValueOnce(refusal);
+      reloadSecretsInBackground();
+      reloadSecretsInBackground(); // goes out beside the first after 15s
+      await vi.advanceTimersByTimeAsync(16_000);
+      expect(request).toHaveBeenCalledTimes(2);
+
+      land();
+      await vi.advanceTimersByTimeAsync(600_000);
+      expect(request).toHaveBeenCalledTimes(3);
+    });
+
     it("gives up after three more attempts and only then points at a restart", async () => {
       request.mockRejectedValue(refusal);
 
