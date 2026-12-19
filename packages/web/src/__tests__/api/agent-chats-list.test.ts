@@ -203,25 +203,24 @@ describe("GET /api/agents/[agentId]/chats", () => {
     expect(legacy.title).toBeNull();
   });
 
-  it("returns 502 when OpenClaw sessions.list fails", async () => {
-    mockList.mockRejectedValueOnce(new Error("OpenClaw WS disconnected"));
-    const res = await GET(makeRequest(), ctx as never);
-    expect(res.status).toBe(502);
-  });
-
-  it("logs why the list failed, on one line, naming the agent", async () => {
+  it("answers a generic 502 and logs why, on one line, naming the agent", async () => {
     const logged = vi.spyOn(console, "error").mockImplementation(() => {});
-    mockList.mockRejectedValueOnce(new Error("OpenClaw WS disconnected\nforged line"));
+    try {
+      mockList.mockRejectedValueOnce(new Error("OpenClaw WS disconnected\nforged line"));
 
-    await GET(makeRequest(), ctx as never);
+      const res = await GET(makeRequest(), ctx as never);
 
-    expect(logged).toHaveBeenCalledExactlyOnceWith(
-      expect.stringMatching(
-        /^\[agent-chats\] could not list chats for agent agent-1: Error: OpenClaw WS disconnected\\nforged line/
-      )
-    );
-    expect(logged.mock.calls[0][0]).not.toContain("\n");
-    logged.mockRestore();
+      expect(res.status).toBe(502);
+      expect(await res.json()).toEqual({ error: "Failed to load chats" });
+      expect(logged).toHaveBeenCalledExactlyOnceWith(
+        expect.stringMatching(
+          /^\[agent-chats\] could not list chats for agent agent-1: Error: OpenClaw WS disconnected\\nforged line/
+        )
+      );
+      expect(logged.mock.calls[0][0]).not.toContain("\n");
+    } finally {
+      logged.mockRestore();
+    }
   });
 
   // ── Fix 2: derive list titles from the first user message ────────────────
