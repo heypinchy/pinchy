@@ -232,7 +232,7 @@ If you need to roll back after an upgrade:
 
 The database backup doesn't hold the PDFs Pinchy converted Word and PowerPoint files to; those live on the `pinchy-kb-artifacts` volume. When the version you upgraded to converts those files differently, it keeps the older PDFs until it has converted again every file a knowledge-base agent can search, and only then deletes them. Roll back before that and nothing is lost. Roll back after it, and the older version still finds every such file in the search, but a citation of one that hasn't changed since won't open its preview, because the PDF it looks for is gone; the original file downloads as usual. The older version doesn't convert it again either, until the file itself changes. If you want previews to survive a rollback, archive that volume in [step 1](#standard-upgrade) and restore it with the database.
 
-## Upgrading from v0.12.0 to %%PINCHY_VERSION%%
+## Upgrading from v0.12.1 to %%PINCHY_VERSION%%
 
 ### Breaking changes
 
@@ -244,9 +244,39 @@ Upgrade with the standard flow:
 
 ```bash
 cd /opt/pinchy
-sed -i 's/PINCHY_VERSION=v0.12.0/PINCHY_VERSION=%%PINCHY_VERSION%%/' .env
+sed -i 's/PINCHY_VERSION=v0.12.1/PINCHY_VERSION=%%PINCHY_VERSION%%/' .env
 docker compose pull && docker compose up -d && docker image prune -f
 ```
+
+## Upgrading from v0.12.0 to v0.12.1
+
+### Breaking changes
+
+None.
+
+### Upgrade notes
+
+This is a patch release with nothing to change on your side: `docker-compose.yml` is the same as in v0.12.0, so the version bump is enough.
+
+Upgrade with the standard flow:
+
+```bash
+cd /opt/pinchy
+sed -i 's/PINCHY_VERSION=v0.12.0/PINCHY_VERSION=v0.12.1/' .env
+docker compose pull && docker compose up -d && docker image prune -f
+```
+
+#### The first start after an upgrade no longer starts a second gateway
+
+On the first start after an upgrade, the OpenClaw gateway migrates its state before it opens its port, and on a small server that can take well over a minute. Pinchy's watchdog took that silence for a hung gateway and started a second one beside it, which could never get the state lock and kept failing until the first one was done. That stretched the first start and used several hundred MB of memory for nothing. The watchdog now waits for the gateway to open its port once before it counts it as stuck, with a 10-minute grace for a gateway that never gets there, and it stops a stuck gateway before starting a new one.
+
+#### Approving a tool confirmation on a busy server no longer loses the decision
+
+When you approved a [tool confirmation](/guides/tool-confirmation/), Pinchy waited up to 2 seconds for the gateway to confirm the call was still waiting. A gateway busy with something else, such as reloading its plugins after a settings change, can take longer than that. You were then told the agent had stopped waiting, and the approved action never ran. Pinchy now waits up to 15 seconds. The card can also stay locked a little longer after you click, and while it does you can answer other cards.
+
+#### Agents no longer say a delivered file cannot be downloaded
+
+In v0.12.0, an agent that created a file in the web chat, or saved an email attachment there, could tell you that the file cannot be downloaded in this conversation, while the download chip was right there in the chat. The file was delivered all along; only the agent's answer was wrong. Agents now know again that they are in the web chat.
 
 ## Upgrading from v0.11.0 to v0.12.0
 
