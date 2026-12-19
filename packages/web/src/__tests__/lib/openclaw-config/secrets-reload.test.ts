@@ -379,7 +379,7 @@ describe("reloadSecretsInBackground (#943)", () => {
       }
     });
 
-    it("drops a retry armed before a later reload landed", async () => {
+    it("arms no retry for a refusal that a newer request has overtaken", async () => {
       let refuse!: (e: Error) => void;
       request.mockReturnValueOnce(new Promise((_, reject) => (refuse = reject)));
       reloadSecretsInBackground();
