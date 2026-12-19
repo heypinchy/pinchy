@@ -235,10 +235,16 @@ export async function linkApproval(input: {
 }
 
 /** How long a decision waits for the broadcast that names the parked call, and
- * how often it looks. The observed gap is one `plugin.approval.request` round
- * trip (~125 ms on a loaded CI runner) plus the broadcast hop, so this is
- * roughly an order of magnitude of headroom over the case it exists for. */
-const LINK_WAIT_MS = 2_000;
+ * how often it looks. The usual gap is one `plugin.approval.request` round trip
+ * (~125 ms on a loaded CI runner) plus the broadcast hop. But OpenClaw sends the
+ * broadcast from its main thread, and a gateway busy with a plugin reload holds
+ * that thread for seconds — CI recorded `config.apply` taking 12.7 s and a
+ * `chat.history` 4.2 s while a decision was waiting, and the 2 s this used to be
+ * ran out: the user was told the agent had stopped waiting while the run sat
+ * parked for its full ten minutes. The wait only runs long when no broadcast
+ * ever comes, which is the rare case below, so it is sized to the busy gateway
+ * rather than the quiet one. */
+const LINK_WAIT_MS = 15_000;
 const LINK_POLL_MS = 40;
 
 /**
@@ -253,7 +259,9 @@ const LINK_POLL_MS = 40;
  *
  * Bounded, because the broadcast may genuinely never come (the bridge was down,
  * Pinchy restarted after it, or the row predates #1132). Then the honest answer
- * is "no", and it has to arrive rather than hang.
+ * is "no", and it has to arrive rather than hang. A row with no tool call id
+ * gets that answer at once: the broadcast is matched by that id, so nothing
+ * could ever link it.
  */
 export async function awaitApprovalLink(
   id: string,
@@ -263,12 +271,14 @@ export async function awaitApprovalLink(
   const deadline = Date.now() + (opts.timeoutMs ?? LINK_WAIT_MS);
   for (;;) {
     const [row] = await db
-      .select({ approvalId: toolApproval.openclawApprovalId })
+      .select({ approvalId: toolApproval.openclawApprovalId, toolCallId: toolApproval.toolCallId })
       .from(toolApproval)
       .where(eq(toolApproval.id, id))
       .limit(1);
     if (row?.approvalId) return row.approvalId;
-    if (Date.now() >= deadline) return null;
+    // `linkApproval` finds the row by tool call id; without one, no broadcast
+    // can ever name it, and waiting would only delay the same "no".
+    if (!row?.toolCallId || Date.now() >= deadline) return null;
     await new Promise((resolve) => setTimeout(resolve, pollMs));
   }
 }

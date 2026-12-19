@@ -115,8 +115,10 @@ export interface PendingApprovalsView {
    */
   openId: string | null;
   open: (id: string) => void;
-  /** The confirmation currently being submitted, if any. */
-  busy: string | null;
+  /** Whether this confirmation's decision is on its way. Several can be: a
+   * decision may take seconds to reach a busy agent runtime, and the person
+   * can answer the next card meanwhile. */
+  busy: (id: string) => boolean;
   decide: (approval: PendingApproval, decision: "approve" | "deny") => Promise<void>;
 }
 
@@ -132,10 +134,11 @@ export function usePendingApprovals(): PendingApprovalsView {
     () => null
   );
   const openId = approvals.some((a) => a.id === picked) ? picked : null;
-  const [busy, setBusy] = useState<string | null>(null);
+  const [inFlight, setInFlight] = useState<ReadonlySet<string>>(() => new Set());
+  const busy = useCallback((id: string) => inFlight.has(id), [inFlight]);
 
   const decide = useCallback(async (approval: PendingApproval, decision: "approve" | "deny") => {
-    setBusy(approval.id);
+    setInFlight((ids) => new Set(ids).add(approval.id));
     try {
       const result = await submitApprovalDecision(approval.id, { decision });
       // Off the list either way: the row is settled, so a second click can
@@ -155,7 +158,11 @@ export function usePendingApprovals(): PendingApprovalsView {
     } catch (e) {
       toast.error(e instanceof ApiError ? e.message : "Could not submit your decision.");
     } finally {
-      setBusy(null);
+      setInFlight((ids) => {
+        const rest = new Set(ids);
+        rest.delete(approval.id);
+        return rest;
+      });
     }
   }, []);
 
