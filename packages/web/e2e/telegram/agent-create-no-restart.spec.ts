@@ -22,7 +22,7 @@
  *      a) `agents.list` reload event WAS detected — proves the config
  *         push reached runtime (regression for #200 fix).
  *      b) NO `requires gateway restart` line — the bug fingerprint.
- *      c) NO `received SIGUSR1` line — defense-in-depth in case OpenClaw
+ *      c) NO `received SIGUSR2` line — defense-in-depth in case OpenClaw
  *         renames the restart-trigger log shape.
  *
  * Robustness choices vs the dropped agent-hot-reload.spec.ts:
@@ -52,6 +52,7 @@ import {
   pinchyGet,
 } from "./helpers";
 import { waitForAgentDispatchable } from "../shared/dispatch-probe";
+import { RESTART_ACTIVITY, RESTART_LINE } from "../shared/restart-markers";
 
 // Same bot token as telegram-flow.spec.ts. The Telegram E2E suites share Smithers
 // across spec files, and this one runs first (alphabetical). If we connected with
@@ -89,7 +90,7 @@ function openClawLogsSince(sinceIso: string): string {
  * TCP-probe OpenClaw's gateway port via `docker compose exec`. A successful
  * TCP connect is a definitive "the Node.js event loop is processing
  * accept()s" signal — independent of log activity, which goes silent when
- * OC is genuinely idle (no SIGUSR1, no reloads, no WS traffic from Pinchy).
+ * OC is genuinely idle (no SIGUSR2, no reloads, no WS traffic from Pinchy).
  *
  * Used by `waitForOpenClawQuiet` to disambiguate "OC is quiet because nothing
  * is happening" (✓ test should return) from "OC's event loop is blocked"
@@ -127,14 +128,14 @@ function isOpenClawPortResponsive(): boolean {
  * markers and require them to be older than `quietMs`.
  *
  * Markers we treat as "restart happened" (any of):
- *   - `[gateway] received SIGUSR1; restarting`
+ *   - `[gateway] received SIGUSR2; restarting`
  *   - `[reload] config change requires gateway restart`
  *   - `[gateway] received SIGTERM; shutting down` (start-openclaw.sh kill)
  *   - `[gateway] ready` — included intentionally even though it's the
  *     trailing edge of a restart, not the leading edge: every cold-start
  *     stack emits at least one of these. By treating it as a marker we
  *     correctly wait `quietMs` after the gateway becomes operational, not
- *     just after the SIGUSR1 fires.
+ *     just after the SIGUSR2 fires.
  *
  * Liveness guard: an empty log window is ambiguous — could be "OC's Node.js
  * event loop blocked" (CI load, 30+ s zero-log stalls observed at
@@ -146,7 +147,7 @@ function isOpenClawPortResponsive(): boolean {
  * gateway port as the definitive liveness signal. A successful connect
  * means the Node.js event loop is processing accept()s, ergo not blocked.
  *
- * Zombie-startup guard: SIGUSR1 → child restart → on rare CI timing the
+ * Zombie-startup guard: SIGUSR2 → child restart → on rare CI timing the
  * child fails to load config with `ConfigMutationConflictError` and writes
  * a `gateway.restart_startup_failed.json` stability bundle. The process
  * stays alive (per OpenClaw's own design) but the gateway is in a
@@ -163,11 +164,7 @@ async function waitForOpenClawQuiet(quietMs = 30000, timeout = 240000): Promise<
   const start = Date.now();
   while (Date.now() - start < timeout) {
     const logs = openClawLogsSince(new Date(Date.now() - quietMs - 5000).toISOString());
-    const restartMarkers = logs
-      .split("\n")
-      .filter((l) =>
-        /received SIGUSR1|received SIGTERM|requires gateway restart|\[gateway\] ready/.test(l)
-      );
+    const restartMarkers = logs.split("\n").filter((l) => RESTART_ACTIVITY.test(l));
 
     // Zombie-startup detection. Look at a wider window than `quietMs`
     // because the failed-bundle marker can land 30+ s before the test
@@ -375,12 +372,13 @@ test.describe.serial("Agent create — no gateway restart cascade (#193)", () =>
 
     // (b) The bug fingerprint. With the bug present, OpenClaw logs:
     //     "[reload] config change requires gateway restart (...)"
-    //     "[gateway] received SIGUSR1; restarting"
+    //     "[gateway] received SIGUSR2; restarting"
     //     "[gateway] restart mode: full process restart"
     //     None of these should appear if the config diff is only on
     //     hot-reloadable paths (`agents.list`, `bindings`).
     expect(logs, logs).not.toMatch(/requires gateway restart/);
-    expect(logs, logs).not.toMatch(/received SIGUSR1/);
+    expect(logs, logs).not.toMatch(RESTART_LINE);
+    expect(logs, logs).not.toMatch(/received SIGTERM/);
     expect(logs, logs).not.toMatch(/full process restart/);
   });
 });

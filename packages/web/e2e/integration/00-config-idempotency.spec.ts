@@ -20,7 +20,7 @@
  *   GIVEN a stable system (no restart markers in OpenClaw logs for 30 s)
  *   WHEN  Pinchy regenerates the config without any DB change
  *   THEN  openclaw.json on disk is byte-equal before and after
- *   AND   no "requires gateway restart" / SIGUSR1 / SIGTERM marker appears
+ *   AND   no "requires gateway restart" / SIGUSR2 / SIGTERM marker appears
  *
  * Failure shape interpretation:
  *   - byte equality fails → Pinchy is missing a preserve-list entry for
@@ -38,7 +38,12 @@
 import { test, expect } from "@playwright/test";
 import { execSync } from "child_process";
 import { resolve } from "path";
-import { unexplainedShutdowns } from "../shared/restart-markers";
+import {
+  RESTART_ACTIVITY,
+  RESTART_LINE,
+  restartCount,
+  unexplainedShutdowns,
+} from "../shared/restart-markers";
 
 const REPO_ROOT = resolve(__dirname, "../../../..");
 // Compose chain matches the integration stack started by the CI workflow and
@@ -63,7 +68,7 @@ function stripMeta(raw: string): string {
 /**
  * Read openclaw.json from inside the Pinchy container with EACCES retry.
  * Mirrors the production retry loop in `src/lib/openclaw-config/write.ts`:
- * OpenClaw rewrites the file as `root:0600` on every internal SIGUSR1
+ * OpenClaw rewrites the file as `root:0600` on every internal SIGUSR2
  * restart, and start-openclaw.sh's permission watcher hands it back to uid 999 — so
  * the test runner can hit a small window where the file exists but is
  * unreadable. Without retry, a naked read fails the assertion even though
@@ -134,21 +139,17 @@ function openClawContainerStartedAt(): string {
 /**
  * Wait until OpenClaw has been free of restart-cascade markers for `quietMs`.
  * Markers we treat as "restart happened":
- *   - `[gateway] received SIGUSR1; restarting`
+ *   - `[gateway] received SIGUSR2; restarting`
  *   - `[reload] config change requires gateway restart`
  *   - `[gateway] received SIGTERM; shutting down`
- *   - `[gateway] ready (` — trailing edge of any restart; ensures we
- *     wait `quietMs` AFTER the gateway is back up, not just after SIGUSR1.
+ *   - `[gateway] ready` — trailing edge of any restart; ensures we
+ *     wait `quietMs` AFTER the gateway is back up, not just after SIGUSR2.
  */
 async function waitForOpenClawQuiet(quietMs = 30000, timeout = 240000): Promise<void> {
   const start = Date.now();
   while (Date.now() - start < timeout) {
     const logs = openClawLogsSince(new Date(Date.now() - quietMs - 5000).toISOString());
-    const restartMarkers = logs
-      .split("\n")
-      .filter((l) =>
-        /received SIGUSR1|received SIGTERM|requires gateway restart|\[gateway\] ready \(/.test(l)
-      );
+    const restartMarkers = logs.split("\n").filter((l) => RESTART_ACTIVITY.test(l));
     if (restartMarkers.length === 0) return;
     await new Promise((r) => setTimeout(r, 1000));
   }
@@ -236,7 +237,7 @@ test.describe("regenerateOpenClawConfig — cold-start & idempotency contract", 
    * agent…" downtime. The bootstrap is allowed *one* restart (Pinchy's
    * first regenerate writes paths OpenClaw's bootstrap config didn't
    * have — agents.list, plugins.entries.pinchy-*, etc. — and a single
-   * SIGUSR1 to absorb that is unavoidable until we land Phase 2's
+   * SIGUSR2 to absorb that is unavoidable until we land Phase 2's
    * "Pinchy is sole writer" architecture).
    *
    * Anything beyond that is a cascade and degrades user experience
@@ -245,8 +246,8 @@ test.describe("regenerateOpenClawConfig — cold-start & idempotency contract", 
    * second-restart class is what this test guards against in the
    * Pinchy-side code paths.
    *
-   * Counts `received SIGUSR1` markers — each is one full restart.
-   * Bonjour-induced SIGTERMs surface as `received SIGTERM; shutting down`
+   * Counts `received SIGUSR2` markers — each is one full restart.
+   * Bonjour-induced SIGTERMs surface as `received SIGTERM`
    * and are caught here, unless the secrets watcher announced the restart
    * (`unexplainedShutdowns`). We currently expect zero of those on the
    * integration stack since Bonjour is a container-environment quirk
@@ -256,7 +257,7 @@ test.describe("regenerateOpenClawConfig — cold-start & idempotency contract", 
    * NOTE on baseline. globalSetup intentionally writes a fresh OpenClaw
    * container, runs the setup wizard, and waits for reconnect. By the
    * time this test runs, the bootstrap restart has already happened
-   * exactly once. We assert "≤ 1" on the SIGUSR1 count to allow that
+   * exactly once. We assert "≤ 1" on the SIGUSR2 count to allow that
    * single bootstrap restart while flagging any extra.
    *
    * NOTE on the log window. It starts at the openclaw container's
@@ -273,7 +274,7 @@ test.describe("regenerateOpenClawConfig — cold-start & idempotency contract", 
     test.setTimeout(120000);
     const logs = openClawLogsSince(openClawContainerStartedAt());
 
-    const sigusrCount = (logs.match(/received SIGUSR1/g) ?? []).length;
+    const restarts = restartCount(logs);
     const sigtermCount = unexplainedShutdowns(logs);
     const fullRestartCount = (logs.match(/full process restart/g) ?? []).length;
 
@@ -284,8 +285,8 @@ test.describe("regenerateOpenClawConfig — cold-start & idempotency contract", 
       .map((l) => l.replace(/^.*requires gateway restart /, "").trim());
 
     expect(
-      sigusrCount,
-      `Expected ≤1 SIGUSR1 (bootstrap only), got ${sigusrCount}.\nRestart reasons:\n${restartReasons.join("\n")}`
+      restarts,
+      `Expected ≤1 SIGUSR2 (bootstrap only), got ${restarts}.\nRestart reasons:\n${restartReasons.join("\n")}`
     ).toBeLessThanOrEqual(1);
     expect(sigtermCount, "Bonjour or external SIGTERM during setup").toBe(0);
     expect(fullRestartCount, "Multiple full process restarts during setup").toBeLessThanOrEqual(1);
@@ -333,7 +334,7 @@ test.describe("regenerateOpenClawConfig — cold-start & idempotency contract", 
     expect(patchRes.status, await patchRes.text()).toBeLessThan(300);
 
     // 4. Give the background config.apply RPC time to land. A real restart
-    //    surfaces in OpenClaw logs within ~2 s of SIGUSR1; 5 s comfortably
+    //    surfaces in OpenClaw logs within ~2 s of SIGUSR2; 5 s comfortably
     //    covers transient WS queueing + the Bonjour-watchdog grace window.
     await new Promise((r) => setTimeout(r, 5000));
 
@@ -390,7 +391,8 @@ test.describe("regenerateOpenClawConfig — cold-start & idempotency contract", 
     //     (openclaw#75534) — file is semantically equal but the RPC payload
     //     was sent and OpenClaw re-classified it as restart-required.
     expect(logs, logs).not.toMatch(/requires gateway restart/);
-    expect(logs, logs).not.toMatch(/received SIGUSR1/);
+    expect(logs, logs).not.toMatch(RESTART_LINE);
+    expect(logs, logs).not.toMatch(/received SIGTERM/);
     expect(logs, logs).not.toMatch(/full process restart/);
   });
 
@@ -452,7 +454,8 @@ test.describe("regenerateOpenClawConfig — cold-start & idempotency contract", 
       expect(logs, `iteration ${i}: requires gateway restart`).not.toMatch(
         /requires gateway restart/
       );
-      expect(logs, `iteration ${i}: received SIGUSR1`).not.toMatch(/received SIGUSR1/);
+      expect(logs, `iteration ${i}: received SIGUSR2`).not.toMatch(RESTART_LINE);
+      expect(logs, `iteration ${i}: received SIGTERM`).not.toMatch(/received SIGTERM/);
       expect(logs, `iteration ${i}: full process restart`).not.toMatch(/full process restart/);
     }
   });
