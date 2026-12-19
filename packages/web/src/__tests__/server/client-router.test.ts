@@ -2496,6 +2496,7 @@ describe("ClientRouter", () => {
   it.each([
     ["attachment", { url: "/api/chat/media/outgoing/x", kind: "document", label: "smoke.csv" }],
     ["attachment_error", { code: "unavailable", kind: "document", label: "smoke.csv" }],
+    ["image", { url: "/api/chat/media/outgoing/x", kind: "image", label: "smoke.png" }],
   ])(
     "keeps a reply that OpenClaw stored as a lone %s part as the anchor of its delivered chip",
     async (type, attachment) => {
@@ -2532,6 +2533,30 @@ describe("ClientRouter", () => {
       });
     }
   );
+
+  it("keeps the text of a reply that OpenClaw stored with an attachment part", async () => {
+    const clientWs = createMockClientWs();
+    mockSessionsHistory.mockResolvedValue({
+      messages: [
+        {
+          role: "assistant",
+          content: [
+            { type: "text", text: "Here is smoke.csv." },
+            { type: "attachment", attachment: { kind: "document", label: "smoke.csv" } },
+          ],
+        },
+      ],
+    });
+
+    await router.handleMessage(clientWs as any, {
+      type: "history",
+      agentId: "agent-1",
+    });
+
+    const sent = clientWs.sent.map((s) => JSON.parse(s));
+    expect(sent[0].messages).toHaveLength(1);
+    expect(sent[0].messages[0].content).toBe("Here is smoke.csv.");
+  });
 
   it("should strip timestamp prefix from user messages in history", async () => {
     const clientWs = createMockClientWs();
