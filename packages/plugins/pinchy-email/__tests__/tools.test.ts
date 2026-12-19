@@ -2454,8 +2454,8 @@ describe("email_get_attachment", () => {
   // (SERVABLE_DELIVERED_MIMES). The tool result must say the same thing the
   // chat will show, or the agent claims a delivery the user never sees.
   // What OpenClaw hands the factory for a run Pinchy's web chat started: the
-  // gateway `agent` call carries no channel, so it resolves to "webchat", on
-  // the user's direct session key.
+  // channel client-router.ts names, on the user's direct session key. That the
+  // real OpenClaw passes it on is checked by the generate_file integration spec.
   const WEB_CHAT_CTX = { sessionKey: "agent:agent-1:direct:user-1", messageChannel: "webchat" };
 
   async function guidanceFor(

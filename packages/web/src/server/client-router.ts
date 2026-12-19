@@ -569,6 +569,10 @@ export class ClientRouter {
       const chatOptions: Record<string, unknown> = {
         agentId: message.agentId,
         sessionKey,
+        // OpenClaw hands this to plugins as `messageChannel`. Left out, it
+        // reports no channel at all, and the file tools then tell the model
+        // that this is not the web chat (see isWebChatRun in pinchy-files).
+        channel: "webchat",
       };
 
       // Decide which model runs THIS turn. Normally the agent's own model, but an

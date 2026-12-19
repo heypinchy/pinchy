@@ -941,6 +941,24 @@ describe("ClientRouter", () => {
     expect(messages.some((m) => m.type === "error")).toBe(false);
   });
 
+  it("names the web chat as the run's channel, so tools know a file reaches the user", async () => {
+    async function* fakeStream() {
+      yield { type: "done" as const, text: "" };
+    }
+    mockChat.mockReturnValue(fakeStream());
+
+    await router.handleMessage(createMockClientWs() as any, {
+      type: "message",
+      content: "Export this as CSV",
+      agentId: "agent-1",
+    });
+
+    expect(mockChat).toHaveBeenCalledWith(
+      "Export this as CSV",
+      expect.objectContaining({ channel: "webchat" })
+    );
+  });
+
   it("should pass agentId and sessionKey to OpenClaw chat", async () => {
     async function* fakeStream() {
       yield { type: "text" as const, text: "Hello!" };
@@ -957,6 +975,7 @@ describe("ClientRouter", () => {
     expect(mockChat).toHaveBeenCalledWith("Hi Smithers", {
       agentId: "agent-1",
       sessionKey: "agent:agent-1:direct:user-1",
+      channel: "webchat",
     });
   });
 
@@ -1011,6 +1030,7 @@ describe("ClientRouter", () => {
       expect(mockChat).toHaveBeenCalledWith("Hi Smithers", {
         agentId: "agent-1",
         sessionKey: "agent:agent-1:direct:user-1:v1k2n3p4",
+        channel: "webchat",
       });
     });
 
@@ -1030,6 +1050,7 @@ describe("ClientRouter", () => {
       expect(mockChat).toHaveBeenCalledWith("Hi Smithers", {
         agentId: "agent-1",
         sessionKey: "agent:agent-1:direct:user-1",
+        channel: "webchat",
       });
     });
 
@@ -1946,6 +1967,7 @@ describe("ClientRouter", () => {
     expect(mockChat).toHaveBeenCalledWith("Hi", {
       agentId: "agent-1",
       sessionKey: "agent:agent-1:direct:user-1",
+      channel: "webchat",
     });
     expect(mockSessionsHistory).not.toHaveBeenCalled();
     const messages = clientWs.sent.map((s) => JSON.parse(s));
@@ -1992,6 +2014,7 @@ describe("ClientRouter", () => {
     expect(mockChat).toHaveBeenCalledWith("First part. Second part.", {
       agentId: "agent-1",
       sessionKey: "agent:agent-1:direct:user-1",
+      channel: "webchat",
     });
   });
 
@@ -2363,6 +2386,7 @@ describe("ClientRouter", () => {
     expect(mockChat).toHaveBeenCalledWith("Hi", {
       agentId: "agent-1",
       sessionKey: "agent:agent-1:direct:user-1",
+      channel: "webchat",
     });
   });
 
@@ -2591,6 +2615,7 @@ describe("ClientRouter", () => {
     expect(mockChat).toHaveBeenCalledWith("What can you do?", {
       agentId: "agent-1",
       sessionKey: "agent:agent-1:direct:user-1",
+      channel: "webchat",
       extraSystemPrompt: expect.stringContaining("Hello! I'm Smithers."),
     });
   });
@@ -2611,6 +2636,7 @@ describe("ClientRouter", () => {
     expect(mockChat).toHaveBeenCalledWith("Hi", {
       agentId: "agent-1",
       sessionKey: "agent:agent-1:direct:user-1",
+      channel: "webchat",
     });
   });
 
@@ -2636,6 +2662,7 @@ describe("ClientRouter", () => {
     expect(mockChat).toHaveBeenCalledWith("Hi", {
       agentId: "agent-1",
       sessionKey: "agent:agent-1:direct:user-1",
+      channel: "webchat",
     });
   });
 
@@ -3983,6 +4010,7 @@ describe("ClientRouter", () => {
       expect(mockChat).toHaveBeenCalledWith("Hi", {
         agentId: "agent-1",
         sessionKey: "agent:agent-1:direct:user-1",
+        channel: "webchat",
       });
       // User IS fetched (for name injection), but context is not injected for personal agents
       expect(mockUserFindFirst).toHaveBeenCalled();
@@ -4005,6 +4033,7 @@ describe("ClientRouter", () => {
       expect(mockChat).toHaveBeenCalledWith("Hi", {
         agentId: "agent-1",
         sessionKey: "agent:agent-1:direct:user-1",
+        channel: "webchat",
       });
     });
 
@@ -4196,6 +4225,7 @@ describe("ClientRouter", () => {
       expect(mockChat).toHaveBeenCalledWith("Hi", {
         agentId: "agent-1",
         sessionKey: "agent:agent-1:direct:user-1",
+        channel: "webchat",
       });
     });
   });

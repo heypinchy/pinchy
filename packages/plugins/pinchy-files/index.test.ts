@@ -1672,8 +1672,8 @@ describe("pinchy_generate_file tool", () => {
   }
 
   // What OpenClaw hands the factory for a run Pinchy's web chat started: the
-  // gateway `agent` call carries no channel, so it resolves to "webchat", on
-  // the user's direct session key.
+  // channel client-router.ts names, on the user's direct session key. That the
+  // real OpenClaw passes it on is checked by the generate_file integration spec.
   const WEB_CHAT_CTX = { sessionKey: "agent:agent-1:direct:user-1", messageChannel: "webchat" };
 
   async function generatedText(ctx: { sessionKey?: string; messageChannel?: string }) {
@@ -1695,7 +1695,7 @@ describe("pinchy_generate_file tool", () => {
   }
 
   // OpenClaw caches a tool's description per messageChannel, not per session,
-  // so an inbox run ("webchat" too) can be shown the description built for a
+  // so an inbox run reported as "webchat" can be shown the description built for a
   // web-chat run. The description must be true in every run; the per-run
   // answer belongs in the result, which execute builds from the live ctx.
   it("does not promise chat delivery unconditionally in its description", async () => {
