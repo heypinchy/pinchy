@@ -14,12 +14,12 @@ import {
 const SECRETS_RELOAD_METHOD = "secrets.reload";
 
 /**
- * openclaw-node's rejections that carry no answer from OpenClaw: a dropped
- * socket, or a request that timed out on a hung gateway. Any other rejection
- * is the gateway's own ok:false message, i.e. a refusal.
+ * openclaw-node's own rejections for a dropped socket and for a request that
+ * got no answer within its timeout. Any other rejection is the gateway's own
+ * ok:false message, i.e. a refusal.
  */
-const NO_ANSWER = /^(?:Not connected to OpenClaw Gateway|Request \S+ timed out$)/;
 const CONNECTION_LOST = /^Not connected to OpenClaw Gateway/;
+const TIMED_OUT = /^Request \S+ timed out$/;
 
 /**
  * How long a reload waits for the config writes ahead of it before it is sent
@@ -32,9 +32,24 @@ const RELOAD_MAX_WAIT_MS = 15_000;
 /** How often a reload looks again while a push is between its wait and its write. */
 const PENDING_PUSH_POLL_MS = 250;
 
+/**
+ * How long a failed reload waits before each further attempt. While OpenClaw
+ * replaces its plugins (2026.12.1: 10–25 s in CI, several in a row during
+ * setup) it refuses every reload ("Prepared plugin generation retired before
+ * publication") and keeps the old secrets, so the delays add up to well past
+ * one replacement.
+ */
+const RETRY_DELAYS_MS = [20_000, 40_000, 80_000];
+
 interface ReloadQueueState {
   /** A reload is waiting for its turn; later requests ride on it. */
   waiting: boolean;
+  /**
+   * Counts requests from outside. Each one starts its own retry chain; what an
+   * older chain's reload answers no longer schedules or cancels anything.
+   */
+  chain: number;
+  retry?: ReturnType<typeof setTimeout>;
 }
 
 // On globalThis for the same reason as push-state: route bundles and the
@@ -44,12 +59,21 @@ const QUEUE_KEY = Symbol.for("pinchy.openclawConfig.secretsReloadQueue");
 
 function queue(): ReloadQueueState {
   const g = globalThis as unknown as Record<symbol, ReloadQueueState | undefined>;
-  return (g[QUEUE_KEY] ??= { waiting: false });
+  return (g[QUEUE_KEY] ??= { waiting: false, chain: 0 });
+}
+
+/** A new request makes a pending retry, and any older answer, moot. */
+function startRetryChain(): void {
+  const q = queue();
+  clearTimeout(q.retry);
+  q.retry = undefined;
+  q.chain++;
 }
 
 /** Test-only: forget a reload left waiting by a previous test. */
 export function _resetSecretsReloadQueue(): void {
   queue().waiting = false;
+  startRetryChain();
 }
 
 function delay(ms: number): { promise: Promise<void>; cancel: () => void } {
@@ -109,13 +133,20 @@ function configWritesQuiet(): boolean {
  * Fire-and-forget, like `pushConfigInBackground`: interactive save flows
  * must not block on an OpenClaw round trip. A failure here is loud but benign —
  * the new value is already on disk, so any later OpenClaw start reads it.
- * There is no retry on a timer: the only realistic reason the WS is down
- * inside the compose network is that OpenClaw is restarting, and a restarting
- * OpenClaw resolves the fresh file on its way up. A reload that did not land
- * forgets the write record (forgetSecretsWrite), so the next regenerate asks
- * again instead of judging the file as already delivered.
+ * A reload that did not land forgets the write record (forgetSecretsWrite),
+ * so the next regenerate asks again instead of judging the file as already
+ * delivered. A refused or timed-out one is also retried on a timer
+ * (RETRY_DELAYS_MS): a rotation changes nothing else, so no later
+ * regenerate may come. A lost connection is not retried — the only realistic
+ * reason the WS is down inside the compose network is that OpenClaw is
+ * restarting, and a restarting OpenClaw resolves the fresh file on its way up.
  */
 export function reloadSecretsInBackground(): void {
+  startRetryChain();
+  queueReload();
+}
+
+function queueReload(): void {
   const q = queue();
   if (q.waiting) return;
   if (configWritesQuiet()) {
@@ -161,7 +192,8 @@ export function reloadSecretsInBackground(): void {
  * this turn waits for it. Over a live write the reload goes out untracked:
  * taking the slot would hide that write from every later push.
  */
-function sendReload(): void {
+function sendReload(attempt = 0): void {
+  const chain = queue().chain;
   let client;
   try {
     client = getOpenClawClient();
@@ -199,8 +231,8 @@ function sendReload(): void {
   void (async () => {
     try {
       // openclaw-node rejects the request when OpenClaw answers ok:false,
-      // carrying the gateway's message; a dropped socket or a timeout rejects
-      // without one (NO_ANSWER). Only the first is a refusal.
+      // carrying the gateway's message, and without one on a dropped socket or
+      // a timeout.
       await reply;
       console.log(
         `[openclaw-config] ${SECRETS_RELOAD_METHOD}: OpenClaw re-resolved its secrets from disk`
@@ -208,36 +240,63 @@ function sendReload(): void {
     } catch (err) {
       forgetSecretsWrite();
       const message = err instanceof Error ? err.message : String(err);
+      const what = TIMED_OUT.test(message)
+        ? `got no answer from the gateway (${message})`
+        : CONNECTION_LOST.test(message)
+          ? `failed, OpenClaw was unreachable (${message})`
+          : `was refused by the gateway (${message || "no reason given"})`;
+      const failed = `[openclaw-config] ${SECRETS_RELOAD_METHOD} ${what}.`;
+      // Asked first: a request made since this one was sent sends its own
+      // reload, so nothing this one ran into is the operator's problem.
+      if (chain !== queue().chain) {
+        console.warn(`${failed} A newer request sends its own reload.`);
+        return;
+      }
       if (CONNECTION_LOST.test(message)) {
         // In practice the socket is down because OpenClaw is restarting, and
         // a restarting OpenClaw reads the fresh file on its way up.
         console.warn(
-          `[openclaw-config] ${SECRETS_RELOAD_METHOD} failed — OpenClaw was unreachable. If it ` +
-            "restarted, it read the new credentials on its way up; if it stayed up, restart it " +
-            "to apply them:",
-          message
+          `${failed} If it restarted, it read the new credentials on its way up; if it stayed ` +
+            "up, restart it to apply them."
         );
         return;
       }
-      if (NO_ANSWER.test(message)) {
-        // A request timeout: the gateway is up but hung, so only a restart helps.
-        console.warn(
-          `[openclaw-config] ${SECRETS_RELOAD_METHOD} failed — restart OpenClaw to apply the new ` +
-            "credentials:",
-          message
-        );
-        return;
-      }
+      // A timeout is retried like a refusal: the reload may still be running
+      // and be refused later (OpenClaw joins a retry to a running reload).
       // OpenClaw answers every failed reload alike ("secrets.reload failed"),
-      // one a concurrent config change superseded included — and that
-      // change's own reload resolves the new credentials. Only its log says
-      // which, so the warning points there instead of calling for a restart.
-      console.warn(
-        `[openclaw-config] ${SECRETS_RELOAD_METHOD} was refused by the gateway ` +
-          `(${message || "no reason given"}). OpenClaw's log names the cause: ` +
-          "if a config change superseded the reload, that change's reload applies the new " +
-          "credentials; otherwise restart OpenClaw to apply them."
-      );
+      // one it only refuses while it replaces plugins included.
+      retryFailedReload(failed, attempt);
     }
   })();
+}
+
+function retryFailedReload(failed: string, attempt: number): void {
+  const waitMs = RETRY_DELAYS_MS.at(attempt);
+  if (waitMs === undefined) {
+    // No "another reload will fix it": nothing here knows whether one is
+    // coming, and a restart applies the new credentials either way.
+    console.warn(
+      `${failed} Giving up after ${String(RETRY_DELAYS_MS.length)} retries. ` +
+        "OpenClaw's log may name the cause; restart OpenClaw to apply the new credentials."
+    );
+    return;
+  }
+  console.warn(`${failed} Trying again in ${String(waitMs / 1000)}s.`);
+  scheduleRetry(waitMs, attempt + 1);
+}
+
+/**
+ * Unlike a first request, a retry never goes out beside an unanswered config
+ * write: it looks again until the writes are quiet (every write times out).
+ */
+function scheduleRetry(waitMs: number, attempt: number): void {
+  const q = queue();
+  clearTimeout(q.retry);
+  q.retry = setTimeout(() => {
+    // No reload can be waiting here: a request cancels this timer.
+    if (configWritesQuiet()) sendReload(attempt);
+    else scheduleRetry(PENDING_PUSH_POLL_MS, attempt);
+  }, waitMs);
+  // Never the reason the process stays up.
+  (q.retry as { unref?: () => void }).unref?.();
 }

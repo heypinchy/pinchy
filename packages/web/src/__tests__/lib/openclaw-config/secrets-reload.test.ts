@@ -140,23 +140,24 @@ describe("reloadSecretsInBackground (#943)", () => {
     expect(warning).not.toMatch(/refused by the gateway/);
   });
 
-  it("calls for a restart when the reload timed out instead of calling it refused", async () => {
-    // A hung gateway or a half-open socket ends in openclaw-node's request
-    // timeout, not an answer — there is no OpenClaw log line to point at.
+  // A timeout only says nothing came back within the client's 30s: a reload
+  // stalled beside a plugin replacement can still be refused after that.
+  it("asks again after a timeout instead of calling it refused or sending a restart", async () => {
     request.mockRejectedValue(new Error("Request secrets.reload timed out"));
 
     reloadSecretsInBackground();
     await drain();
 
     const warning = warnSpy.mock.calls.map((c: unknown[]) => c.join(" ")).join("\n");
-    expect(warning).toMatch(/— restart OpenClaw to apply/);
+    expect(warning).toMatch(/got no answer[\s\S]*Trying again/);
+    expect(warning).not.toMatch(/restart OpenClaw/);
     expect(warning).not.toMatch(/refused by the gateway/);
   });
 
   it("reads a gateway answer that merely ends in 'timed out' as a refusal", async () => {
     // Only openclaw-node's own "Request <method> timed out" means no answer
     // came back. An ok:false message from OpenClaw that happens to end the same
-    // way is still OpenClaw's answer, and its log names the cause.
+    // way is still OpenClaw's answer, and its log may name the cause.
     request.mockRejectedValue(new Error("provider lookup timed out"));
 
     reloadSecretsInBackground();
@@ -168,17 +169,16 @@ describe("reloadSecretsInBackground (#943)", () => {
 
   it("does not call for a restart OpenClaw's own answer cannot justify", async () => {
     // OpenClaw answers every failed reload with the same "secrets.reload
-    // failed" — a reload a concurrent config change superseded included, and
-    // that change's own reload resolves the new credentials. Its log has the
-    // cause; the warning must not send an operator to restart for nothing.
+    // failed" — one it can get past a moment later included. So the first
+    // warning announces the retry instead of sending an operator to restart.
     request.mockRejectedValue(new Error("secrets.reload failed"));
 
     reloadSecretsInBackground();
     await drain();
 
     const warning = warnSpy.mock.calls.map((c: unknown[]) => c.join(" ")).join("\n");
-    expect(warning).not.toMatch(/— restart OpenClaw to apply/);
-    expect(warning).toMatch(/OpenClaw's log/);
+    expect(warning).not.toMatch(/restart OpenClaw/);
+    expect(warning).toMatch(/Trying again/);
   });
 
   // OpenClaw 2026.9 restarts the gateway when the secrets snapshot changes
@@ -325,6 +325,211 @@ describe("reloadSecretsInBackground (#943)", () => {
         trackConfigPushSettled(1);
         vi.useRealTimers();
       }
+    });
+  });
+
+  // While OpenClaw replaces its plugins (2026.12.1: 10–25 s in CI), it builds
+  // the new model runtime against instances it has already stopped, so a
+  // reload in that window ends in "Prepared plugin generation retired before
+  // publication" and OpenClaw rolls back to the OLD secrets. A rotation changes
+  // nothing else, so no later push would ask again.
+  describe("a reload OpenClaw refused", () => {
+    const refusal = new Error("secrets.reload failed");
+
+    beforeEach(() => {
+      vi.useFakeTimers();
+    });
+
+    afterEach(() => {
+      _resetSecretsReloadQueue();
+      vi.useRealTimers();
+    });
+
+    const warnings = () => warnSpy.mock.calls.map((c: unknown[]) => c.join(" "));
+
+    it("asks again until OpenClaw takes it", async () => {
+      request.mockRejectedValueOnce(refusal).mockRejectedValueOnce(refusal);
+
+      reloadSecretsInBackground();
+      await vi.advanceTimersByTimeAsync(19_000);
+      expect(request).toHaveBeenCalledTimes(1);
+      await vi.advanceTimersByTimeAsync(2_000);
+      expect(request).toHaveBeenCalledTimes(2);
+      await vi.advanceTimersByTimeAsync(40_000);
+      expect(request).toHaveBeenCalledTimes(3);
+
+      await vi.advanceTimersByTimeAsync(600_000);
+      expect(request).toHaveBeenCalledTimes(3);
+    });
+
+    // The spread is the point: a retry inside the same plugin replacement is
+    // refused again, so the later ones have to come much later.
+    it("waits 20, then 40, then 80 seconds between attempts", async () => {
+      request.mockRejectedValue(refusal);
+      reloadSecretsInBackground();
+
+      for (const [calls, waitMs] of [
+        [1, 20_000],
+        [2, 40_000],
+        [3, 80_000],
+      ]) {
+        await vi.advanceTimersByTimeAsync(waitMs - 1_000);
+        expect(request).toHaveBeenCalledTimes(calls);
+        await vi.advanceTimersByTimeAsync(1_000);
+        expect(request).toHaveBeenCalledTimes(calls + 1);
+      }
+    });
+
+    it("arms no retry for a refusal that a newer request has overtaken", async () => {
+      let refuse!: (e: Error) => void;
+      request.mockReturnValueOnce(new Promise((_, reject) => (refuse = reject)));
+      reloadSecretsInBackground();
+      reloadSecretsInBackground(); // waits behind the first
+
+      refuse(refusal);
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(request).toHaveBeenCalledTimes(2);
+
+      await vi.advanceTimersByTimeAsync(600_000);
+      expect(request).toHaveBeenCalledTimes(2);
+    });
+
+    it("gives a request made while another is in flight all its own retries", async () => {
+      let refuse!: (e: Error) => void;
+      request.mockReturnValueOnce(new Promise((_, reject) => (refuse = reject)));
+      request.mockRejectedValue(refusal);
+      reloadSecretsInBackground();
+      reloadSecretsInBackground(); // waits behind the first
+
+      refuse(refusal);
+      await vi.advanceTimersByTimeAsync(19_000);
+      expect(request).toHaveBeenCalledTimes(2);
+      await vi.advanceTimersByTimeAsync(2_000);
+      expect(request).toHaveBeenCalledTimes(3);
+      await vi.advanceTimersByTimeAsync(600_000);
+      expect(request).toHaveBeenCalledTimes(5);
+    });
+
+    it("keeps a newer reload's retry when an older one lands", async () => {
+      let land!: () => void;
+      request.mockReturnValueOnce(new Promise<void>((resolve) => (land = resolve)));
+      request.mockRejectedValueOnce(refusal);
+      reloadSecretsInBackground();
+      reloadSecretsInBackground(); // goes out beside the first after 15s
+      await vi.advanceTimersByTimeAsync(16_000);
+      expect(request).toHaveBeenCalledTimes(2);
+
+      land();
+      await vi.advanceTimersByTimeAsync(600_000);
+      expect(request).toHaveBeenCalledTimes(3);
+    });
+
+    it("gives up after three more attempts and only then points at a restart", async () => {
+      request.mockRejectedValue(refusal);
+
+      reloadSecretsInBackground();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(warnings().join("\n")).toMatch(/Trying again in 20s/);
+      expect(warnings().join("\n")).not.toMatch(/restart OpenClaw/);
+
+      await vi.advanceTimersByTimeAsync(600_000);
+      expect(request).toHaveBeenCalledTimes(4);
+      expect(warnings().at(-1)).toMatch(/OpenClaw's log[\s\S]*restart OpenClaw/i);
+      expect(warnings().at(-1)).not.toMatch(/supersede/);
+      expect(warnings().filter((w: string) => /restart OpenClaw/.test(w))).toHaveLength(1);
+    });
+
+    it("lets a new request replace the pending retry and start over", async () => {
+      request.mockRejectedValue(refusal);
+      reloadSecretsInBackground();
+      await vi.advanceTimersByTimeAsync(5_000);
+
+      reloadSecretsInBackground();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(request).toHaveBeenCalledTimes(2);
+
+      // The retry of the first request is gone; the second has all three.
+      await vi.advanceTimersByTimeAsync(600_000);
+      expect(request).toHaveBeenCalledTimes(5);
+    });
+
+    // A first request gives up waiting after 15s and goes out beside the
+    // write. A retry is in no hurry, and an unanswered config.apply is exactly
+    // when OpenClaw is replacing plugins: it would refuse or stall on it.
+    it("never asks again beside an unanswered config write", async () => {
+      request.mockRejectedValueOnce(refusal);
+      reloadSecretsInBackground();
+      await vi.advanceTimersByTimeAsync(19_000);
+
+      let answer!: () => void;
+      void trackConfigWrite(new Promise<void>((resolve) => (answer = resolve)));
+      await vi.advanceTimersByTimeAsync(120_000);
+      expect(request).toHaveBeenCalledTimes(1);
+
+      answer();
+      await vi.advanceTimersByTimeAsync(2_000);
+      expect(request).toHaveBeenCalledTimes(2);
+    });
+
+    it("does not retry over a lost connection", async () => {
+      request.mockRejectedValue(new Error("Not connected to OpenClaw Gateway"));
+
+      reloadSecretsInBackground();
+      await vi.advanceTimersByTimeAsync(600_000);
+
+      expect(request).toHaveBeenCalledTimes(1);
+    });
+
+    it("retries a timeout like a refusal and ends on the restart", async () => {
+      request.mockRejectedValue(new Error("Request secrets.reload timed out"));
+
+      reloadSecretsInBackground();
+      await vi.advanceTimersByTimeAsync(600_000);
+
+      expect(request).toHaveBeenCalledTimes(4);
+      expect(warnings().filter((w: string) => /restart OpenClaw/i.test(w))).toHaveLength(1);
+      expect(warnings().at(-1)).toMatch(/restart OpenClaw/i);
+      // After timeouts a hung gateway need not have logged anything.
+      expect(warnings().at(-1)).toMatch(/may name the cause/);
+    });
+
+    it.each([
+      "Request secrets.reload timed out",
+      "secrets.reload failed",
+      "Not connected to OpenClaw Gateway",
+    ])(
+      "calls for no restart when a newer request overtook the failed one (%s)",
+      async (message) => {
+        let fail!: (e: Error) => void;
+        request.mockReturnValueOnce(new Promise((_, reject) => (fail = reject)));
+        reloadSecretsInBackground();
+        reloadSecretsInBackground(); // goes out beside the first after 15s
+        await vi.advanceTimersByTimeAsync(16_000);
+        expect(request).toHaveBeenCalledTimes(2);
+
+        fail(new Error(message));
+        await vi.advanceTimersByTimeAsync(600_000);
+
+        expect(request).toHaveBeenCalledTimes(2);
+        expect(warnings().join("\n")).not.toMatch(/restart OpenClaw/i);
+        expect(warnings().join("\n")).toMatch(/newer request/);
+      }
+    );
+
+    // A push between its wait and its write is as much in the way as a write.
+    // Looking again is not an attempt: all three retries are still to come.
+    it("waits out a pending push before retrying, without spending an attempt", async () => {
+      request.mockRejectedValue(refusal);
+      reloadSecretsInBackground();
+      await vi.advanceTimersByTimeAsync(19_000);
+
+      trackConfigPushStarted(1);
+      await vi.advanceTimersByTimeAsync(120_000);
+      expect(request).toHaveBeenCalledTimes(1);
+
+      trackConfigPushSettled(1);
+      await vi.advanceTimersByTimeAsync(600_000);
+      expect(request).toHaveBeenCalledTimes(4);
     });
   });
 
