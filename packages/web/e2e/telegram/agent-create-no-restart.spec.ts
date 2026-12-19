@@ -52,7 +52,7 @@ import {
   pinchyGet,
 } from "./helpers";
 import { waitForAgentDispatchable } from "../shared/dispatch-probe";
-import { RESTART_LINE } from "../shared/restart-markers";
+import { RESTART_ACTIVITY, RESTART_LINE } from "../shared/restart-markers";
 
 // Same bot token as telegram-flow.spec.ts. The Telegram E2E suites share Smithers
 // across spec files, and this one runs first (alphabetical). If we connected with
@@ -164,11 +164,7 @@ async function waitForOpenClawQuiet(quietMs = 30000, timeout = 240000): Promise<
   const start = Date.now();
   while (Date.now() - start < timeout) {
     const logs = openClawLogsSince(new Date(Date.now() - quietMs - 5000).toISOString());
-    const restartMarkers = logs
-      .split("\n")
-      .filter((l) =>
-        /received SIGUSR2|received SIGTERM|requires gateway restart|\[gateway\] ready/.test(l)
-      );
+    const restartMarkers = logs.split("\n").filter((l) => RESTART_ACTIVITY.test(l));
 
     // Zombie-startup detection. Look at a wider window than `quietMs`
     // because the failed-bundle marker can land 30+ s before the test
@@ -382,6 +378,7 @@ test.describe.serial("Agent create — no gateway restart cascade (#193)", () =>
     //     hot-reloadable paths (`agents.list`, `bindings`).
     expect(logs, logs).not.toMatch(/requires gateway restart/);
     expect(logs, logs).not.toMatch(RESTART_LINE);
+    expect(logs, logs).not.toMatch(/received SIGTERM/);
     expect(logs, logs).not.toMatch(/full process restart/);
   });
 });

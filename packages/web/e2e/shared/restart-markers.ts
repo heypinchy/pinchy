@@ -47,6 +47,17 @@ export function unexplainedShutdowns(logs: string): number {
  */
 export const RESTART_LINE = /received SIGUSR2; restarting/;
 
+/**
+ * A log line that means a restart is under way or has just finished; the specs'
+ * quiet waits start over on any of them. `[gateway] ready` is the trailing edge,
+ * so the wait also covers the time after the gateway is back up.
+ */
+export const RESTART_ACTIVITY = new RegExp(
+  [RESTART_LINE.source, "received SIGTERM", "requires gateway restart", "\\[gateway\\] ready"].join(
+    "|"
+  )
+);
+
 export function restartCount(logs: string): number {
   return logs.match(new RegExp(RESTART_LINE, "g"))?.length ?? 0;
 }

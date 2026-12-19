@@ -38,7 +38,12 @@
 import { test, expect } from "@playwright/test";
 import { execSync } from "child_process";
 import { resolve } from "path";
-import { RESTART_LINE, restartCount, unexplainedShutdowns } from "../shared/restart-markers";
+import {
+  RESTART_ACTIVITY,
+  RESTART_LINE,
+  restartCount,
+  unexplainedShutdowns,
+} from "../shared/restart-markers";
 
 const REPO_ROOT = resolve(__dirname, "../../../..");
 // Compose chain matches the integration stack started by the CI workflow and
@@ -137,18 +142,14 @@ function openClawContainerStartedAt(): string {
  *   - `[gateway] received SIGUSR2; restarting`
  *   - `[reload] config change requires gateway restart`
  *   - `[gateway] received SIGTERM; shutting down`
- *   - `[gateway] ready (` — trailing edge of any restart; ensures we
+ *   - `[gateway] ready` — trailing edge of any restart; ensures we
  *     wait `quietMs` AFTER the gateway is back up, not just after SIGUSR2.
  */
 async function waitForOpenClawQuiet(quietMs = 30000, timeout = 240000): Promise<void> {
   const start = Date.now();
   while (Date.now() - start < timeout) {
     const logs = openClawLogsSince(new Date(Date.now() - quietMs - 5000).toISOString());
-    const restartMarkers = logs
-      .split("\n")
-      .filter((l) =>
-        /received SIGUSR2|received SIGTERM|requires gateway restart|\[gateway\] ready \(/.test(l)
-      );
+    const restartMarkers = logs.split("\n").filter((l) => RESTART_ACTIVITY.test(l));
     if (restartMarkers.length === 0) return;
     await new Promise((r) => setTimeout(r, 1000));
   }
@@ -391,6 +392,7 @@ test.describe("regenerateOpenClawConfig — cold-start & idempotency contract", 
     //     was sent and OpenClaw re-classified it as restart-required.
     expect(logs, logs).not.toMatch(/requires gateway restart/);
     expect(logs, logs).not.toMatch(RESTART_LINE);
+    expect(logs, logs).not.toMatch(/received SIGTERM/);
     expect(logs, logs).not.toMatch(/full process restart/);
   });
 
@@ -453,6 +455,7 @@ test.describe("regenerateOpenClawConfig — cold-start & idempotency contract", 
         /requires gateway restart/
       );
       expect(logs, `iteration ${i}: received SIGUSR2`).not.toMatch(RESTART_LINE);
+      expect(logs, `iteration ${i}: received SIGTERM`).not.toMatch(/received SIGTERM/);
       expect(logs, `iteration ${i}: full process restart`).not.toMatch(/full process restart/);
     }
   });
