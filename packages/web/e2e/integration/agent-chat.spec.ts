@@ -702,6 +702,11 @@ test.describe.serial("Plugin behavior — pinchy-files generate_file", () => {
     // download — and the model's `MEDIA:<path>` line must not reach the reply.
     // Checked live, then again after a reload, where the text comes from
     // history and the chip from the delivery grant.
+    //
+    // "File generated: …" is also the only check that the plugin knew it was in
+    // the web chat: the fake model says it only when the tool result reported a
+    // delivery. That hangs on the channel the real OpenClaw gives a Pinchy run,
+    // which no unit test with a hand-written ctx can see.
     for (const phase of ["live", "reload"] as const) {
       if (phase === "reload") await page.reload();
       const chip = page.getByRole("link", { name: "Download e2e-export.csv" });

@@ -157,6 +157,21 @@ interface HistoryMessage {
   timestamp?: number;
 }
 
+/**
+ * Part types OpenClaw stores in place of a reply's `MEDIA:` line in a web chat
+ * run. `attachment_error` stands for a file it could not prepare.
+ */
+const MEDIA_PART_TYPES = new Set(["attachment", "attachment_error", "image", "audio", "video"]);
+
+function hasMediaPart(content: unknown): boolean {
+  return (
+    Array.isArray(content) &&
+    content.some((part: { type?: string } | null | undefined) =>
+      MEDIA_PART_TYPES.has(part?.type ?? "")
+    )
+  );
+}
+
 export class ClientRouter {
   /**
    * Streaming-loop collaborator (pinchy#1073 step 1). Constructed once here,
@@ -569,6 +584,11 @@ export class ClientRouter {
       const chatOptions: Record<string, unknown> = {
         agentId: message.agentId,
         sessionKey,
+        // OpenClaw hands this to plugins as `messageChannel`. Left out, it
+        // reports none for these sessions, and the file tools then tell the
+        // model that this is not the web chat (see isWebChatRun in
+        // pinchy-files).
+        channel: "webchat",
       };
 
       // Decide which model runs THIS turn. Normally the agent's own model, but an
@@ -1096,11 +1116,14 @@ export class ClientRouter {
           // OpenClaw's `MEDIA:<path>` attachment lines (#1298) — the delivered
           // chip stands for the file. A reply that was nothing BUT a directive
           // is kept for now, empty: it is the turn its chip belongs to, and
-          // dropping it would move the chip onto an earlier answer.
+          // dropping it would move the chip onto an earlier answer. OpenClaw may
+          // already have replaced the line with a media part, which leaves no
+          // text to strip.
           let mediaOnly = false;
           if (msg.role === "assistant") {
             const stripped = stripMediaDirectives(content);
-            mediaOnly = stripped !== content && stripped.trim() === "";
+            mediaOnly =
+              stripped.trim() === "" && (stripped !== content || hasMediaPart(msg.content));
             content = stripped;
           }
 

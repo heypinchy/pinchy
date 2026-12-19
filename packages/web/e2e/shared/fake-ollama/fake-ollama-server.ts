@@ -396,6 +396,13 @@ const GENERATE_FILE_TRIGGER = "E2E_GENERATE_FILE_TOOL";
 // chat must not show it (#1298) — the spec asserts that, live and on reload.
 const GENERATE_FILE_RESPONSE =
   "File generated: coverage probe complete.\nMEDIA:/root/.openclaw/workspaces/e2e/workbench/e2e-export.csv";
+// What the tool result says when the plugin recognised the web chat, and the
+// reply when it did not. The spec waits for GENERATE_FILE_RESPONSE, so a run
+// OpenClaw reports on another channel (or on none) fails it: the download chip
+// alone cannot show that, because Pinchy draws it either way.
+const GENERATE_FILE_DELIVERED = "Delivered to the user in chat";
+const GENERATE_FILE_NOT_DELIVERED_RESPONSE =
+  "File generated, but the tool result says this is not the web chat.";
 // An uploaded PDF must be analyzed via pinchy_read (pinchy-files' own PDF
 // subsystem), NOT OpenClaw's built-in `pdf` tool — which fails "Unknown model"
 // because it resolves only against the per-agent catalog (v0.5.8 finding).
@@ -852,6 +859,8 @@ interface TriggerConfig {
   response: string;
   toolName: string;
   arguments: Record<string, unknown>;
+  /** Reply with `otherwise` unless this round's tool result contains `text`. */
+  expectResult?: { text: string; otherwise: string };
 }
 
 // Test-configurable dynamic tool triggers (see POST /control/tool-trigger).
@@ -867,6 +876,15 @@ function findActiveTrigger(content: string): TriggerConfig | undefined {
     dynamicToolTriggers.find(({ trigger }) => content.includes(trigger)) ??
     TOOL_TRIGGERS.find(({ trigger }) => content.includes(trigger))
   );
+}
+
+function triggerResponse(trigger: TriggerConfig, messages: unknown[]): string {
+  if (!trigger.expectResult) return trigger.response;
+  const { text, otherwise } = trigger.expectResult;
+  const reported = lastRoundMessages(messages)
+    .filter(hasToolRole)
+    .some((message) => messageContent(message).includes(text));
+  return reported ? trigger.response : otherwise;
 }
 
 const TOOL_TRIGGERS: TriggerConfig[] = [
@@ -1017,6 +1035,10 @@ const TOOL_TRIGGERS: TriggerConfig[] = [
     trigger: GENERATE_FILE_TRIGGER,
     response: GENERATE_FILE_RESPONSE,
     toolName: "pinchy_generate_file",
+    expectResult: {
+      text: GENERATE_FILE_DELIVERED,
+      otherwise: GENERATE_FILE_NOT_DELIVERED_RESPONSE,
+    },
     arguments: {
       format: "csv",
       filename: "e2e-export",
@@ -2123,7 +2145,7 @@ export async function handleRequest(req: http.IncomingMessage, res: http.ServerR
 
     streamTextResponse(
       res,
-      activeTrigger ? activeTrigger.response : FAKE_RESPONSE,
+      activeTrigger ? triggerResponse(activeTrigger, messages) : FAKE_RESPONSE,
       countUserMessages(messages)
     );
     return;
@@ -2337,7 +2359,7 @@ export async function handleRequest(req: http.IncomingMessage, res: http.ServerR
 
     streamOpenAiText(
       res,
-      activeTrigger ? activeTrigger.response : FAKE_RESPONSE,
+      activeTrigger ? triggerResponse(activeTrigger, messages) : FAKE_RESPONSE,
       countUserMessages(messages)
     );
     return;
