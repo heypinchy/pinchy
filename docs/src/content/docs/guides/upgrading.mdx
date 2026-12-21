@@ -259,6 +259,10 @@ curl -fsSL https://raw.githubusercontent.com/heypinchy/pinchy/%%PINCHY_VERSION%%
 
 If you keep the old file, Pinchy works as before.
 
+#### Servers without internet start faster
+
+Since v0.12.0, OpenClaw asked `registry.npmjs.org` for updates to its embedding plugin after every start. Without internet it kept retrying for over a minute, and on a new install your agents couldn't answer until it gave up. We ship the plugin inside the image, so there was never anything to fetch. The `openclaw` container no longer sends that request.
+
 ## Upgrading from v0.12.0 to v0.12.1
 
 ### Breaking changes

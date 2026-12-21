@@ -11,6 +11,18 @@ command -v perl >/dev/null 2>&1 || {
 
 echo "OpenClaw Gateway starting..."
 
+# Keep npm off the network. A few seconds after every gateway start OpenClaw
+# runs `openclaw update plugins`, which asks registry.npmjs.org about each plugin
+# that was installed from npm. Here that is the llama.cpp embedding provider: it
+# is pinned to the OpenClaw release and staged from the image
+# (stage-llama-cpp-provider.sh), so an update from the registry is never wanted.
+# Without internet npm retries for over a minute, and OpenClaw's plugin lifecycle
+# lease stays taken all that time: on a new install, chat only starts to answer
+# after that. OpenClaw has no setting for this (`update.checkOnStart` covers its
+# own version check only), but its npm processes inherit this environment.
+# npm's own update check is switched off in openclaw.npmrc.
+export NPM_CONFIG_OFFLINE=true
+
 # Path to the secrets file Pinchy writes via writeSecretsFile().
 # Lives on tmpfs (volume mode 0770, file mode 0600).
 SECRETS_FILE="${OPENCLAW_SECRETS_PATH:-/openclaw-secrets/secrets.json}"
