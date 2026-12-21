@@ -73,6 +73,7 @@ function agentColumnKey(col: unknown): string {
   return key;
 }
 
+import { _resetConfigPushState, noteFileOnlyDelivery } from "@/lib/openclaw-config/push-state";
 vi.mock("@/lib/agent-access", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/lib/agent-access")>();
   return {
@@ -1711,6 +1712,36 @@ describe("ClientRouter", () => {
       await handlePromise;
     } finally {
       vi.useRealTimers();
+    }
+  });
+
+  it("sends a turn again when OpenClaw lacks the key of a config still being delivered", async () => {
+    noteFileOnlyDelivery();
+    try {
+      const clientWs = createMockClientWs();
+      async function* keyError() {
+        yield {
+          type: "error" as const,
+          text: 'No API key found for provider "anthropic".',
+          runId: "r0",
+        };
+      }
+      async function* reply() {
+        yield { type: "text" as const, text: "Hello!", runId: "r1" };
+        yield { type: "done" as const, text: "", runId: "r1" };
+      }
+      mockChat.mockReturnValueOnce(keyError()).mockReturnValueOnce(reply());
+
+      await router.handleMessage(clientWs as any, {
+        type: "message",
+        content: "Hi",
+        agentId: "agent-1",
+      });
+
+      expect(mockChat).toHaveBeenCalledTimes(2);
+      expect(clientWs.sent.join("")).not.toContain("No API key");
+    } finally {
+      _resetConfigPushState();
     }
   });
 
