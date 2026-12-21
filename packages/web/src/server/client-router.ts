@@ -8,6 +8,10 @@ import type {
 import { listAgentSessions } from "@/lib/chats/list-agent-sessions";
 import { chatWithDispatchRaceRetry } from "@/server/chat-dispatch-retry";
 import { chatWithRefusalFallback } from "@/server/chat-refusal-fallback";
+import {
+  fileOnlyFollowUpPending,
+  getPendingConfigPushCount,
+} from "@/lib/openclaw-config/push-state";
 import { agentToolNamesSince } from "@/server/chat-session-errors";
 import { toolNamesStartedSince } from "@/lib/tool-start-markers";
 import { getReplaySafePinchyToolNames } from "@/lib/openclaw-config/plugin-manifest-loader";
@@ -827,6 +831,7 @@ export class ClientRouter {
       const thisTurn: { run?: ActiveRun } = {};
 
       const stream = chatWithDispatchRaceRetry(text, chatOptions as ChatOptions, {
+        configDeliveryPending: () => getPendingConfigPushCount() > 0 || fileOnlyFollowUpPending(),
         chat: (m, o) =>
           chatWithRefusalFallback(m, o, {
             chat: (m2, o2) => {
