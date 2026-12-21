@@ -1762,11 +1762,7 @@ describe("ClientRouter", () => {
           runId: "r0",
         };
       }
-      async function* reply() {
-        yield { type: "text" as const, text: "Hello!", runId: "r1" };
-        yield { type: "done" as const, text: "", runId: "r1" };
-      }
-      mockChat.mockReturnValueOnce(keyError()).mockReturnValueOnce(reply());
+      mockChat.mockReturnValueOnce(keyError());
 
       await router.handleMessage(clientWs as any, {
         type: "message",
