@@ -313,6 +313,8 @@ const NOT_CONNECTED_RETRY_DELAY_MS = 2_000;
 // One attempt every 5 s stays well inside OpenClaw's control-plane write limit.
 const PLUGIN_REPLACEMENT_ERROR_FRAGMENT = "PluginInstanceUnavailableError";
 const PLUGIN_REPLACEMENT_MAX_WAIT_MS = 120_000;
+// The first refusal is retried sooner: a short replacement is over by then.
+const PLUGIN_REPLACEMENT_FIRST_RETRY_DELAY_MS = 1_000;
 const PLUGIN_REPLACEMENT_RETRY_DELAY_MS = 5_000;
 
 // An apply OpenClaw persisted to openclaw.json without answering it: 2026.9's
@@ -659,9 +661,11 @@ export function pushConfigInBackground(newContent: string, options: PushConfigOp
     // Brief retry across transient WS disconnects. Beyond ~3.5 s the WS is
     // probably down due to the cold-start cascade, and inotify will catch
     // up; no point keeping a background coroutine alive longer.
-    // EXCEPTION: for "Not connected" specifically we extend the wait via
-    // notConnectedWaitMs below, since 3.5 s is shorter than any normal OC
-    // restart and the resulting writeConfigAtomic races OC's startup auth.
+    // EXCEPTIONS, each with its own wait budget below: "Not connected"
+    // (notConnectedWaitMs — 3.5 s is shorter than any normal OC restart, and
+    // the resulting writeConfigAtomic races OC's startup auth) and a plugin
+    // replacement (pluginReplacementWaitMs — OC refuses config.apply until it
+    // is done).
     const backoffsMs = [100, 250, 500, 1000, 2000];
     let staleHashAttempts = 0;
     let notConnectedWaitMs = 0;
@@ -1545,9 +1549,16 @@ export function pushConfigInBackground(newContent: string, options: PushConfigOp
               message
             );
           }
-          pluginReplacementWaitMs += PLUGIN_REPLACEMENT_RETRY_DELAY_MS;
+          const delayMs =
+            pluginReplacementWaitMs === 0
+              ? PLUGIN_REPLACEMENT_FIRST_RETRY_DELAY_MS
+              : PLUGIN_REPLACEMENT_RETRY_DELAY_MS;
+          pluginReplacementWaitMs += delayMs;
+          // A roster-removal round refused here persisted nothing: hand it
+          // back, or the small round budget runs out long before this one.
+          if (rosterRemoval) rosterRemovalRounds--;
           i--; // don't consume a backoff slot
-          await new Promise((resolve) => setTimeout(resolve, PLUGIN_REPLACEMENT_RETRY_DELAY_MS));
+          await new Promise((resolve) => setTimeout(resolve, delayMs));
           continue;
         }
 

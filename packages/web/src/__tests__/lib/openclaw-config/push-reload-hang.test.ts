@@ -256,6 +256,14 @@ class FakeOpenClaw209 {
     const overtaken = this.watcherWins?.(this.applies.length) === true;
     if (!unchanged) {
       this.runtime = next;
+      // A reload that replaces plugins and outlasts openclaw-node's request
+      // timeout: the client gives up at 30 s, the reload goes on.
+      if (this.firstReloadReplacesPlugins && this.applies.length === 1 && this.reloadMs > 30_000) {
+        setTimeout(publish, this.reloadMs);
+        return new Promise((_resolve, reject) => {
+          setTimeout(() => reject(new Error("Request config.apply timed out")), 30_000);
+        });
+      }
       if (this.reloadMs > 0) await new Promise((r) => setTimeout(r, this.reloadMs));
       publish();
       if (!overtaken) return { ok: true };
@@ -915,8 +923,9 @@ describe("pushConfigInBackground: a config.apply refused while OpenClaw replaces
     pushConfigInBackground(serialize(withProvider), { onChangeApplied });
 
     // Still pending while OpenClaw refuses it: health reports it, so nothing
-    // takes the runtime for settled.
-    await vi.advanceTimersByTimeAsync(30_000);
+    // takes the runtime for settled. Probed after the first push has timed
+    // out, so only the refused one can still be counted.
+    await vi.advanceTimersByTimeAsync(50_000);
     expect(getPendingConfigPushCount()).toBeGreaterThan(0);
     await settle();
 
@@ -940,5 +949,56 @@ describe("pushConfigInBackground: a config.apply refused while OpenClaw replaces
     expect(oc.file).toEqual(target);
     expect(took).toBeGreaterThanOrEqual(120_000);
     expect(took).toBeLessThan(150_000);
+  });
+
+  it("tries again a second after the first refusal", async () => {
+    const initial = { gateway, models: { providers: {} }, agents: { entries: {} } };
+    const target = { ...initial, models: { providers } };
+    const oc = new FakeOpenClaw209(initial);
+    oc.client.config.apply.mockRejectedValueOnce(
+      new Error("PluginInstanceUnavailableError: Plugin llama-cpp was reloaded or disabled")
+    );
+    mockGetClient.mockReturnValue(oc.client);
+
+    pushConfigInBackground(serialize(target));
+    await vi.advanceTimersByTimeAsync(1_500);
+
+    expect(oc.runtime).toEqual(target);
+    await settle();
+  });
+
+  // The bridge that keeps a dropped agent until agents.delete has its own,
+  // small round budget: a refusal that persisted nothing must not spend it.
+  it("still removes a dropped agent after several refused attempts", async () => {
+    const initial = {
+      gateway,
+      models: { providers: {} },
+      agents: { ownership: "explicit", entries: { a: {}, b: {} } },
+    };
+    const target = {
+      ...initial,
+      models: { providers },
+      agents: { ownership: "explicit", entries: { a: {} } },
+    };
+    const oc = new FakeOpenClaw209(initial);
+    const apply = oc.client.config.apply.getMockImplementation()!;
+    let calls = 0;
+    oc.client.config.apply.mockImplementation(async (raw: string) => {
+      // Call 1 is refused for the roster drop; 2–5 hit a plugin replacement.
+      if (++calls >= 2 && calls <= 5) {
+        throw new Error(
+          "PluginInstanceUnavailableError: Plugin llama-cpp was reloaded or disabled"
+        );
+      }
+      return apply(raw);
+    });
+    mockGetClient.mockReturnValue(oc.client);
+
+    pushConfigInBackground(serialize(target));
+    await settle();
+
+    expect(oc.deletes).toHaveLength(1);
+    expect(oc.runtime).toEqual(target);
+    expect(configFileWrites()).toHaveLength(0);
   });
 });
