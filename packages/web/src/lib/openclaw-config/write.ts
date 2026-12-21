@@ -303,6 +303,18 @@ const WS_DISCONNECTED_ERROR_FRAGMENT = "Not connected to OpenClaw Gateway";
 const NOT_CONNECTED_MAX_WAIT_MS = 60_000;
 const NOT_CONNECTED_RETRY_DELAY_MS = 2_000;
 
+// While a reload replaces plugins, OpenClaw refuses config.apply outright and
+// persists nothing. A replacement takes as long as the admitted plugin work
+// takes to drain (59 s on a setup wizard's fresh stack, CI run 50764953556),
+// far past the backoff slots below. Ending in the file fallback there leaves
+// nothing pending while the runtime still lacks the change — the first chat ran
+// without its provider's key. Wait it out instead, without spending a backoff
+// slot; the budget keeps the fallback for a plugin that stays unavailable.
+// One attempt every 5 s stays well inside OpenClaw's control-plane write limit.
+const PLUGIN_REPLACEMENT_ERROR_FRAGMENT = "PluginInstanceUnavailableError";
+const PLUGIN_REPLACEMENT_MAX_WAIT_MS = 120_000;
+const PLUGIN_REPLACEMENT_RETRY_DELAY_MS = 5_000;
+
 // An apply OpenClaw persisted to openclaw.json without answering it: 2026.9's
 // reload hangs on a config the runtime already holds, until the next write
 // supersedes it or openclaw-node's 30 s request timeout gives up. The file is
@@ -653,6 +665,7 @@ export function pushConfigInBackground(newContent: string, options: PushConfigOp
     const backoffsMs = [100, 250, 500, 1000, 2000];
     let staleHashAttempts = 0;
     let notConnectedWaitMs = 0;
+    let pluginReplacementWaitMs = 0;
     let rateLimitAttempts = 0;
     // Holds the OC-supplemented payload from the most recent successful
     // config.get(). Used when inotify file-write is the fallback so we
@@ -1519,6 +1532,22 @@ export function pushConfigInBackground(newContent: string, options: PushConfigOp
           notConnectedWaitMs += NOT_CONNECTED_RETRY_DELAY_MS;
           i--; // don't consume a backoff slot
           await new Promise((resolve) => setTimeout(resolve, NOT_CONNECTED_RETRY_DELAY_MS));
+          continue;
+        }
+
+        if (
+          message.includes(PLUGIN_REPLACEMENT_ERROR_FRAGMENT) &&
+          pluginReplacementWaitMs < PLUGIN_REPLACEMENT_MAX_WAIT_MS
+        ) {
+          if (pluginReplacementWaitMs === 0) {
+            console.warn(
+              `[openclaw-config] push gen=${String(generation)}: OpenClaw is replacing plugins and refused config.apply; retrying every ${String(PLUGIN_REPLACEMENT_RETRY_DELAY_MS)}ms:`,
+              message
+            );
+          }
+          pluginReplacementWaitMs += PLUGIN_REPLACEMENT_RETRY_DELAY_MS;
+          i--; // don't consume a backoff slot
+          await new Promise((resolve) => setTimeout(resolve, PLUGIN_REPLACEMENT_RETRY_DELAY_MS));
           continue;
         }
 
