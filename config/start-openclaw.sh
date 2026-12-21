@@ -21,6 +21,8 @@ echo "OpenClaw Gateway starting..."
 # after that. OpenClaw has no setting for this (`update.checkOnStart` covers its
 # own version check only), but its npm processes inherit this environment.
 # npm's own update check is switched off in openclaw.npmrc.
+# This also stops OpenClaw from installing a configured plugin that is missing,
+# so a new external OpenClaw plugin has to be built into the image.
 export NPM_CONFIG_OFFLINE=true
 
 # Path to the secrets file Pinchy writes via writeSecretsFile().
