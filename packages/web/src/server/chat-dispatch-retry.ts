@@ -51,10 +51,13 @@
 // model output, and any other error shape, pass straight through to the
 // caller's existing error path.
 //
-// Orphaned OC runs: an `unknown agent id` attempt is REJECTED (~25 ms, before
-// any run is created). The model and key races fail an ACCEPTED run, which has
-// ended with that error by the time we send again. Breaking the `for await`
-// also returns the underlying chat generator, releasing its request.
+// Orphaned OC runs: none. An `unknown agent id` attempt is REJECTED (~25 ms,
+// before any run is created), and OpenClaw 2026.12.1 rejects an unknown model
+// or a missing key the same way: it keeps such a message as a cancelled
+// `pendingInputs` entry, not in the session's `messages`, so sending again does
+// not put it into the history twice. A model or key error on an accepted run
+// ends that run. Breaking the `for await` also returns the underlying chat
+// generator, releasing its request.
 
 import type { ChatChunk, ChatOptions } from "openclaw-node";
 
@@ -187,12 +190,13 @@ export interface DispatchRetryDeps {
    * the backstop. See `agent-readiness.ts` for why `agents.list` is reliable
    * where `config.get` is not.
    */
+  awaitAgentReady?: (budgetMs: number) => Promise<boolean>;
   /**
-   * Whether Pinchy still owes OpenClaw a config (a push in flight, or one that
-   * only reached openclaw.json). Without it, a missing key is never retried.
+   * Whether a config is still on its way to OpenClaw: a push in flight, or a
+   * file-only delivery with a follow-up coming. Without it, a missing key is
+   * never retried.
    */
   configDeliveryPending?: () => boolean;
-  awaitAgentReady?: (budgetMs: number) => Promise<boolean>;
   /**
    * Has this run been stopped (the stop button, or deactivation) since it was
    * dispatched? Checked between attempts only: after a race error, after the

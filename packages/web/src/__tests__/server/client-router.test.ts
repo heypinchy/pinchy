@@ -6,6 +6,11 @@ import { join } from "path";
 import { tmpdir } from "os";
 import type { LicenseState } from "@/lib/license-state";
 import { clearToolStartMarkers, recordToolStart } from "@/lib/tool-start-markers";
+import {
+  _resetConfigPushState,
+  noteFileOnlyDelivery,
+  scheduleFileOnlyFollowUp,
+} from "@/lib/openclaw-config/push-state";
 
 const {
   mockChat,
@@ -72,8 +77,6 @@ function agentColumnKey(col: unknown): string {
   if (!key) throw new Error(`unmapped column in where: ${String(col)}`);
   return key;
 }
-
-import { _resetConfigPushState, noteFileOnlyDelivery } from "@/lib/openclaw-config/push-state";
 vi.mock("@/lib/agent-access", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/lib/agent-access")>();
   return {
@@ -1716,7 +1719,9 @@ describe("ClientRouter", () => {
   });
 
   it("sends a turn again when OpenClaw lacks the key of a config still being delivered", async () => {
+    // What write.ts does when a push falls back to the file for a passing reason.
     noteFileOnlyDelivery();
+    scheduleFileOnlyFollowUp(() => {});
     try {
       const clientWs = createMockClientWs();
       async function* keyError() {
@@ -1740,6 +1745,37 @@ describe("ClientRouter", () => {
 
       expect(mockChat).toHaveBeenCalledTimes(2);
       expect(clientWs.sent.join("")).not.toContain("No API key");
+    } finally {
+      _resetConfigPushState();
+    }
+  });
+
+  it("shows a missing key at once when the delivery left has no retry coming", async () => {
+    // What a refused config leaves behind: the file only, and no follow-up.
+    noteFileOnlyDelivery();
+    try {
+      const clientWs = createMockClientWs();
+      async function* keyError() {
+        yield {
+          type: "error" as const,
+          text: 'No API key found for provider "anthropic".',
+          runId: "r0",
+        };
+      }
+      async function* reply() {
+        yield { type: "text" as const, text: "Hello!", runId: "r1" };
+        yield { type: "done" as const, text: "", runId: "r1" };
+      }
+      mockChat.mockReturnValueOnce(keyError()).mockReturnValueOnce(reply());
+
+      await router.handleMessage(clientWs as any, {
+        type: "message",
+        content: "Hi",
+        agentId: "agent-1",
+      });
+
+      expect(mockChat).toHaveBeenCalledTimes(1);
+      expect(clientWs.sent.join("")).toContain("No API key");
     } finally {
       _resetConfigPushState();
     }

@@ -447,6 +447,18 @@ export function fileOnlyDeliveryPending(): boolean {
 }
 
 /**
+ * Whether a follow-up is still coming for a file-only delivery, i.e. whether it
+ * can be expected to reach OpenClaw's runtime by itself. False after OpenClaw
+ * refused the config (cancelFileOnlyFollowUp): the delivery stays pending
+ * (fileOnlyDeliveryPending), but nothing is on its way, so waiting for it
+ * would only hide the error it leaves behind.
+ */
+export function fileOnlyFollowUpPending(): boolean {
+  const s = state();
+  return s.fileOnlyDelivery && s.fileOnlyFollowUp !== undefined;
+}
+
+/**
  * The newest push was applied over config.apply, so OpenClaw's runtime now
  * holds everything the file does.
  */

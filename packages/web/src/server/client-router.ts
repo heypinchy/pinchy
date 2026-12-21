@@ -9,7 +9,7 @@ import { listAgentSessions } from "@/lib/chats/list-agent-sessions";
 import { chatWithDispatchRaceRetry } from "@/server/chat-dispatch-retry";
 import { chatWithRefusalFallback } from "@/server/chat-refusal-fallback";
 import {
-  fileOnlyDeliveryPending,
+  fileOnlyFollowUpPending,
   getPendingConfigPushCount,
 } from "@/lib/openclaw-config/push-state";
 import { agentToolNamesSince } from "@/server/chat-session-errors";
@@ -831,7 +831,7 @@ export class ClientRouter {
       const thisTurn: { run?: ActiveRun } = {};
 
       const stream = chatWithDispatchRaceRetry(text, chatOptions as ChatOptions, {
-        configDeliveryPending: () => getPendingConfigPushCount() > 0 || fileOnlyDeliveryPending(),
+        configDeliveryPending: () => getPendingConfigPushCount() > 0 || fileOnlyFollowUpPending(),
         chat: (m, o) =>
           chatWithRefusalFallback(m, o, {
             chat: (m2, o2) => {
