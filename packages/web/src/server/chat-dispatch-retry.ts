@@ -42,18 +42,22 @@
 // openclaw-node wrapped). The gate makes the common case deterministic instead
 // of probabilistic; the backoff retry remains the backstop.
 //
-// Safety: this ONLY retries the literal `unknown agent id` shape, and ONLY
-// when it is the FIRST chunk. For an agent Pinchy just created and confirmed,
-// that error is ALWAYS the transient apply-lag — a genuinely bad id would be a
-// Pinchy bug (Pinchy owns the id), and after the budget we surface the error
-// rather than loop forever. Errors after the first chunk, and any other error
-// shape, pass straight through to the caller's existing error path. So the
-// loop cannot mask provider failures, schema rejections, or stream truncation.
+// Safety: this ONLY retries the race shapes named below, and ONLY before any
+// model output. For an agent Pinchy just created and confirmed,
+// `unknown agent id` is ALWAYS the transient apply-lag — a genuinely bad id
+// would be a Pinchy bug (Pinchy owns the id), and after the budget we surface
+// the error rather than loop forever. A missing provider key is retried only
+// while a config delivery is pending; otherwise it fails at once. Errors after
+// model output, and any other error shape, pass straight through to the
+// caller's existing error path.
 //
-// No orphaned OC runs: a retried attempt failed because OC REJECTED the
-// dispatch ("unknown agent id", ~25 ms, before any run is created), so there is
-// no server-side run to leak. Breaking the `for await` on the rejection also
-// returns the underlying chat generator, releasing its request.
+// Orphaned OC runs: none. An `unknown agent id` attempt is REJECTED (~25 ms,
+// before any run is created), and OpenClaw 2026.12.1 rejects an unknown model
+// or a missing key the same way: it keeps such a message as a cancelled
+// `pendingInputs` entry, not in the session's `messages`, so sending again does
+// not put it into the history twice. A model or key error on an accepted run
+// ends that run. Breaking the `for await` also returns the underlying chat
+// generator, releasing its request.
 
 import type { ChatChunk, ChatOptions } from "openclaw-node";
 
@@ -102,6 +106,14 @@ export const DISPATCH_RACE_PATTERN = /unknown agent id/i;
  * fast — same upgrade the agent race got from `agents.list`.)
  */
 export const MODEL_DISPATCH_RACE_PATTERN = /unknown model/i;
+
+/**
+ * OpenClaw has no key for the agent's provider. Right after the setup wizard
+ * that can mean the provider block has not reached its runtime yet — but it is
+ * also what a really missing key says, so it counts as a race only while a
+ * config delivery is pending (`DispatchRetryDeps.configDeliveryPending`).
+ */
+export const MISSING_PROVIDER_KEY_PATTERN = /no api key found for provider/i;
 
 /**
  * Chunk types that represent real model output the user would see (or that a
@@ -179,6 +191,12 @@ export interface DispatchRetryDeps {
    * where `config.get` is not.
    */
   awaitAgentReady?: (budgetMs: number) => Promise<boolean>;
+  /**
+   * Whether a config is still on its way to OpenClaw: a push in flight, or a
+   * file-only delivery with a follow-up coming. Without it, a missing key is
+   * never retried.
+   */
+  configDeliveryPending?: () => boolean;
   /**
    * Has this run been stopped (the stop button, or deactivation) since it was
    * dispatched? Checked between attempts only: after a race error, after the
@@ -263,6 +281,9 @@ export async function* chatWithDispatchRaceRetry(
   let gateTrusted = true;
   let lastRetryWasGateReady = false;
   for (let attempt = 0; ; attempt++) {
+    // Asked before the dispatch as well as on its error: the delivery may land
+    // in between, and the error then describes the runtime as it was.
+    const pendingAtDispatch = deps.configDeliveryPending?.() ?? false;
     const stream = deps.chat(message, options);
     // Real model output yielded yet this attempt? Leading ack/lifecycle chunks
     // (e.g. `userMessagePersisted`) are NOT output: the model race fails AFTER
@@ -271,8 +292,9 @@ export async function* chatWithDispatchRaceRetry(
     let sawOutput = false;
     let raceError: ChatChunk | null = null;
     // Which cold-start race fired: "agent" has a deterministic agents.list gate;
-    // "model" (provider/models not applied yet) does not, so it backoff-only.
-    let raceKind: "agent" | "model" | null = null;
+    // "model" (provider/models not applied yet) and "key" (the provider's key,
+    // likewise) do not, so they are backoff-only.
+    let raceKind: "agent" | "model" | "key" | null = null;
 
     for await (const chunk of stream) {
       if (!sawOutput && chunk.type === "error") {
@@ -286,6 +308,14 @@ export async function* chatWithDispatchRaceRetry(
         if (MODEL_DISPATCH_RACE_PATTERN.test(chunk.text)) {
           raceError = chunk;
           raceKind = "model";
+          break;
+        }
+        if (
+          MISSING_PROVIDER_KEY_PATTERN.test(chunk.text) &&
+          (pendingAtDispatch || deps.configDeliveryPending?.())
+        ) {
+          raceError = chunk;
+          raceKind = "key";
           break;
         }
       }

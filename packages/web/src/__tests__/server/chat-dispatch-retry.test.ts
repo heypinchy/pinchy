@@ -796,4 +796,100 @@ describe("chatWithDispatchRaceRetry", () => {
     expect(DISPATCH_RACE_PATTERN.test("unrelated transient: rate_limit")).toBe(false);
     expect(DISPATCH_RACE_PATTERN.test("agent unknown but different shape")).toBe(false);
   });
+
+  describe("a provider key OpenClaw has not loaded yet (configDeliveryPending)", () => {
+    // CI run 50764953556: the push carrying the first provider had not reached
+    // OpenClaw's runtime when the first message was sent.
+    const keyError: ChatChunk[] = [
+      {
+        type: "error",
+        text: 'No API key found for provider "anthropic". Auth store: /root/.openclaw/agents/main/agent/openclaw-agent.sqlite',
+        runId: "r0",
+      },
+    ];
+    const successful: ChatChunk[] = [
+      { type: "text", text: "Hello!", runId: "r1" },
+      { type: "done", text: "", runId: "r1" },
+    ];
+    const run = (chat: unknown, configDeliveryPending: (() => boolean) | undefined) => {
+      const clock = fakeClock();
+      const onDispatchRaceObserved = vi.fn();
+      const awaitAgentReady = vi.fn(async () => true);
+      const got = collect(
+        chatWithDispatchRaceRetry(
+          "hello",
+          { agentId: "a" } as ChatOptions,
+          {
+            chat: chat as never,
+            delay: clock.delay,
+            now: clock.now,
+            configDeliveryPending,
+            onDispatchRaceObserved,
+            awaitAgentReady,
+          },
+          { baseDelayMs: 500, maxDelayMs: 5000, maxTotalMs: 30000 }
+        )
+      );
+      return { got, clock, onDispatchRaceObserved, awaitAgentReady };
+    };
+
+    it("sends the message again while a config delivery is pending", async () => {
+      let pending = true;
+      const chat = vi
+        .fn()
+        .mockImplementationOnce(makeStream(keyError))
+        .mockImplementationOnce(makeStream(keyError))
+        .mockImplementationOnce(() => {
+          pending = false;
+          return makeStream(successful)();
+        });
+
+      const { got, onDispatchRaceObserved, awaitAgentReady } = run(chat, () => pending);
+
+      expect(await got).toEqual(successful);
+      expect(chat).toHaveBeenCalledTimes(3);
+      expect(onDispatchRaceObserved).toHaveBeenCalledTimes(1);
+      // The agent is there; the agents.list gate says nothing about its key.
+      expect(awaitAgentReady).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ["nothing is pending", () => false],
+      ["the caller cannot tell", undefined],
+    ])("fails at once on a missing key when %s", async (_label, configDeliveryPending) => {
+      const chat = vi.fn(makeStream(keyError));
+
+      const { got, clock } = run(chat, configDeliveryPending);
+
+      expect(await got).toEqual(keyError);
+      expect(chat).toHaveBeenCalledTimes(1);
+      expect(clock.delay).not.toHaveBeenCalled();
+    });
+
+    it("sends again when the delivery landed between the dispatch and its error", async () => {
+      let pending = true;
+      const chat = vi
+        .fn()
+        .mockImplementationOnce(() => {
+          const stream = makeStream(keyError)();
+          pending = false;
+          return stream;
+        })
+        .mockImplementationOnce(makeStream(successful));
+
+      const { got } = run(chat, () => pending);
+
+      expect(await got).toEqual(successful);
+      expect(chat).toHaveBeenCalledTimes(2);
+    });
+
+    it("shows the error once the budget is spent and the delivery is still pending", async () => {
+      const chat = vi.fn(makeStream(keyError));
+
+      const { got, clock } = run(chat, () => true);
+
+      expect(await got).toEqual(keyError);
+      expect(clock.now()).toBe(30000);
+    });
+  });
 });

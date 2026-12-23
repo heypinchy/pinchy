@@ -103,6 +103,10 @@ export async function waitForOpenClawStable(
   // rate-limit window (~53 s) — or two (~100 s) before the file-write fallback
   // settles it — BEFORE the stableFor window can even begin. 90 s could expire
   // mid-wait and turn the deterministic gate back into a flake.
+  // Not covered: a push waiting out a plugin replacement stays pending for up
+  // to 120 s (PLUGIN_REPLACEMENT_MAX_WAIT_MS, write.ts), which plus the
+  // stableFor window can pass this deadline. A run that fails here after
+  // "OpenClaw is replacing plugins" in the log hit that, not a hang.
   const deadline = Date.now() + (opts.deadlineMs ?? 150_000);
   const stableFor = opts.stableForMs ?? 30_000;
   const interval = opts.intervalMs ?? 500;
