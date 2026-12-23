@@ -83,6 +83,8 @@
 # Its sibling, glob GHSA-3g3m-2fjr-6pw4 (>=9.0.0 <=14.0.1), was retired
 # 2026-11-24: the only copy in range was glob@10.5.0 under rimraf@5, which left
 # with gaxios 8, and the remaining glob@7.2.3 (exceljs) is below the range.
+# glob GHSA-c6wh-w8c3-cv3g was retired 2026-12-23 for the same reason: the
+# advisory was narrowed to >=14.0.0, which leaves glob@7.2.3 outside it.
 #
 # Reachability, which is the criterion (see the docs-only entry below): the
 # amplification is in firstPhasePreProcess() at optimizationLevel >= 2, and
@@ -250,27 +252,17 @@ id = "GHSA-2756-j7rr-9464"
 ignoreUntil = 2027-01-15
 reason = "unzipper <=0.12.3 (resolved 0.10.14), path-prefix check in unzipper.Extract and Open.*.extract() lets an archive entry write into a sibling directory; fixed in 0.12.4, outside the ^0.10.11 that exceljs declares. exceljs is the only route (pinchy-files and web declare it directly) and requires unzipper solely in its streaming WorkbookReader, which uses Parse, never Extract or Open; Pinchy does not use the streaming reader."
 
-# glob GHSA-c6wh-w8c3-cv3g (medium): the `ignore` option is dropped when root/cwd
-# contains braces. Fixed in 14.0.6; the copy in the lockfile is glob@7.2.3, which
-# exceljs reaches through archiver 5 > archiver-utils (declared ^7.1.4) and unzipper > fstream > rimraf 2. Moving
-# to 14 is a rewrite of a callback API that archiver-utils never tested.
-# Below the `pnpm audit --audit-level=high` threshold, so no `ignoreGhsas` mirror.
-
-[[IgnoredVulns]]
-id = "GHSA-c6wh-w8c3-cv3g"
-ignoreUntil = 2027-01-15
-reason = "glob <=14.0.5 (resolved 7.2.3), the ignore option is silently dropped when the root or cwd path contains braces (medium); fixed only in 14.0.6, outside the ^7 that archiver-utils and rimraf declare. Routes, both through exceljs (declared directly by pinchy-files and web): archiver-utils (archiver 5 and zip-stream 4, used by exceljs only to append entries to a workbook archive; its directory and glob helpers are never called) and rimraf 2 (fstream, unzipper 0.10, used only by unzipper.Extract, which exceljs never calls). No glob call with a request-supplied pattern or root exists."
-
-# A docs-build-only advisory whose fix exists only in a major the consuming
+# Docs-build-only advisories whose fix exists only in a major the consuming
 # package does not declare. Overriding past the declared range was tried (#1222)
 # and rejected: it pins versions mermaid / expressive-code never tested. The
 # criterion is reachability, not the override itself: the root package.json does
 # force node-llama-cpp's simple-git past its declared ^3, because node-llama-cpp
 # ships in the Pinchy image and 4.x was verified against its call sites (#1222).
-# The docs advisory is unreachable, so an expiring
-# acceptance is the smaller risk than an untested pin. Re-triage when expressive-code
-# moves postcss-nested to postcss-selector-parser 7. Its katex sibling
-# (GHSA-238p-pmpm-9mq7) was retired 2026-11-24: mermaid 12 resolves katex 0.18.10.
+# These docs advisories are unreachable, so an expiring acceptance is the smaller
+# risk than an untested pin. Re-triage when svgo moves to css-select 7. Retired
+# siblings: katex GHSA-238p-pmpm-9mq7 (2026-11-24, mermaid 12 resolves katex
+# 0.18.10) and postcss-selector-parser GHSA-rj75-hqrm-r3gf (2026-12-23, the
+# advisory now names 6.1.5 as the 6.x fix and the docs override resolves 6.1.6).
 #
 # Related, recorded here so the next triage starts from it: docs resolves
 # http-cache-semantics 4.3.0, which is OUTSIDE GHSA-ch52-4w7c-c8xp's published
@@ -294,7 +286,39 @@ id = "GHSA-9j36-46c5-8qff"
 ignoreUntil = 2027-01-15
 reason = "css-what >=3.0.0 <8.1.0 (resolved 7.0.0), serializing deeply nested selector ASTs exhausts the call stack (medium); docs/pnpm-lock.yaml only, via astro > svgo > css-select@6 (declares ^7.0.0). It parses selectors from the documentation site's own SVG and CSS assets at docs build time; no untrusted selector reaches it and nothing ships it to a user. The fix exists only in 8.1.0, outside css-select's declared range."
 
+# domutils 3.2.2 (six advisories published 2026-12-22, all fixed only in 4.1.0).
+# The domutils 4 line is lifted by the root override; 3.x has no fix and its
+# dependents pin ^3. htmlparser2 12 and css-select 7 already use domutils 4; what
+# holds 3.2.2 is their consumers. Re-triage when linkedom and html-to-text move to
+# htmlparser2 12 (and linkedom rebuilds worker.js, which inlines its own copy) or
+# svgo moves to css-select 7.
+
 [[IgnoredVulns]]
-id = "GHSA-rj75-hqrm-r3gf"
+id = "GHSA-42h4-gpjh-8xhf"
 ignoreUntil = 2027-01-15
-reason = "postcss-selector-parser <7.1.6 quadratic selector parsing (medium), docs/pnpm-lock.yaml only, via @astrojs/starlight > astro-expressive-code > @expressive-code/core > postcss-nested@6 (declares ^6.1.1). It parses expressive-code's own code-block theme CSS at docs build time; no untrusted selector reaches it and nothing ships it to a user. Fix exists only in 7.x, outside postcss-nested's declared range."
+reason = "domutils <4.1.0 (resolved 3.2.2), CPU exhaustion in removeSubsets() (high); fixed only in domutils 4.1.0, outside htmlparser2@10 and css-select@6 (both declare ^3.2.2), and no htmlparser2 10.x moves to domutils 4. pnpm-lock.yaml, via htmlparser2@10.1.0 on three routes, each checked in the installed source: openclaw > linkedom@0.18.14 and the pinchy-web plugin's own linkedom@0.18.15 import only htmlparser2's Parser; pinchy-email > mailparser > html-to-text imports only parseDocument. htmlparser2 10 calls domutils only from parseFeed (getFeed) and re-exports it as DomUtils and getFeed, and none of these consumers touches any of them, so no domutils function runs on that tree. openclaw's web-readability imports linkedom/worker, a bundle that inlines its own htmlparser2, css-select and pre-4.1.0 domutils, invisible to this scan and to the override; linkedom passes its own adapter to css-select there and never calls parseFeed, so the inlined domutils is dead code. docs/pnpm-lock.yaml, via astro > svgo > css-select@6, which does call domutils, but only on the documentation site's own SVG assets at docs build time; no untrusted document reaches it and nothing ships it to a user."
+
+[[IgnoredVulns]]
+id = "GHSA-67qx-9g9r-35qr"
+ignoreUntil = 2027-01-15
+reason = "domutils <4.1.0 (resolved 3.2.2), nested feed items in getFeed() (high); fixed only in domutils 4.1.0, outside htmlparser2@10 and css-select@6 (both declare ^3.2.2), and no htmlparser2 10.x moves to domutils 4. pnpm-lock.yaml, via htmlparser2@10.1.0 on three routes, each checked in the installed source: openclaw > linkedom@0.18.14 and the pinchy-web plugin's own linkedom@0.18.15 import only htmlparser2's Parser; pinchy-email > mailparser > html-to-text imports only parseDocument. htmlparser2 10 calls domutils only from parseFeed (getFeed) and re-exports it as DomUtils and getFeed, and none of these consumers touches any of them, so no domutils function runs on that tree. openclaw's web-readability imports linkedom/worker, a bundle that inlines its own htmlparser2, css-select and pre-4.1.0 domutils, invisible to this scan and to the override; linkedom passes its own adapter to css-select there and never calls parseFeed, so the inlined domutils is dead code. docs/pnpm-lock.yaml, via astro > svgo > css-select@6, which does call domutils, but only on the documentation site's own SVG assets at docs build time; no untrusted document reaches it and nothing ships it to a user."
+
+[[IgnoredVulns]]
+id = "GHSA-5pwf-qwq7-cwxj"
+ignoreUntil = 2027-01-15
+reason = "domutils <4.1.0 (resolved 3.2.2), stack overflow in findOne/existsOne/getElementById (medium); fixed only in domutils 4.1.0, outside htmlparser2@10 and css-select@6 (both declare ^3.2.2), and no htmlparser2 10.x moves to domutils 4. pnpm-lock.yaml, via htmlparser2@10.1.0 on three routes, each checked in the installed source: openclaw > linkedom@0.18.14 and the pinchy-web plugin's own linkedom@0.18.15 import only htmlparser2's Parser; pinchy-email > mailparser > html-to-text imports only parseDocument. htmlparser2 10 calls domutils only from parseFeed (getFeed) and re-exports it as DomUtils and getFeed, and none of these consumers touches any of them, so no domutils function runs on that tree. openclaw's web-readability imports linkedom/worker, a bundle that inlines its own htmlparser2, css-select and pre-4.1.0 domutils, invisible to this scan and to the override; linkedom passes its own adapter to css-select there and never calls parseFeed, so the inlined domutils is dead code. docs/pnpm-lock.yaml, via astro > svgo > css-select@6, which does call domutils, but only on the documentation site's own SVG assets at docs build time; no untrusted document reaches it and nothing ships it to a user."
+
+[[IgnoredVulns]]
+id = "GHSA-f3vc-4w2g-4762"
+ignoreUntil = 2027-01-15
+reason = "domutils <4.1.0 (resolved 3.2.2), stack overflow in text extraction (medium); fixed only in domutils 4.1.0, outside htmlparser2@10 and css-select@6 (both declare ^3.2.2), and no htmlparser2 10.x moves to domutils 4. pnpm-lock.yaml, via htmlparser2@10.1.0 on three routes, each checked in the installed source: openclaw > linkedom@0.18.14 and the pinchy-web plugin's own linkedom@0.18.15 import only htmlparser2's Parser; pinchy-email > mailparser > html-to-text imports only parseDocument. htmlparser2 10 calls domutils only from parseFeed (getFeed) and re-exports it as DomUtils and getFeed, and none of these consumers touches any of them, so no domutils function runs on that tree. openclaw's web-readability imports linkedom/worker, a bundle that inlines its own htmlparser2, css-select and pre-4.1.0 domutils, invisible to this scan and to the override; linkedom passes its own adapter to css-select there and never calls parseFeed, so the inlined domutils is dead code. docs/pnpm-lock.yaml, via astro > svgo > css-select@6, which does call domutils, but only on the documentation site's own SVG assets at docs build time; no untrusted document reaches it and nothing ships it to a user."
+
+[[IgnoredVulns]]
+id = "GHSA-pvqx-4ghw-x6gp"
+ignoreUntil = 2027-01-15
+reason = "domutils <4.1.0 (resolved 3.2.2), quadratic compareDocumentPosition (medium); fixed only in domutils 4.1.0, outside htmlparser2@10 and css-select@6 (both declare ^3.2.2), and no htmlparser2 10.x moves to domutils 4. pnpm-lock.yaml, via htmlparser2@10.1.0 on three routes, each checked in the installed source: openclaw > linkedom@0.18.14 and the pinchy-web plugin's own linkedom@0.18.15 import only htmlparser2's Parser; pinchy-email > mailparser > html-to-text imports only parseDocument. htmlparser2 10 calls domutils only from parseFeed (getFeed) and re-exports it as DomUtils and getFeed, and none of these consumers touches any of them, so no domutils function runs on that tree. openclaw's web-readability imports linkedom/worker, a bundle that inlines its own htmlparser2, css-select and pre-4.1.0 domutils, invisible to this scan and to the override; linkedom passes its own adapter to css-select there and never calls parseFeed, so the inlined domutils is dead code. docs/pnpm-lock.yaml, via astro > svgo > css-select@6, which does call domutils, but only on the documentation site's own SVG assets at docs build time; no untrusted document reaches it and nothing ships it to a user."
+
+[[IgnoredVulns]]
+id = "GHSA-qx47-vpjg-465w"
+ignoreUntil = 2027-01-15
+reason = "domutils <4.1.0 (resolved 3.2.2), quadratic find/findAll (medium); fixed only in domutils 4.1.0, outside htmlparser2@10 and css-select@6 (both declare ^3.2.2), and no htmlparser2 10.x moves to domutils 4. pnpm-lock.yaml, via htmlparser2@10.1.0 on three routes, each checked in the installed source: openclaw > linkedom@0.18.14 and the pinchy-web plugin's own linkedom@0.18.15 import only htmlparser2's Parser; pinchy-email > mailparser > html-to-text imports only parseDocument. htmlparser2 10 calls domutils only from parseFeed (getFeed) and re-exports it as DomUtils and getFeed, and none of these consumers touches any of them, so no domutils function runs on that tree. openclaw's web-readability imports linkedom/worker, a bundle that inlines its own htmlparser2, css-select and pre-4.1.0 domutils, invisible to this scan and to the override; linkedom passes its own adapter to css-select there and never calls parseFeed, so the inlined domutils is dead code. docs/pnpm-lock.yaml, via astro > svgo > css-select@6, which does call domutils, but only on the documentation site's own SVG assets at docs build time; no untrusted document reaches it and nothing ships it to a user."
