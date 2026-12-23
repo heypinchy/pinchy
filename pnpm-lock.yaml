@@ -377,8 +377,8 @@ importers:
         specifier: 0.4.1
         version: 0.4.1
       openclaw-node:
-        specifier: 0.15.1
-        version: 0.15.1
+        specifier: 0.16.0
+        version: 0.16.0
       pdfjs-dist:
         specifier: ^6.5.438
         version: 6.5.438
@@ -6470,8 +6470,8 @@ packages:
       zod:
         optional: true
 
-  openclaw-node@0.15.1:
-    resolution: {integrity: sha512-yvqT02UjXkbI/l+cwDLGZOUCA53WCldqpgC2sS1UtInSk4rL387KBmi0i+DIfuC8lySexeuLl2batXvY2swiZw==}
+  openclaw-node@0.16.0:
+    resolution: {integrity: sha512-GYj63T3nx6475ObyaUHmcQ4qa91Ekpj8e1P7fBD2k7kROlmV9/+uAVuvgt8sm7tua7YUfHTo5/Ffytl8+8bwBA==}
     engines: {node: '>=20.0.0'}
 
   openclaw@2026.12.1:
@@ -13909,7 +13909,7 @@ snapshots:
       ws: 8.23.0
       zod: 4.6.7
 
-  openclaw-node@0.15.1:
+  openclaw-node@0.16.0:
     optionalDependencies:
       ws: 8.23.0
     transitivePeerDependencies:

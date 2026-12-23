@@ -967,8 +967,8 @@ jobs:
           # anthropic plugin OpenClaw auto-enables for Smithers' default model),
           # which OpenClaw treats as a plugins-changed reload → SIGUSR1 → full
           # process restart. Pinchy's openclaw-node uses exponential backoff on
-          # reconnect (1s → 2s → 4s → … → 30s cap), so it can take ~60s for
-          # Pinchy to land back on a healthy gateway after that restart cascade.
+          # reconnect (1s → 2s → 4s → 5s cap), so Pinchy lands back on a
+          # healthy gateway within ~5s of the restart cascade settling.
           # 120s (60 × 2s) gives headroom without masking real failures.
           echo "Waiting for OpenClaw connection after setup..."
           for i in $(seq 1 60); do

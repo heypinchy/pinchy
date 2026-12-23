@@ -269,12 +269,10 @@ export default async function globalSetup() {
   });
 
   // 7. Wait for Pinchy to reconnect to OpenClaw (up to 300s).
-  //    openclaw-node's exponential backoff (1s → 2s → 4s → … → 30s cap, plus
-  //    the lib double-fires reconnect on every error+close pair) means a
-  //    reconnect after a full container restart can take 45-90s before a
-  //    timer happens to fire while the gateway is healthy. 300s covers the
-  //    worst-case CI scenario where backoff and device-approval together
-  //    push the total past 180s.
+  //    openclaw-node's exponential backoff (1s → 2s → 4s → 5s cap) retries
+  //    within ~5s of the gateway coming back, but a full container restart
+  //    plus device approval can still push the total well past a minute on
+  //    a slow CI runner. 300s leaves headroom for that worst case.
   console.log("[integration-setup] Waiting for Pinchy to reconnect to OpenClaw...");
   const deadline = Date.now() + 300000;
   let reconnected = false;

@@ -34,4 +34,18 @@ describe("openClawClientOptions", () => {
     expect(gateway.handshakes[0].caps).toEqual(["plugin-approvals"]);
     expect(gateway.handshakes[0].scopes).toEqual(["operator.admin"]);
   });
+
+  // openclaw-node doubles the reconnect delay per attempt up to a cap. Its
+  // default cap is 30 s: after a full gateway restart (20-45 s) the next
+  // attempt could come up to half a minute late, and chat stayed dead while
+  // OpenClaw was already back. 0.16.0 made the cap an option; Pinchy asks for 5 s.
+  it("caps the reconnect delay at 5 seconds", () => {
+    const options = openClawClientOptions({
+      url: "ws://unused",
+      token: "t",
+      deviceIdentityPath: "/unused",
+    });
+
+    expect(options.maxReconnectDelayMs).toBe(5000);
+  });
 });

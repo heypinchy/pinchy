@@ -37,8 +37,8 @@ export class OpenClawDisconnectSignal implements DisconnectSignal {
 
   constructor(client: DisconnectEventSource) {
     this.arm();
-    // openclaw-node fires "disconnected" on every failed reconnect attempt
-    // (~1s); resolving the same already-settled promise again is a no-op, so
+    // openclaw-node can fire "disconnected" more than once during one outage;
+    // resolving the same already-settled promise again is a no-op, so
     // repeated events during one outage are harmless.
     client.on("disconnected", () => this.resolveCurrent());
     // On reconnect, arm a fresh (unresolved) promise so a run started after the
