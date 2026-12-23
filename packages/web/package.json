@@ -74,7 +74,7 @@
     "node-llama-cpp": "^3.22.3",
     "nodemailer": "^10.6.1",
     "odoo-node": "0.4.1",
-    "openclaw-node": "0.15.1",
+    "openclaw-node": "0.16.0",
     "pdfjs-dist": "^6.5.438",
     "pdfkit": "^0.21.0",
     "postgres": "^4.1.1",

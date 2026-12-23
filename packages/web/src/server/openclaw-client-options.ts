@@ -11,6 +11,11 @@ type OpenClawClientOptions = ConstructorParameters<typeof OpenClawClient>[0];
  * pinchy-approvals gates ended "Plugin approval unavailable (no approval
  * route)" before Pinchy ever saw the request. openclaw-node up to 0.14.0 always sent
  * `caps: []`; from 0.15.0 the option reaches the handshake.
+ *
+ * `maxReconnectDelayMs: 5000`: the wait between reconnects doubles from
+ * `reconnectIntervalMs` up to this cap (openclaw-node 0.16.0; its default is
+ * 30 s). A gateway restart takes a few seconds, so with the default Pinchy
+ * could notice OpenClaw was back up to half a minute late.
  */
 export function openClawClientOptions(params: {
   url: string;
@@ -27,6 +32,7 @@ export function openClawClientOptions(params: {
     deviceIdentityPath: params.deviceIdentityPath,
     autoReconnect: true,
     reconnectIntervalMs: 1000,
+    maxReconnectDelayMs: 5000,
     maxReconnectAttempts: Infinity,
   };
 }
