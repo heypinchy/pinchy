@@ -28,8 +28,8 @@ export default defineConfig({
   globalTeardown: "./e2e/integration/global-teardown.ts",
   timeout: 120000, // 120s per test: integration tests run after a fresh
   // OpenClaw container restart, which may cause Pinchy to be mid-reconnect
-  // (openclaw-node exponential backoff means the first successful retry
-  // can land 30-60s after disconnect). The agent-chat test then has to
+  // (the gateway restart takes 20-45s, and openclaw-node's backoff, capped
+  // at 5s, adds a few seconds on top). The agent-chat test then has to
   // login, navigate, send a message, and wait for the round-trip — comfortably
   // inside 120s but tight inside 60s.
 });

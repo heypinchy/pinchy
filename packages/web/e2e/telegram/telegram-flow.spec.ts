@@ -83,11 +83,10 @@ test.describe.serial("Telegram Integration", () => {
     // OpenClaw should respond with a pairing message (not silence!)
     // Timeout 150s: model prewarm + (after the per-suite seedSetup +
     // connectBot) Pinchy can still be mid-reconnect to OpenClaw because
-    // openclaw-node's exponential backoff (1s → 2s → 4s → … → 30s cap, with
-    // double-fired error+close pairs) means a reconnect after a SIGUSR1 can
-    // legitimately take 60-90s before a timer happens to fire while the
-    // gateway is healthy. The bot reply round-trips through pinchy plugins,
-    // so we wait long enough to outlast that worst-case window.
+    // the gateway restart a SIGUSR1 triggers can take 20-45s, and
+    // openclaw-node's backoff (1s → 2s → 4s → 5s cap) adds up to 5s on top.
+    // The bot reply round-trips through pinchy plugins, so we wait long
+    // enough to outlast that window plus a slow model.
     const response = await waitForBotResponse(TELEGRAM_USER_ID, {
       timeout: 150000,
       since: beforeSend,

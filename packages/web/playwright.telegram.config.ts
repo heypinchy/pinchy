@@ -14,8 +14,8 @@ export default defineConfig({
   workers: 1,
   reporter: "list",
   timeout: 180000, // 3 min per test: LLM responses can be slow, plus Pinchy
-  // may be mid-reconnect to OpenClaw (openclaw-node exponential backoff
-  // makes worst-case reconnect ~90s after a SIGUSR1) when a bot reply
+  // may be mid-reconnect to OpenClaw (a SIGUSR1 gateway restart takes
+  // 20-45s, plus up to 5s of openclaw-node backoff) when a bot reply
   // round-trips through pinchy plugins.
   // Skip @llm tests in CI — they require a real Anthropic API key, which
   // OpenClaw does not pick up from env vars.
