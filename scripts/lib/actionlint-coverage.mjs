@@ -69,11 +69,11 @@ export const ACCEPTED_UNCHECKED = {
     "v7 adds the cache-primary-key/cache-matched-key outputs and allow-alpha " +
     "(v7.2); package-manager-cache (npm-only auto-cache) is unchanged since v6, " +
     "and packageManager is pnpm, so nothing here is affected.",
-  "google/osv-scanner-action/.github/workflows/osv-scanner-reusable.yml@v2.7.1":
+  "google/osv-scanner-action/.github/workflows/osv-scanner-reusable.yml@v2.8.0":
     "A REMOTE reusable workflow. actionlint validates the inputs of local " +
     "reusable workflows by reading the file, but never fetches a remote one — " +
     "probed at job level (its legal shape) and it reports nothing. A permanent " +
-    "gap of its own class, not a version-DB gap. Checked at v2.7.1: the only " +
+    "gap of its own class, not a version-DB gap. Checked at v2.8.0: the only " +
     "input ci.yml passes, scan-args, still exists.",
 };
 
