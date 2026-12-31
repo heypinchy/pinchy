@@ -128,6 +128,11 @@ reason = "minimatch >=7.4.0 <11.0.8 (resolved 10.2.6), defect in minimatch.escap
 # node-llama-cpp is built from source. `pnpm audit --audit-level=high --prod`
 # fails on the high ones, so each is mirrored in `pnpm.auditConfig.ignoreGhsas`;
 # the medium one is below that threshold and is not. Drop each pair together.
+#
+# The 2026-12-29 to 2026-12-31 wave adds eleven more, all medium or low and all
+# fixed only in tar 8 (8.0.0 to 8.2.1): parsing differentials, two quadratic-CPU
+# cases and one packing flaw. Same route, same reachability; none is high, so
+# none is mirrored in `ignoreGhsas`.
 
 [[IgnoredVulns]]
 id = "GHSA-25mm-r35j-6hgm"
@@ -238,6 +243,61 @@ reason = "tar <8.0.0 (resolved 7.5.24), deep symlink linkpath reaching asynchron
 id = "GHSA-343g-5v7x-x325"
 ignoreUntil = 2027-01-15
 reason = "tar <8.0.0 (resolved 7.5.24), uncapped linkpath driving quadratic directory traversal (denial of service); fixed only in tar 8, outside every dependent's declared range. Routes, all checked in the installed source: openclaw's own extractions (CLI backup restore and verify, claws project import, fleet restore, worker-bundle and bootstrap extraction, the last two hash- or integrity-checked against a manifest or the registry); its @openclaw/fs-safe archive reader, which rejects SymbolicLink and Link entries before extraction, serving plugin and skill installs that only an operator starts; dir_fetch (file-transfer plugin, paired nodes only) and the fd/rg download behind the built-in find/grep tools, neither of which Pinchy loads or grants (plugins.allow, tools.allow); and node-llama-cpp > cmake-js, whose downloader runs only for a source build. No route takes an archive from a chat, an upload or any other request, and no Pinchy source imports tar."
+
+[[IgnoredVulns]]
+id = "GHSA-2h56-6pjq-xv8m"
+ignoreUntil = 2027-01-15
+reason = "tar <8.1.6 (resolved 7.5.24), header checksum read from eight digits, a parsing differential (low); fixed only in tar 8, outside every dependent's declared range. One route in the lockfile, checked in the installed source: node-llama-cpp > cmake-js, whose downloader unpacks a build archive only for a source build. No route takes an archive from a chat, an upload or any other request, and no Pinchy source imports tar."
+
+[[IgnoredVulns]]
+id = "GHSA-5mp5-f8vr-fwgg"
+ignoreUntil = 2027-01-15
+reason = "tar <8.0.4 (resolved 7.5.24), oversized PAX header ignored instead of refused, a parsing differential (medium); fixed only in tar 8, outside every dependent's declared range. One route in the lockfile, checked in the installed source: node-llama-cpp > cmake-js, whose downloader unpacks a build archive only for a source build. No route takes an archive from a chat, an upload or any other request, and no Pinchy source imports tar."
+
+[[IgnoredVulns]]
+id = "GHSA-5vw7-xqq4-x9hg"
+ignoreUntil = 2027-01-15
+reason = "tar >=7.0.0 <8.1.4 (resolved 7.5.24), quadratic prefix split when a header is re-encoded (denial of service, medium); fixed only in tar 8, outside every dependent's declared range. One route in the lockfile, checked in the installed source: node-llama-cpp > cmake-js, which only extracts a build archive for a source build and never packs or re-encodes a header. No route takes an archive from a chat, an upload or any other request, and no Pinchy source imports tar."
+
+[[IgnoredVulns]]
+id = "GHSA-8282-h5g3-523j"
+ignoreUntil = 2027-01-15
+reason = "tar <8.0.5 (resolved 7.5.24), ustar prefix ignored when the version field is not '00', a parsing differential (medium); fixed only in tar 8, outside every dependent's declared range. One route in the lockfile, checked in the installed source: node-llama-cpp > cmake-js, whose downloader unpacks a build archive only for a source build. No route takes an archive from a chat, an upload or any other request, and no Pinchy source imports tar."
+
+[[IgnoredVulns]]
+id = "GHSA-844h-fxvq-x544"
+ignoreUntil = 2027-01-15
+reason = "tar <8.0.5 (resolved 7.5.24), PAX path preferred over a GNU long name, a parsing differential (medium); fixed only in tar 8, outside every dependent's declared range. One route in the lockfile, checked in the installed source: node-llama-cpp > cmake-js, whose downloader unpacks a build archive only for a source build. No route takes an archive from a chat, an upload or any other request, and no Pinchy source imports tar."
+
+[[IgnoredVulns]]
+id = "GHSA-9pfw-68pj-348w"
+ignoreUntil = 2027-01-15
+reason = "tar <8.1.3 (resolved 7.5.24), PAX key with leading whitespace accepted, a parsing differential (low); fixed only in tar 8, outside every dependent's declared range. One route in the lockfile, checked in the installed source: node-llama-cpp > cmake-js, whose downloader unpacks a build archive only for a source build. No route takes an archive from a chat, an upload or any other request, and no Pinchy source imports tar."
+
+[[IgnoredVulns]]
+id = "GHSA-fv35-hr65-fh5c"
+ignoreUntil = 2027-01-15
+reason = "tar >=6.1.9 <8.0.0 (resolved 7.5.24), repeated drive roots in an entry path cost quadratic CPU during extraction (denial of service, medium); fixed only in tar 8, outside every dependent's declared range. Routes, all checked in the installed source: openclaw's own extractions (CLI backup restore and verify, claws project import, fleet restore, worker-bundle and bootstrap extraction, the last two hash- or integrity-checked against a manifest or the registry); its @openclaw/fs-safe archive reader, which rejects SymbolicLink and Link entries before extraction, serving plugin and skill installs that only an operator starts; dir_fetch (file-transfer plugin, paired nodes only) and the fd/rg download behind the built-in find/grep tools, neither of which Pinchy loads or grants (plugins.allow, tools.allow); and node-llama-cpp > cmake-js, whose downloader runs only for a source build. No route takes an archive from a chat, an upload or any other request, and no Pinchy source imports tar."
+
+[[IgnoredVulns]]
+id = "GHSA-hjrx-998g-jwmr"
+ignoreUntil = 2027-01-15
+reason = "tar <8.1.1 (resolved 7.5.24), oldgnu sparse continuation header misread, a parsing differential (low); fixed only in tar 8, outside every dependent's declared range. One route in the lockfile, checked in the installed source: node-llama-cpp > cmake-js, whose downloader unpacks a build archive only for a source build. No route takes an archive from a chat, an upload or any other request, and no Pinchy source imports tar."
+
+[[IgnoredVulns]]
+id = "GHSA-p4w4-63wp-74wq"
+ignoreUntil = 2027-01-15
+reason = "tar <8.0.5 (resolved 7.5.24), file entry with a trailing slash extracted as a directory (medium); fixed only in tar 8, outside every dependent's declared range. One route in the lockfile, checked in the installed source: node-llama-cpp > cmake-js, whose downloader unpacks a build archive only for a source build. No route takes an archive from a chat, an upload or any other request, and no Pinchy source imports tar."
+
+[[IgnoredVulns]]
+id = "GHSA-q375-c72j-q2hj"
+ignoreUntil = 2027-01-15
+reason = "tar <8.2.1 (resolved 7.5.24), Windows drive root bypasses preservePaths when packing (low); fixed only in tar 8, outside every dependent's declared range. One route in the lockfile, checked in the installed source: node-llama-cpp > cmake-js, which only extracts a build archive for a source build and never packs or re-encodes a header. No route takes an archive from a chat, an upload or any other request, and no Pinchy source imports tar."
+
+[[IgnoredVulns]]
+id = "GHSA-qm2x-gh7j-rqqf"
+ignoreUntil = 2027-01-15
+reason = "tar <8.0.3 (resolved 7.5.24), body of a refused header read as further headers, a parsing differential (medium); fixed only in tar 8, outside every dependent's declared range. One route in the lockfile, checked in the installed source: node-llama-cpp > cmake-js, whose downloader unpacks a build archive only for a source build. No route takes an archive from a chat, an upload or any other request, and no Pinchy source imports tar."
 
 # unzipper GHSA-2756-j7rr-9464 (high, extraction path check is a string prefix;
 # fixed in 0.12.4). exceljs declares ^0.10.11, so 0.12 is outside its range.
